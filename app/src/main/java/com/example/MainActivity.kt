@@ -265,7 +265,6 @@ class MainActivity : ComponentActivity() {
                                     onOpenEntry = { folderPath ->
                                         navController.navigate(EditDiaryEntryRoute(folderPath))
                                     },
-                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable<AddDiaryEntryRoute> {
@@ -288,7 +287,6 @@ class MainActivity : ComponentActivity() {
                                 TransactionsScreen(
                                     viewModel = transactionsViewModel,
                                     onAddTransactionClick = { navController.navigate(AddTransactionRoute) },
-                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable<AddTransactionRoute> {
@@ -359,7 +357,6 @@ class MainActivity : ComponentActivity() {
                             composable<PasswordsRoute> {
                                 PasswordsScreen(
                                     viewModel = passwordsViewModel,
-                                    onBack = { navController.popBackStack() },
                                     onOpenNotesClick = { navigateToMainTab(MainTab.NOTES) },
                                 )
                             }

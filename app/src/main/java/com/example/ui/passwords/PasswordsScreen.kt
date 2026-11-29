@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -106,7 +104,6 @@ private fun getSiteBrandVisual(siteName: String): SiteBrandVisual {
 @Composable
 fun PasswordsScreen(
     viewModel: PasswordsViewModel,
-    onBack: (() -> Unit)? = null,
     onOpenNotesClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -131,32 +128,13 @@ fun PasswordsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onBack != null) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("passwords_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = palette.title,
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.passwords_title),
-                    color = palette.title,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-0.5).sp,
-                )
-            }
+            Text(
+                text = stringResource(R.string.passwords_title),
+                color = palette.title,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp,
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -165,8 +143,7 @@ fun PasswordsScreen(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(palette.card)
-                        .border(1.dp, palette.border, CircleShape)
+                        .background(palette.accent)
                         .clickable(onClick = onOpenNotesClick)
                         .testTag("passwords_open_notes_button"),
                     contentAlignment = Alignment.Center,
@@ -174,7 +151,7 @@ fun PasswordsScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.StickyNote2,
                         contentDescription = "Open notes",
-                        tint = palette.accent,
+                        tint = Color.White,
                         modifier = Modifier.size(19.dp),
                     )
                 }

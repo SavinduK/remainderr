@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -44,7 +43,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,12 +66,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -199,8 +195,7 @@ fun NotesScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(palette.card)
-                        .border(1.dp, palette.border, CircleShape)
+                        .background(palette.accent)
                         .clickable(onClick = onOpenPasswordsClick)
                         .testTag("notes_open_passwords_button"),
                     contentAlignment = Alignment.Center,
@@ -208,7 +203,7 @@ fun NotesScreen(
                     Icon(
                         imageVector = Icons.Filled.Key,
                         contentDescription = "Open passwords",
-                        tint = palette.accent,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -228,47 +223,6 @@ fun NotesScreen(
                         modifier = Modifier.size(22.dp),
                     )
                 }
-            }
-        }
-
-        // Search Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 15.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(palette.card)
-                .border(1.dp, palette.border, RoundedCornerShape(24.dp))
-                .padding(horizontal = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Search,
-                contentDescription = null,
-                tint = palette.subtext,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (state.searchQuery.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.search_placeholder),
-                        color = palette.subtext,
-                        fontSize = 15.sp,
-                    )
-                }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = { viewModel.setSearchQuery(it) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = palette.title, fontSize = 15.sp),
-                    cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("notes_search_input"),
-                )
             }
         }
 
