@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -37,6 +39,7 @@ enum class MainTab {
     TASKS,
     NOTES,
     EXAMS,
+    PASSWORDS,
     SETTINGS,
 }
 
@@ -58,6 +61,7 @@ fun RemainderrBottomBar(
         TabItem(MainTab.TASKS, R.string.nav_tasks, Icons.AutoMirrored.Filled.FormatListBulleted, "nav_tasks"),
         TabItem(MainTab.NOTES, R.string.nav_notes, Icons.AutoMirrored.Filled.StickyNote2, "nav_notes"),
         TabItem(MainTab.EXAMS, R.string.nav_exams, Icons.Filled.School, "nav_exams"),
+        TabItem(MainTab.PASSWORDS, R.string.nav_passwords, Icons.Filled.Key, "nav_passwords"),
         TabItem(MainTab.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, "nav_settings"),
     )
 
@@ -77,7 +81,7 @@ fun RemainderrBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceAround,
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEach { item ->
@@ -86,10 +90,11 @@ fun RemainderrBottomBar(
                     val label = stringResource(item.labelRes)
                     Column(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag(item.testTag)
                             .clickable { onNavigateTab(item.tab) }
-                            .padding(vertical = 4.dp, horizontal = 12.dp),
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -105,6 +110,9 @@ fun RemainderrBottomBar(
                             color = tint,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

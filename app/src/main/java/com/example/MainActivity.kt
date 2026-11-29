@@ -185,8 +185,8 @@ class MainActivity : ComponentActivity() {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
                     destination.hasRoute<NotesRoute>() -> MainTab.NOTES
                     destination.hasRoute<ExamsRoute>() -> MainTab.EXAMS
+                    destination.hasRoute<PasswordsRoute>() -> MainTab.PASSWORDS
                     destination.hasRoute<SettingsRoute>() ||
-                        destination.hasRoute<PasswordsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() -> MainTab.SETTINGS
                     else -> null
@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
                             MainTab.TASKS -> TasksRoute
                             MainTab.NOTES -> NotesRoute
                             MainTab.EXAMS -> ExamsRoute
+                            MainTab.PASSWORDS -> PasswordsRoute
                             MainTab.SETTINGS -> SettingsRoute
                         }
                         navController.navigate(targetRoute) {
@@ -305,7 +306,6 @@ class MainActivity : ComponentActivity() {
                                     onEditNoteClick = { noteId ->
                                         navController.navigate(AddNoteRoute(noteId = noteId))
                                     },
-                                    onOpenPasswordsClick = { navController.navigate(PasswordsRoute) },
                                 )
                             }
                             composable<AddNoteRoute> { entry ->
@@ -348,7 +348,7 @@ class MainActivity : ComponentActivity() {
                             composable<SettingsRoute> {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
-                                    onOpenPasswords = { navController.navigate(PasswordsRoute) },
+                                    onOpenPasswords = { navigateToMainTab(MainTab.PASSWORDS) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                 )
@@ -357,7 +357,6 @@ class MainActivity : ComponentActivity() {
                             composable<PasswordsRoute> {
                                 PasswordsScreen(
                                     viewModel = passwordsViewModel,
-                                    onOpenNotesClick = { navigateToMainTab(MainTab.NOTES) },
                                 )
                             }
                         }
