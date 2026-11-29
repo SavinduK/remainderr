@@ -193,14 +193,17 @@ class RemainderrRepository(
 
     suspend fun saveExamRegistration(item: ExamRegistrationEntity) {
         db.examRegistrationDao().insert(item)
+        refreshWidget()
     }
 
     suspend fun toggleExamRegistered(id: String, current: Boolean) {
         db.examRegistrationDao().updateRegistered(id, !current, System.currentTimeMillis())
+        refreshWidget()
     }
 
     suspend fun toggleExamCompleted(id: String, current: Boolean) {
         db.examRegistrationDao().updateCompleted(id, !current, System.currentTimeMillis())
+        refreshWidget()
     }
 
     suspend fun deleteExamRegistration(id: String) {
@@ -211,6 +214,7 @@ class RemainderrRepository(
                 runCatching { File(path).delete() }
             }
         }
+        refreshWidget()
     }
 
     suspend fun saveExamStream(stream: ExamStreamEntity) {
@@ -261,6 +265,7 @@ class RemainderrRepository(
             db.examSubjectMarkDao().deleteAll()
             if (subjectMarks.isNotEmpty()) db.examSubjectMarkDao().insertAll(subjectMarks)
         }
+        refreshWidget()
     }
 
     suspend fun saveReceiptFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {

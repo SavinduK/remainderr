@@ -82,8 +82,7 @@ fun DiaryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.diaryBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .statusBarsPadding(),
     ) {
         // Header
         Row(

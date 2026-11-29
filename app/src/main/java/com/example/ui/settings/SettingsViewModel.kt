@@ -48,6 +48,8 @@ class SettingsViewModel(
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    private var lastAutoSyncAttemptAt: Long = 0L
+
     init {
         refreshSyncMetadata()
     }
@@ -58,6 +60,38 @@ class SettingsViewModel(
                 connectedEmail = secureConfigStore.getDriveEmail(),
                 lastSyncedAt = secureConfigStore.getLastSyncedAt(),
             )
+        }
+    }
+
+    fun autoSyncOnWifi(activity: Activity) {
+        val current = _uiState.value
+        if (!current.isConnected || current.isSyncing) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSyncAttemptAt < 30_000L) return
+        lastAutoSyncAttemptAt = now
+
+        _uiState.update { it.copy(isSyncing = true) }
+        viewModelScope.launch {
+            val authResult = runCatching { googleDriveSyncManager.requestAuthorization(activity) }
+            val result = authResult.getOrNull()
+            val token = if (result != null && !result.hasResolution()) result.accessToken else null
+            if (!token.isNullOrBlank()) {
+                val syncResult = googleDriveSyncManager.syncAll(token)
+                syncResult.onSuccess { summary ->
+                    repository.refreshWidget()
+                    _uiState.update {
+                        it.copy(
+                            connectedEmail = summary.email,
+                            lastSyncedAt = summary.syncedAt,
+                            isSyncing = false,
+                        )
+                    }
+                }.onFailure {
+                    _uiState.update { it.copy(isSyncing = false) }
+                }
+            } else {
+                _uiState.update { it.copy(isSyncing = false) }
+            }
         }
     }
 

@@ -118,8 +118,7 @@ fun TransactionsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .statusBarsPadding(),
     ) {
         // Dynamic Header
         Row(

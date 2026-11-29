@@ -35,11 +35,20 @@ import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
 import com.example.data.local.AppDatabase
 import com.example.data.local.TaskEntity
+import com.example.ui.exams.ExamCalculations
+import com.example.ui.exams.ExamCardTone
+import com.example.ui.theme.DarkPalette
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
+
+private data class WidgetExamBadge(
+    val label: String,
+    val color: Color,
+)
 
 class RemainderrWidget : GlanceAppWidget() {
 
@@ -49,17 +58,51 @@ class RemainderrWidget : GlanceAppWidget() {
             .filter { !it.completed }
             .sortedBy { it.date }
 
-        val todayStr = LocalDate.now()
+        val registrations = db.examRegistrationDao().getAllOnce()
+        val today = LocalDate.now()
+        val nextUpcoming = ExamCalculations.selectNextUpcomingExam(registrations, today)
+        val tone = ExamCalculations.topCardTone(registrations, nextUpcoming, today)
+        val badgeColor = ExamCalculations.toneColor(tone, DarkPalette)
+        val hasPassedIncomplete = registrations.any { reg ->
+            val d = ExamCalculations.parseDate(reg.examDate)
+            !reg.isCompleted && d != null && d.isBefore(today)
+        }
+
+        val badgeLabel = when {
+            registrations.isEmpty() -> "No Exam"
+            nextUpcoming == null -> "Exams Done"
+            else -> {
+                val examDate = ExamCalculations.parseDate(nextUpcoming.examDate)
+                val days = examDate?.let { ChronoUnit.DAYS.between(today, it) }
+                when {
+                    days == null -> "Exam"
+                    days < 0L -> "Overdue ${-days}d"
+                    hasPassedIncomplete -> "Overdue!"
+                    days == 0L -> "Exam Today"
+                    else -> "Exam ${days}d"
+                }
+            }
+        }
+
+        val todayStr = today
             .format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
             .uppercase(Locale.ENGLISH)
 
         provideContent {
-            WidgetContent(tasks = incompleteTasks, dateLabel = todayStr)
+            WidgetContent(
+                tasks = incompleteTasks,
+                dateLabel = todayStr,
+                examBadge = WidgetExamBadge(label = badgeLabel, color = badgeColor),
+            )
         }
     }
 
     @Composable
-    private fun WidgetContent(tasks: List<TaskEntity>, dateLabel: String) {
+    private fun WidgetContent(
+        tasks: List<TaskEntity>,
+        dateLabel: String,
+        examBadge: WidgetExamBadge,
+    ) {
         val nowInstant = Instant.now()
         val zone = ZoneId.systemDefault()
 
@@ -69,13 +112,13 @@ class RemainderrWidget : GlanceAppWidget() {
                 .background(Color.Black)
                 .clickable(actionStartActivity<MainActivity>()),
         ) {
-            // Centered Header with Bottom Border
-            Column(
+            // Top Row Header with Date and Exam Status Badge
+            Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .padding(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = dateLabel,
@@ -83,11 +126,40 @@ class RemainderrWidget : GlanceAppWidget() {
                         color = ColorProvider(Color.White),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                     ),
-                    modifier = GlanceModifier.fillMaxWidth(),
+                    modifier = GlanceModifier.defaultWeight(),
+                    maxLines = 1,
                 )
+
+                Spacer(modifier = GlanceModifier.width(8.dp))
+
+                Row(
+                    modifier = GlanceModifier
+                        .cornerRadius(12.dp)
+                        .background(examBadge.color.copy(alpha = 0.22f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = GlanceModifier
+                            .size(7.dp)
+                            .cornerRadius(4.dp)
+                            .background(examBadge.color),
+                    ) {}
+                    Spacer(modifier = GlanceModifier.width(5.dp))
+                    Text(
+                        text = examBadge.label,
+                        style = TextStyle(
+                            color = ColorProvider(examBadge.color),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                    )
+                }
             }
+
             Box(
                 modifier = GlanceModifier
                     .fillMaxWidth()

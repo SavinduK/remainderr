@@ -28,15 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.CloudUpload
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,18 +101,6 @@ fun SettingsScreen(
         val intentSender = state.pendingResolution ?: return@LaunchedEffect
         viewModel.consumeResolution()
         authLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-    }
-
-    val lastSyncLabel = remember(state.lastSyncedAt) {
-        if (state.lastSyncedAt <= 0L) {
-            "Never synced"
-        } else {
-            runCatching {
-                Instant.ofEpochMilli(state.lastSyncedAt)
-                    .atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", Locale.ENGLISH))
-            }.getOrDefault("Synced")
-        }
     }
 
     Column(
@@ -211,16 +197,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (state.isConnected) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Folder: ${state.folderName} • Last synced: $lastSyncLabel",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-
                     Spacer(modifier = Modifier.height(16.dp))
 
                     if (!state.isConnected) {
@@ -257,129 +233,76 @@ fun SettingsScreen(
                             }
                         }
                     } else {
-                        Button(
-                            onClick = { activity?.let { viewModel.startDriveAction(it, DriveAction.SYNC) } },
-                            enabled = !state.isSyncing && activity != null,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("drive_sync_now_button"),
-                        ) {
-                            if (state.isSyncing) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Syncing...",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Sync,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Sync Now",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
-                                onClick = { activity?.let { viewModel.startDriveAction(it, DriveAction.UPLOAD) } },
-                                enabled = !state.isSyncing && activity != null,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, palette.border),
+                                onClick = { viewModel.disconnectDrive() },
+                                enabled = !state.isSyncing,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, palette.delete.copy(alpha = 0.55f)),
                                 contentPadding = PaddingValues(vertical = 12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .testTag("drive_upload_button"),
+                                    .testTag("drive_disconnect_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.CloudUpload,
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
                                     contentDescription = null,
-                                    tint = palette.title,
-                                    modifier = Modifier.size(17.dp),
+                                    tint = palette.delete,
+                                    modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Upload",
-                                    color = palette.title,
+                                    text = "Logout",
+                                    color = palette.delete,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
 
-                            OutlinedButton(
-                                onClick = { viewModel.showRestoreConfirm() },
+                            Button(
+                                onClick = { activity?.let { viewModel.startDriveAction(it, DriveAction.SYNC) } },
                                 enabled = !state.isSyncing && activity != null,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, palette.border),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                                 contentPadding = PaddingValues(vertical = 12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .testTag("drive_restore_button"),
+                                    .testTag("drive_sync_now_button"),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CloudDownload,
-                                    contentDescription = null,
-                                    tint = palette.title,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Restore",
-                                    color = palette.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                if (state.isSyncing) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Syncing...",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Sync,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Sync Now",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = palette.border)
-
-                        TextButton(
-                            onClick = { viewModel.disconnectDrive() },
-                            enabled = !state.isSyncing,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .testTag("drive_disconnect_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LinkOff,
-                                contentDescription = null,
-                                tint = palette.delete,
-                                modifier = Modifier.size(17.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Disconnect Account",
-                                color = palette.delete,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
                         }
                     }
                 }

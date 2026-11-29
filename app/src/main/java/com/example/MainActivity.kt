@@ -1,6 +1,13 @@
 package com.example
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,9 +16,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -98,18 +108,119 @@ class MainActivity : ComponentActivity() {
                     factory = ExamsViewModel.Factory(container.repository),
                 )
 
+                DisposableEffect(this@MainActivity, settingsViewModel) {
+                    val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    var callbackRegistered = false
+
+                    fun isWifiConnected(): Boolean {
+                        val network = connectivityManager.activeNetwork ?: return false
+                        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
+                        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    }
+
+                    val networkCallback = object : ConnectivityManager.NetworkCallback() {
+                        override fun onAvailable(network: Network) {
+                            mainHandler.post {
+                                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                    settingsViewModel.autoSyncOnWifi(this@MainActivity)
+                                }
+                            }
+                        }
+                    }
+
+                    fun registerWifiMonitor() {
+                        if (!callbackRegistered) {
+                            val request = NetworkRequest.Builder()
+                                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                                .build()
+                            runCatching {
+                                connectivityManager.registerNetworkCallback(request, networkCallback)
+                                callbackRegistered = true
+                            }
+                        }
+                        if (isWifiConnected()) {
+                            settingsViewModel.autoSyncOnWifi(this@MainActivity)
+                        }
+                    }
+
+                    fun unregisterWifiMonitor() {
+                        if (callbackRegistered) {
+                            runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+                            callbackRegistered = false
+                        }
+                    }
+
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_START -> registerWifiMonitor()
+                            Lifecycle.Event.ON_STOP -> unregisterWifiMonitor()
+                            else -> Unit
+                        }
+                    }
+
+                    lifecycle.addObserver(observer)
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        registerWifiMonitor()
+                    }
+
+                    onDispose {
+                        lifecycle.removeObserver(observer)
+                        unregisterWifiMonitor()
+                    }
+                }
+
                 val showBottomBar = destination == null ||
                     destination.hasRoute<TasksRoute>() ||
                     destination.hasRoute<NotesRoute>() ||
                     destination.hasRoute<ExamsRoute>() ||
-                    destination.hasRoute<SettingsRoute>()
+                    destination.hasRoute<SettingsRoute>() ||
+                    destination.hasRoute<PasswordsRoute>() ||
+                    destination.hasRoute<TransactionsRoute>() ||
+                    destination.hasRoute<DiaryRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
                     destination.hasRoute<NotesRoute>() -> MainTab.NOTES
                     destination.hasRoute<ExamsRoute>() -> MainTab.EXAMS
-                    destination.hasRoute<SettingsRoute>() -> MainTab.SETTINGS
+                    destination.hasRoute<SettingsRoute>() ||
+                        destination.hasRoute<PasswordsRoute>() ||
+                        destination.hasRoute<TransactionsRoute>() ||
+                        destination.hasRoute<DiaryRoute>() -> MainTab.SETTINGS
                     else -> null
+                }
+
+                val navigateToMainTab: (MainTab) -> Unit = { tab ->
+                    if (tab == MainTab.SETTINGS &&
+                        activeTab == MainTab.SETTINGS &&
+                        destination?.hasRoute<SettingsRoute>() != true
+                    ) {
+                        if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
+                            navController.navigate(SettingsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    } else {
+                        val targetRoute: Any = when (tab) {
+                            MainTab.TASKS -> TasksRoute
+                            MainTab.NOTES -> NotesRoute
+                            MainTab.EXAMS -> ExamsRoute
+                            MainTab.SETTINGS -> SettingsRoute
+                        }
+                        navController.navigate(targetRoute) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 }
 
                 Scaffold(
@@ -118,21 +229,7 @@ class MainActivity : ComponentActivity() {
                         if (showBottomBar) {
                             RemainderrBottomBar(
                                 currentTab = activeTab,
-                                onNavigateTab = { tab ->
-                                    val targetRoute: Any = when (tab) {
-                                        MainTab.TASKS -> TasksRoute
-                                        MainTab.NOTES -> NotesRoute
-                                        MainTab.EXAMS -> ExamsRoute
-                                        MainTab.SETTINGS -> SettingsRoute
-                                    }
-                                    navController.navigate(targetRoute) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onNavigateTab = navigateToMainTab,
                             )
                         }
                     },
@@ -210,6 +307,7 @@ class MainActivity : ComponentActivity() {
                                     onEditNoteClick = { noteId ->
                                         navController.navigate(AddNoteRoute(noteId = noteId))
                                     },
+                                    onOpenPasswordsClick = { navController.navigate(PasswordsRoute) },
                                 )
                             }
                             composable<AddNoteRoute> { entry ->
@@ -262,6 +360,7 @@ class MainActivity : ComponentActivity() {
                                 PasswordsScreen(
                                     viewModel = passwordsViewModel,
                                     onBack = { navController.popBackStack() },
+                                    onOpenNotesClick = { navigateToMainTab(MainTab.NOTES) },
                                 )
                             }
                         }
