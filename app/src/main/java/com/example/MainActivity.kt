@@ -90,16 +90,11 @@ class MainActivity : ComponentActivity() {
 
                 val showBottomBar = destination == null ||
                     destination.hasRoute<TasksRoute>() ||
-                    destination.hasRoute<DiaryRoute>() ||
-                    destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<NotesRoute>() ||
-                    destination.hasRoute<SettingsRoute>() ||
-                    destination.hasRoute<PasswordsRoute>()
+                    destination.hasRoute<SettingsRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
-                    destination.hasRoute<DiaryRoute>() -> MainTab.DIARY
-                    destination.hasRoute<TransactionsRoute>() -> MainTab.CASH
                     destination.hasRoute<NotesRoute>() -> MainTab.NOTES
                     destination.hasRoute<SettingsRoute>() -> MainTab.SETTINGS
                     else -> null
@@ -114,8 +109,6 @@ class MainActivity : ComponentActivity() {
                                 onNavigateTab = { tab ->
                                     val targetRoute: Any = when (tab) {
                                         MainTab.TASKS -> TasksRoute
-                                        MainTab.DIARY -> DiaryRoute
-                                        MainTab.CASH -> TransactionsRoute
                                         MainTab.NOTES -> NotesRoute
                                         MainTab.SETTINGS -> SettingsRoute
                                     }
@@ -162,6 +155,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenEntry = { folderPath ->
                                         navController.navigate(EditDiaryEntryRoute(folderPath))
                                     },
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable<AddDiaryEntryRoute> {
@@ -184,6 +178,7 @@ class MainActivity : ComponentActivity() {
                                 TransactionsScreen(
                                     viewModel = transactionsViewModel,
                                     onAddTransactionClick = { navController.navigate(AddTransactionRoute) },
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable<AddTransactionRoute> {
@@ -217,11 +212,16 @@ class MainActivity : ComponentActivity() {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onOpenPasswords = { navController.navigate(PasswordsRoute) },
+                                    onOpenTransactions = { navController.navigate(TransactionsRoute) },
+                                    onOpenDiary = { navController.navigate(DiaryRoute) },
                                 )
                             }
 
                             composable<PasswordsRoute> {
-                                PasswordsScreen(viewModel = passwordsViewModel)
+                                PasswordsScreen(
+                                    viewModel = passwordsViewModel,
+                                    onBack = { navController.popBackStack() },
+                                )
                             }
                         }
                     }

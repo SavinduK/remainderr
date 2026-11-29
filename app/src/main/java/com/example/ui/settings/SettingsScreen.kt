@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Key
@@ -80,6 +82,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenPasswords: () -> Unit,
+    onOpenTransactions: () -> Unit,
+    onOpenDiary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -388,6 +392,24 @@ fun SettingsScreen(
                 subtitle = "Manage saved logins and credentials",
                 testTag = "nav_password_tracker",
                 onClick = onOpenPasswords,
+            )
+
+            // Transactions Navigation Card
+            SettingsNavigationCard(
+                icon = Icons.Filled.AttachMoney,
+                title = stringResource(R.string.transactions_title),
+                subtitle = "Track expenses, income, and cards",
+                testTag = "nav_transactions",
+                onClick = onOpenTransactions,
+            )
+
+            // Diary Navigation Card
+            SettingsNavigationCard(
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                title = stringResource(R.string.nav_diary),
+                subtitle = "Write daily journal entries & photos",
+                testTag = "nav_diary",
+                onClick = onOpenDiary,
             )
         }
     }

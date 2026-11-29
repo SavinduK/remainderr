@@ -1,10 +1,16 @@
 package com.example.ui.tasks
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +31,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,6 +50,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +63,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +98,33 @@ fun TasksScreen(
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
 
+    var isCalendarExpanded by rememberSaveable { mutableStateOf(false) }
+    val dragThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
+    var nestedPullOffset by remember { mutableFloatStateOf(0f) }
+
+    val nestedScrollConnection = remember(isCalendarExpanded, dragThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && !isCalendarExpanded) {
+                    if (available.y > 0f) {
+                        nestedPullOffset += available.y
+                        if (nestedPullOffset >= dragThresholdPx) {
+                            isCalendarExpanded = true
+                            nestedPullOffset = 0f
+                        }
+                    } else if (available.y < 0f) {
+                        nestedPullOffset = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     val monthGrid = generateMonthGrid(state.viewMonth)
     val selectedDateTasks = state.tasks.filter { task ->
         parseTaskLocalDate(task.date, zone) == state.selectedDate
@@ -88,18 +134,36 @@ fun TasksScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .nestedScroll(nestedScrollConnection),
     ) {
-        // Calendar Section
+        // Header + Pull-Down Calendar Section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(isCalendarExpanded, dragThresholdPx) {
+                    var dragDelta = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragDelta = 0f },
+                        onDragEnd = { dragDelta = 0f },
+                        onDragCancel = { dragDelta = 0f },
+                    ) { _, dragAmount ->
+                        dragDelta += dragAmount
+                        if (!isCalendarExpanded && dragDelta >= dragThresholdPx) {
+                            isCalendarExpanded = true
+                            dragDelta = 0f
+                        } else if (isCalendarExpanded && dragDelta <= -dragThresholdPx) {
+                            isCalendarExpanded = false
+                            dragDelta = 0f
+                        }
+                    }
+                }
                 .padding(horizontal = 22.dp, vertical = 10.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -128,123 +192,131 @@ fun TasksScreen(
                 }
             }
 
-            // Month navigation header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            AnimatedVisibility(
+                visible = isCalendarExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
             ) {
-                Text(
-                    text = state.viewMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)),
-                    color = palette.subtext,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.2).sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(
-                        onClick = { viewModel.changeMonth(-1) },
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Month navigation header
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .testTag("prev_month_button"),
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.ChevronLeft,
-                            contentDescription = "Previous month",
-                            tint = palette.subtext,
+                        Text(
+                            text = state.viewMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)),
+                            color = palette.subtext,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
                         )
-                    }
-                    IconButton(
-                        onClick = { viewModel.changeMonth(1) },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("next_month_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "Next month",
-                            tint = palette.subtext,
-                        )
-                    }
-                }
-            }
-
-            // Weekday row
-            val daysOfWeek = listOf("S", "M", "T", "W", "T", "F", "S")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-            ) {
-                daysOfWeek.forEach { day ->
-                    Text(
-                        text = day,
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // 5x7 Calendar Grid
-            Column {
-                monthGrid.chunked(7).forEach { week ->
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        week.forEach { dateItem ->
-                            val isCurrentMonth = YearMonth.from(dateItem) == state.viewMonth
-                            val isSelected = dateItem == state.selectedDate
-                            val isToday = dateItem == today
-                            val dayTasks = state.tasks.filter { parseTaskLocalDate(it.date, zone) == dateItem }
-
-                            val dayColor = when {
-                                dayTasks.isEmpty() -> if (isCurrentMonth) palette.text else Color(0xFFC5C5C5)
-                                dayTasks.any { !it.completed && dateItem < today } -> palette.taskRed
-                                dayTasks.any { !it.completed && dateItem >= today } -> palette.taskBlue
-                                dayTasks.all { it.completed } -> palette.taskGreen
-                                else -> if (isCurrentMonth) palette.subtext else Color(0xFFC5C5C5)
-                            }
-
-                            Box(
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IconButton(
+                                onClick = { viewModel.changeMonth(-1) },
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .clickable { viewModel.selectDate(dateItem) },
-                                contentAlignment = Alignment.Center,
+                                    .size(40.dp)
+                                    .testTag("prev_month_button"),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .then(
-                                            if (isSelected) {
-                                                Modifier
-                                                    .background(Color(0x143A86FF))
-                                                    .drawBehind {
-                                                        drawLine(
-                                                            color = Color(0xFF3A86FF),
-                                                            start = Offset(0f, size.height),
-                                                            end = Offset(size.width, size.height),
-                                                            strokeWidth = 2.dp.toPx(),
-                                                        )
-                                                    }
-                                            } else if (isToday) {
-                                                Modifier.border(1.dp, Color(0xFFA0A0A0), CircleShape)
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = dateItem.dayOfMonth.toString(),
-                                        color = dayColor,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                    )
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronLeft,
+                                    contentDescription = "Previous month",
+                                    tint = palette.subtext,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.changeMonth(1) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("next_month_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = "Next month",
+                                    tint = palette.subtext,
+                                )
+                            }
+                        }
+                    }
+
+                    // Weekday row
+                    val daysOfWeek = listOf("S", "M", "T", "W", "T", "F", "S")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                    ) {
+                        daysOfWeek.forEach { day ->
+                            Text(
+                                text = day,
+                                color = palette.subtext,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // 5x7 Calendar Grid
+                    Column(modifier = Modifier.padding(bottom = 6.dp)) {
+                        monthGrid.chunked(7).forEach { week ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                week.forEach { dateItem ->
+                                    val isCurrentMonth = YearMonth.from(dateItem) == state.viewMonth
+                                    val isSelected = dateItem == state.selectedDate
+                                    val isToday = dateItem == today
+                                    val dayTasks = state.tasks.filter { parseTaskLocalDate(it.date, zone) == dateItem }
+
+                                    val dayColor = when {
+                                        dayTasks.isEmpty() -> if (isCurrentMonth) palette.text else Color(0xFFC5C5C5)
+                                        dayTasks.any { !it.completed && dateItem < today } -> palette.taskRed
+                                        dayTasks.any { !it.completed && dateItem >= today } -> palette.taskBlue
+                                        dayTasks.all { it.completed } -> palette.taskGreen
+                                        else -> if (isCurrentMonth) palette.subtext else Color(0xFFC5C5C5)
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clickable { viewModel.selectDate(dateItem) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .then(
+                                                    if (isSelected) {
+                                                        Modifier
+                                                            .background(Color(0x143A86FF))
+                                                            .drawBehind {
+                                                                drawLine(
+                                                                    color = Color(0xFF3A86FF),
+                                                                    start = Offset(0f, size.height),
+                                                                    end = Offset(size.width, size.height),
+                                                                    strokeWidth = 2.dp.toPx(),
+                                                                )
+                                                            }
+                                                    } else if (isToday) {
+                                                        Modifier.border(1.dp, Color(0xFFA0A0A0), CircleShape)
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = dateItem.dayOfMonth.toString(),
+                                                color = dayColor,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -265,64 +337,124 @@ fun TasksScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp)
-                    .padding(top = 24.dp),
+                    .padding(horizontal = 24.dp),
             ) {
-                Row(
+                // Drag Handle & Sheet Header
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .pointerInput(isCalendarExpanded, dragThresholdPx) {
+                            var sheetDrag = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { sheetDrag = 0f },
+                                onDragEnd = { sheetDrag = 0f },
+                                onDragCancel = { sheetDrag = 0f },
+                            ) { _, dragAmount ->
+                                sheetDrag += dragAmount
+                                if (!isCalendarExpanded && sheetDrag >= dragThresholdPx) {
+                                    isCalendarExpanded = true
+                                    sheetDrag = 0f
+                                } else if (isCalendarExpanded && sheetDrag <= -dragThresholdPx) {
+                                    isCalendarExpanded = false
+                                    sheetDrag = 0f
+                                }
+                            }
+                        }
+                        .padding(top = 12.dp, bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = state.selectedDate.format(DateTimeFormatter.ofPattern("MMMM d", Locale.US)),
-                        color = palette.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.2).sp,
-                    )
-                    IconButton(
-                        onClick = { viewModel.toggleEditMode() },
+                    Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("toggle_tasks_edit_button"),
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(palette.border),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = if (state.isEditMode) Icons.Filled.Check else Icons.Filled.Edit,
-                            contentDescription = if (state.isEditMode) "Finish editing" else "Edit tasks",
-                            tint = if (state.isEditMode) palette.taskGreen else palette.subtext,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { isCalendarExpanded = !isCalendarExpanded }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .testTag("toggle_calendar_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CalendarMonth,
+                                contentDescription = "Toggle calendar",
+                                tint = palette.taskBlue,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = state.selectedDate.format(DateTimeFormatter.ofPattern("MMMM d", Locale.US)),
+                                color = palette.title,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            )
+                            Icon(
+                                imageVector = if (isCalendarExpanded) {
+                                    Icons.Filled.KeyboardArrowUp
+                                } else {
+                                    Icons.Filled.KeyboardArrowDown
+                                },
+                                contentDescription = if (isCalendarExpanded) "Hide calendar" else "Show calendar",
+                                tint = palette.subtext,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { viewModel.toggleEditMode() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("toggle_tasks_edit_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (state.isEditMode) Icons.Filled.Check else Icons.Filled.Edit,
+                                contentDescription = if (state.isEditMode) "Finish editing" else "Edit tasks",
+                                tint = if (state.isEditMode) palette.taskGreen else palette.subtext,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
 
-                if (selectedDateTasks.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 40.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.EventAvailable,
-                            contentDescription = null,
-                            tint = palette.border,
-                            modifier = Modifier.size(36.dp),
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.no_tasks_for_day),
-                            color = palette.subtext,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (selectedDateTasks.isEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.EventAvailable,
+                                    contentDescription = null,
+                                    tint = palette.border,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = stringResource(R.string.no_tasks_for_day),
+                                    color = palette.subtext,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    } else {
                         items(selectedDateTasks, key = { it.id }) { task ->
                             TaskRow(
                                 task = task,

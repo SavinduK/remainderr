@@ -682,8 +682,15 @@ private fun NoteListCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
+                val renderedMarkdown = remember(displayBody, palette.title, categoryColor, palette.accent) {
+                    parseMarkdownAnnotatedString(
+                        markdown = displayBody,
+                        textColor = palette.title,
+                        accentColor = categoryColor ?: palette.accent,
+                    )
+                }
                 Text(
-                    text = displayBody,
+                    text = renderedMarkdown,
                     color = palette.title,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
