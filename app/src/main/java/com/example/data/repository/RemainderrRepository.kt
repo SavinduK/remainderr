@@ -1,18 +1,27 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.room.withTransaction
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.ExamResultEntity
+import com.example.data.local.ExamStreamEntity
+import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TransactionEntity
 import com.example.widget.RemainderrWidget
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 class RemainderrRepository(
     private val context: Context,
@@ -168,6 +177,112 @@ class RemainderrRepository(
         db.withTransaction {
             db.passwordDao().deleteAll()
             if (passwords.isNotEmpty()) db.passwordDao().insertAll(passwords)
+        }
+    }
+
+    // --- EXAMS ---
+    val examRegistrations: Flow<List<ExamRegistrationEntity>> = db.examRegistrationDao().observeAll()
+    val examStreams: Flow<List<ExamStreamEntity>> = db.examStreamDao().observeAll()
+    val examResults: Flow<List<ExamResultEntity>> = db.examResultDao().observeAll()
+    val examSubjectMarks: Flow<List<ExamSubjectMarkEntity>> = db.examSubjectMarkDao().observeAll()
+
+    suspend fun getExamRegistrationsOnce(): List<ExamRegistrationEntity> = db.examRegistrationDao().getAllOnce()
+    suspend fun getExamStreamsOnce(): List<ExamStreamEntity> = db.examStreamDao().getAllOnce()
+    suspend fun getExamResultsOnce(): List<ExamResultEntity> = db.examResultDao().getAllOnce()
+    suspend fun getExamSubjectMarksOnce(): List<ExamSubjectMarkEntity> = db.examSubjectMarkDao().getAllOnce()
+
+    suspend fun saveExamRegistration(item: ExamRegistrationEntity) {
+        db.examRegistrationDao().insert(item)
+    }
+
+    suspend fun toggleExamRegistered(id: String, current: Boolean) {
+        db.examRegistrationDao().updateRegistered(id, !current, System.currentTimeMillis())
+    }
+
+    suspend fun toggleExamCompleted(id: String, current: Boolean) {
+        db.examRegistrationDao().updateCompleted(id, !current, System.currentTimeMillis())
+    }
+
+    suspend fun deleteExamRegistration(id: String) {
+        val current = db.examRegistrationDao().getAllOnce().firstOrNull { it.id == id }
+        db.examRegistrationDao().deleteById(id)
+        current?.receiptPath?.let { path ->
+            withContext(Dispatchers.IO) {
+                runCatching { File(path).delete() }
+            }
+        }
+    }
+
+    suspend fun saveExamStream(stream: ExamStreamEntity) {
+        db.examStreamDao().insert(stream)
+    }
+
+    suspend fun deleteExamStream(streamId: String) {
+        db.withTransaction {
+            db.examSubjectMarkDao().deleteByStreamId(streamId)
+            db.examResultDao().deleteByStreamId(streamId)
+            db.examStreamDao().deleteById(streamId)
+        }
+    }
+
+    suspend fun saveExamResultWithSubjects(
+        result: ExamResultEntity,
+        subjects: List<ExamSubjectMarkEntity>,
+    ) {
+        db.withTransaction {
+            db.examResultDao().insert(result)
+            db.examSubjectMarkDao().deleteByExamResultId(result.id)
+            if (subjects.isNotEmpty()) {
+                db.examSubjectMarkDao().insertAll(subjects)
+            }
+        }
+    }
+
+    suspend fun deleteExamResult(resultId: String) {
+        db.withTransaction {
+            db.examSubjectMarkDao().deleteByExamResultId(resultId)
+            db.examResultDao().deleteById(resultId)
+        }
+    }
+
+    suspend fun replaceExamsData(
+        registrations: List<ExamRegistrationEntity>,
+        streams: List<ExamStreamEntity>,
+        results: List<ExamResultEntity>,
+        subjectMarks: List<ExamSubjectMarkEntity>,
+    ) {
+        db.withTransaction {
+            db.examRegistrationDao().deleteAll()
+            if (registrations.isNotEmpty()) db.examRegistrationDao().insertAll(registrations)
+            db.examStreamDao().deleteAll()
+            if (streams.isNotEmpty()) db.examStreamDao().insertAll(streams)
+            db.examResultDao().deleteAll()
+            if (results.isNotEmpty()) db.examResultDao().insertAll(results)
+            db.examSubjectMarkDao().deleteAll()
+            if (subjectMarks.isNotEmpty()) db.examSubjectMarkDao().insertAll(subjectMarks)
+        }
+    }
+
+    suspend fun saveReceiptFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "exam_receipts").apply { mkdirs() }
+            val dest = File(dir, "receipt_${UUID.randomUUID()}.jpg")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return@withContext null
+            if (dest.exists() && dest.length() > 0L) dest.absolutePath else null
+        }.getOrNull()
+    }
+
+    fun deleteReceiptFile(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val file = File(path)
+            if (file.absolutePath.startsWith(File(context.filesDir, "exam_receipts").absolutePath)) {
+                file.delete()
+            }
         }
     }
 }

@@ -8,7 +8,14 @@
     <string name="nav_diary">Diary</string>
     <string name="nav_cash">Cash</string>
     <string name="nav_notes">Notes</string>
+    <string name="nav_exams">Exams</string>
     <string name="nav_settings">Settings</string>
+
+    <!-- Exams -->
+    <string name="exams_title">Exams</string>
+    <string name="exams_tab_registration">Registration</string>
+    <string name="exams_tab_results">Results</string>
+    <string name="no_exam_data_empty">No exam data. Tap + to add one.</string>
 
     <!-- Tasks -->
     <string name="tasks_title">Tasks</string>

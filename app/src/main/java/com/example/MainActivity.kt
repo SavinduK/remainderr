@@ -26,12 +26,19 @@ import com.example.ui.diary.AddDiaryEntryScreen
 import com.example.ui.diary.DiaryScreen
 import com.example.ui.diary.DiaryViewModel
 import com.example.ui.diary.EditDiaryEntryScreen
+import com.example.ui.exams.ExamResultDetailScreen
+import com.example.ui.exams.ExamStreamDetailScreen
+import com.example.ui.exams.ExamsScreen
+import com.example.ui.exams.ExamsViewModel
 import com.example.ui.navigation.AddDiaryEntryRoute
 import com.example.ui.navigation.AddNoteRoute
 import com.example.ui.navigation.AddTaskRoute
 import com.example.ui.navigation.AddTransactionRoute
 import com.example.ui.navigation.DiaryRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
+import com.example.ui.navigation.ExamResultDetailRoute
+import com.example.ui.navigation.ExamStreamDetailRoute
+import com.example.ui.navigation.ExamsRoute
 import com.example.ui.navigation.NotesRoute
 import com.example.ui.navigation.PasswordsRoute
 import com.example.ui.navigation.SettingsRoute
@@ -87,15 +94,20 @@ class MainActivity : ComponentActivity() {
                 val passwordsViewModel: PasswordsViewModel = viewModel(
                     factory = PasswordsViewModel.Factory(container.repository),
                 )
+                val examsViewModel: ExamsViewModel = viewModel(
+                    factory = ExamsViewModel.Factory(container.repository),
+                )
 
                 val showBottomBar = destination == null ||
                     destination.hasRoute<TasksRoute>() ||
                     destination.hasRoute<NotesRoute>() ||
+                    destination.hasRoute<ExamsRoute>() ||
                     destination.hasRoute<SettingsRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
                     destination.hasRoute<NotesRoute>() -> MainTab.NOTES
+                    destination.hasRoute<ExamsRoute>() -> MainTab.EXAMS
                     destination.hasRoute<SettingsRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
@@ -110,6 +122,7 @@ class MainActivity : ComponentActivity() {
                                     val targetRoute: Any = when (tab) {
                                         MainTab.TASKS -> TasksRoute
                                         MainTab.NOTES -> NotesRoute
+                                        MainTab.EXAMS -> ExamsRoute
                                         MainTab.SETTINGS -> SettingsRoute
                                     }
                                     navController.navigate(targetRoute) {
@@ -204,6 +217,34 @@ class MainActivity : ComponentActivity() {
                                 AddNoteScreen(
                                     noteId = route.noteId,
                                     viewModel = notesViewModel,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+
+                            composable<ExamsRoute> {
+                                ExamsScreen(
+                                    viewModel = examsViewModel,
+                                    onOpenStream = { streamId ->
+                                        navController.navigate(ExamStreamDetailRoute(streamId))
+                                    },
+                                )
+                            }
+                            composable<ExamStreamDetailRoute> { entry ->
+                                val route = entry.toRoute<ExamStreamDetailRoute>()
+                                ExamStreamDetailScreen(
+                                    streamId = route.streamId,
+                                    viewModel = examsViewModel,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenExamResult = { examResultId ->
+                                        navController.navigate(ExamResultDetailRoute(examResultId))
+                                    },
+                                )
+                            }
+                            composable<ExamResultDetailRoute> { entry ->
+                                val route = entry.toRoute<ExamResultDetailRoute>()
+                                ExamResultDetailScreen(
+                                    examResultId = route.examResultId,
+                                    viewModel = examsViewModel,
                                     onBack = { navController.popBackStack() },
                                 )
                             }

@@ -1,0 +1,284 @@
+package com.example.ui.exams
+
+import androidx.compose.ui.graphics.Color
+import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.ExamResultEntity
+import com.example.data.local.ExamStreamEntity
+import com.example.data.local.ExamSubjectMarkEntity
+import com.example.ui.theme.RemainderrPalette
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+enum class ExamCardTone {
+    GREEN,
+    YELLOW,
+    RED,
+}
+
+enum class DeansAwardStatus(val label: String) {
+    ON_TRACK("On track"),
+    AT_RISK("At risk"),
+    NOT_ACHIEVABLE("Not achievable"),
+}
+
+sealed interface TargetRequirement {
+    data object Achieved : TargetRequirement
+    data class Needed(val percent: Double) : TargetRequirement
+    data object NotAchievable : TargetRequirement
+}
+
+data class ExamResultWithMarks(
+    val result: ExamResultEntity,
+    val subjects: List<ExamSubjectMarkEntity>,
+) {
+    val overallPercentage: Double
+        get() = calculateOverallExamPercentage(subjects)
+
+    val subjectAveragePercentage: Double
+        get() = calculateSubjectMeanPercentage(subjects)
+}
+
+data class StreamSummaryModel(
+    val stream: ExamStreamEntity,
+    val exams: List<ExamResultWithMarks>,
+    val averagePercentage: Double,
+    val passRequirement: TargetRequirement,
+    val distinctionRequirement: TargetRequirement,
+)
+
+data class DeansAwardSummary(
+    val year: Int,
+    val examCount: Int,
+    val yearAverage: Double,
+    val neededInRemaining: TargetRequirement,
+    val status: DeansAwardStatus,
+    val hasExamBelow70Closed: Boolean,
+)
+
+object ExamCalculations {
+    private val displayDateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+    fun parseDate(isoDate: String): LocalDate? {
+        return runCatching { LocalDate.parse(isoDate.take(10)) }.getOrNull()
+    }
+
+    fun formatDate(isoDate: String): String {
+        val parsed = parseDate(isoDate) ?: return isoDate
+        return parsed.format(displayDateFormatter)
+    }
+
+    fun formatPercent(value: Double): String {
+        val safe = if (value.isNaN() || value.isInfinite()) 0.0 else value
+        return String.format(Locale.US, "%.1f%%", safe)
+    }
+
+    fun formatMark(value: Double): String {
+        val safe = if (value.isNaN() || value.isInfinite()) 0.0 else value
+        return if (kotlin.math.abs(safe - safe.toLong()) < 0.0001) {
+            safe.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.1f", safe)
+        }
+    }
+
+    fun toneColor(tone: ExamCardTone, palette: RemainderrPalette): Color {
+        return when (tone) {
+            ExamCardTone.GREEN -> palette.taskGreen
+            ExamCardTone.YELLOW -> Color(0xFFF59E0B)
+            ExamCardTone.RED -> palette.taskRed
+        }
+    }
+
+    fun averageTone(average: Double): ExamCardTone {
+        return when {
+            average < 50.0 -> ExamCardTone.RED
+            average < 70.0 -> ExamCardTone.YELLOW
+            else -> ExamCardTone.GREEN
+        }
+    }
+
+    fun selectNextUpcomingExam(
+        registrations: List<ExamRegistrationEntity>,
+        today: LocalDate = LocalDate.now(),
+    ): ExamRegistrationEntity? {
+        val futureIncomplete = registrations
+            .filter { reg ->
+                val date = parseDate(reg.examDate)
+                !reg.isCompleted && date != null && !date.isBefore(today)
+            }
+            .sortedBy { it.examDate }
+        if (futureIncomplete.isNotEmpty()) return futureIncomplete.first()
+
+        val pastIncomplete = registrations
+            .filter { reg ->
+                val date = parseDate(reg.examDate)
+                !reg.isCompleted && date != null && date.isBefore(today)
+            }
+            .sortedByDescending { it.examDate }
+        return pastIncomplete.firstOrNull()
+    }
+
+    fun topCardTone(
+        registrations: List<ExamRegistrationEntity>,
+        nextUpcoming: ExamRegistrationEntity?,
+        today: LocalDate = LocalDate.now(),
+    ): ExamCardTone {
+        if (registrations.isEmpty()) return ExamCardTone.RED
+        val hasPassedIncomplete = registrations.any { reg ->
+            val date = parseDate(reg.examDate)
+            !reg.isCompleted && date != null && date.isBefore(today)
+        }
+        if (hasPassedIncomplete) return ExamCardTone.RED
+
+        if (nextUpcoming == null) return ExamCardTone.GREEN
+
+        val date = parseDate(nextUpcoming.examDate) ?: return ExamCardTone.RED
+        val daysRemaining = ChronoUnit.DAYS.between(today, date)
+
+        return when {
+            !nextUpcoming.isRegistered && daysRemaining <= 21L -> ExamCardTone.RED
+            !nextUpcoming.isRegistered -> ExamCardTone.YELLOW
+            else -> ExamCardTone.GREEN
+        }
+    }
+
+    fun rowTone(
+        registration: ExamRegistrationEntity,
+        today: LocalDate = LocalDate.now(),
+    ): ExamCardTone {
+        if (registration.isCompleted) return ExamCardTone.GREEN
+        val date = parseDate(registration.examDate) ?: return ExamCardTone.RED
+        val days = ChronoUnit.DAYS.between(today, date)
+        return when {
+            days < 0L -> ExamCardTone.RED
+            !registration.isRegistered && days <= 21L -> ExamCardTone.RED
+            !registration.isRegistered -> ExamCardTone.YELLOW
+            else -> ExamCardTone.GREEN
+        }
+    }
+
+    fun daysRemainingLabel(
+        isoDate: String,
+        today: LocalDate = LocalDate.now(),
+    ): String {
+        val date = parseDate(isoDate) ?: return ""
+        val days = ChronoUnit.DAYS.between(today, date)
+        return when {
+            days < 0L -> {
+                val overdue = -days
+                "Overdue by $overdue ${if (overdue == 1L) "day" else "days"}"
+            }
+            days == 0L -> "Today"
+            days == 1L -> "1 day remaining"
+            else -> "$days days remaining"
+        }
+    }
+
+    fun subjectPercentage(subject: ExamSubjectMarkEntity): Double {
+        return if (subject.outOfThisTerm > 0.0) {
+            (subject.marksObtained / subject.outOfThisTerm) * 100.0
+        } else {
+            0.0
+        }
+    }
+
+    fun calculateExpectedAverageNeeded(
+        exams: List<ExamResultWithMarks>,
+        targetPercent: Double,
+    ): TargetRequirement {
+        if (exams.isEmpty()) return TargetRequirement.Needed(targetPercent)
+
+        val sumEarnedFinal = exams.sumOf { (it.overallPercentage / 100.0) * it.result.totalOutOfThisTerm }
+        val sumTermMax = exams.sumOf { it.result.totalOutOfThisTerm }
+        val sumFinalMax = exams.sumOf { it.result.totalOutOfFinal }
+        val remaining = (sumFinalMax - sumTermMax).coerceAtLeast(0.0)
+
+        if (sumFinalMax <= 0.0 || sumTermMax <= 0.0) {
+            return TargetRequirement.Needed(targetPercent)
+        }
+
+        val targetMarks = (targetPercent / 100.0) * sumFinalMax
+        if (remaining <= 0.0001) {
+            val achievedPct = (sumEarnedFinal / sumTermMax) * 100.0
+            return if (achievedPct >= targetPercent - 0.0001) {
+                TargetRequirement.Achieved
+            } else {
+                TargetRequirement.NotAchievable
+            }
+        }
+
+        val neededMarks = targetMarks - sumEarnedFinal
+        if (neededMarks <= 0.0001) {
+            return TargetRequirement.Achieved
+        }
+
+        val neededPct = (neededMarks / remaining) * 100.0
+        return if (neededPct > 100.0001) {
+            TargetRequirement.NotAchievable
+        } else {
+            TargetRequirement.Needed(neededPct)
+        }
+    }
+
+    fun calculateDeansAwardSummary(
+        allResults: List<ExamResultWithMarks>,
+        year: Int,
+    ): DeansAwardSummary {
+        val yearResults = allResults.filter { it.result.year == year }
+        if (yearResults.isEmpty()) {
+            return DeansAwardSummary(
+                year = year,
+                examCount = 0,
+                yearAverage = 0.0,
+                neededInRemaining = TargetRequirement.Needed(70.0),
+                status = DeansAwardStatus.ON_TRACK,
+                hasExamBelow70Closed = false,
+            )
+        }
+
+        val yearAvg = yearResults.map { it.overallPercentage }.average()
+        val yearRequirement = calculateExpectedAverageNeeded(yearResults, 70.0)
+        val hasExamImpossible = yearResults.any {
+            calculateExpectedAverageNeeded(listOf(it), 70.0) is TargetRequirement.NotAchievable
+        }
+        val allCurrently70Plus = yearResults.all { it.overallPercentage >= 70.0 - 0.0001 }
+
+        val status = when {
+            hasExamImpossible || yearRequirement is TargetRequirement.NotAchievable ->
+                DeansAwardStatus.NOT_ACHIEVABLE
+            allCurrently70Plus && yearAvg >= 70.0 - 0.0001 ->
+                DeansAwardStatus.ON_TRACK
+            else ->
+                DeansAwardStatus.AT_RISK
+        }
+
+        return DeansAwardSummary(
+            year = year,
+            examCount = yearResults.size,
+            yearAverage = yearAvg,
+            neededInRemaining = if (hasExamImpossible) TargetRequirement.NotAchievable else yearRequirement,
+            status = status,
+            hasExamBelow70Closed = hasExamImpossible,
+        )
+    }
+
+    fun formatTargetRequirement(req: TargetRequirement): String = when (req) {
+        TargetRequirement.Achieved -> "Achieved ✓"
+        TargetRequirement.NotAchievable -> "Not achievable"
+        is TargetRequirement.Needed -> formatPercent(req.percent)
+    }
+}
+
+fun calculateOverallExamPercentage(subjects: List<ExamSubjectMarkEntity>): Double {
+    if (subjects.isEmpty()) return 0.0
+    val sumObtained = subjects.sumOf { it.marksObtained }
+    val sumTermMax = subjects.sumOf { it.outOfThisTerm }
+    return if (sumTermMax > 0.0) (sumObtained / sumTermMax) * 100.0 else 0.0
+}
+
+fun calculateSubjectMeanPercentage(subjects: List<ExamSubjectMarkEntity>): Double {
+    if (subjects.isEmpty()) return 0.0
+    return subjects.map { ExamCalculations.subjectPercentage(it) }.average()
+}

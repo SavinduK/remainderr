@@ -427,7 +427,7 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "This will replace your local notes, tasks, transactions, and passwords with the data stored in \"${state.folderName}\" on Google Drive.",
+                    text = "This will replace your local notes, tasks, transactions, passwords, and exams with the data stored in \"${state.folderName}\" on Google Drive.",
                     color = palette.subtext,
                 )
             },

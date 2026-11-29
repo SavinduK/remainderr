@@ -143,3 +143,96 @@ interface PasswordDao {
     @Query("DELETE FROM passwords")
     suspend fun deleteAll()
 }
+
+@Dao
+interface ExamRegistrationDao {
+    @Query("SELECT * FROM exam_registrations ORDER BY examDate DESC")
+    fun observeAll(): Flow<List<ExamRegistrationEntity>>
+
+    @Query("SELECT * FROM exam_registrations ORDER BY examDate DESC")
+    suspend fun getAllOnce(): List<ExamRegistrationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: ExamRegistrationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<ExamRegistrationEntity>)
+
+    @Query("UPDATE exam_registrations SET isRegistered = :isRegistered, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateRegistered(id: String, isRegistered: Boolean, updatedAt: Long)
+
+    @Query("UPDATE exam_registrations SET isCompleted = :isCompleted, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateCompleted(id: String, isCompleted: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM exam_registrations WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM exam_registrations")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ExamStreamDao {
+    @Query("SELECT * FROM exam_streams ORDER BY sortOrder ASC, name ASC")
+    fun observeAll(): Flow<List<ExamStreamEntity>>
+
+    @Query("SELECT * FROM exam_streams ORDER BY sortOrder ASC, name ASC")
+    suspend fun getAllOnce(): List<ExamStreamEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(stream: ExamStreamEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(streams: List<ExamStreamEntity>)
+
+    @Query("DELETE FROM exam_streams WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM exam_streams")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ExamResultDao {
+    @Query("SELECT * FROM exam_results ORDER BY year DESC, updatedAt DESC")
+    fun observeAll(): Flow<List<ExamResultEntity>>
+
+    @Query("SELECT * FROM exam_results ORDER BY year DESC, updatedAt DESC")
+    suspend fun getAllOnce(): List<ExamResultEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(result: ExamResultEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(results: List<ExamResultEntity>)
+
+    @Query("DELETE FROM exam_results WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM exam_results WHERE streamId = :streamId")
+    suspend fun deleteByStreamId(streamId: String)
+
+    @Query("DELETE FROM exam_results")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ExamSubjectMarkDao {
+    @Query("SELECT * FROM exam_subject_marks ORDER BY sortOrder ASC")
+    fun observeAll(): Flow<List<ExamSubjectMarkEntity>>
+
+    @Query("SELECT * FROM exam_subject_marks ORDER BY sortOrder ASC")
+    suspend fun getAllOnce(): List<ExamSubjectMarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(marks: List<ExamSubjectMarkEntity>)
+
+    @Query("DELETE FROM exam_subject_marks WHERE examResultId = :examResultId")
+    suspend fun deleteByExamResultId(examResultId: String)
+
+    @Query("DELETE FROM exam_subject_marks WHERE examResultId IN (SELECT id FROM exam_results WHERE streamId = :streamId)")
+    suspend fun deleteByStreamId(streamId: String)
+
+    @Query("DELETE FROM exam_subject_marks")
+    suspend fun deleteAll()
+}

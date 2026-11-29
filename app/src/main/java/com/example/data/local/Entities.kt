@@ -65,3 +65,51 @@ data class PasswordEntity(
     val username: String,
     val password: String,
 )
+
+@Serializable
+@Entity(tableName = "exam_registrations")
+data class ExamRegistrationEntity(
+    @PrimaryKey val id: String,
+    val stream: String,
+    val examName: String,
+    val examDate: String,
+    val isRegistered: Boolean = false,
+    val isCompleted: Boolean = false,
+    val receiptPath: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "exam_streams")
+data class ExamStreamEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val sortOrder: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "exam_results")
+data class ExamResultEntity(
+    @PrimaryKey val id: String,
+    val streamId: String,
+    val examName: String,
+    val term: String,
+    val year: Int,
+    val totalOutOfFinal: Double,
+    val totalOutOfThisTerm: Double,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "exam_subject_marks")
+data class ExamSubjectMarkEntity(
+    @PrimaryKey val id: String,
+    val examResultId: String,
+    val name: String,
+    val marksObtained: Double,
+    val outOfThisTerm: Double,
+    val outOfFinal: Double,
+    val sortOrder: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)

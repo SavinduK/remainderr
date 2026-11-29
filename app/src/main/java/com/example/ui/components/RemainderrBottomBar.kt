@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +36,7 @@ import com.example.ui.theme.RemainderrTheme
 enum class MainTab {
     TASKS,
     NOTES,
+    EXAMS,
     SETTINGS,
 }
 
@@ -55,6 +57,7 @@ fun RemainderrBottomBar(
     val items = listOf(
         TabItem(MainTab.TASKS, R.string.nav_tasks, Icons.AutoMirrored.Filled.FormatListBulleted, "nav_tasks"),
         TabItem(MainTab.NOTES, R.string.nav_notes, Icons.AutoMirrored.Filled.StickyNote2, "nav_notes"),
+        TabItem(MainTab.EXAMS, R.string.nav_exams, Icons.Filled.School, "nav_exams"),
         TabItem(MainTab.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, "nav_settings"),
     )
 

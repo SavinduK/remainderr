@@ -3,6 +3,10 @@ package com.example.data.remote
 import android.app.Activity
 import android.content.Context
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.ExamResultEntity
+import com.example.data.local.ExamStreamEntity
+import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.SecureConfigStore
@@ -45,6 +49,14 @@ data class TransactionsSyncPayload(
     val creditCards: List<CreditCardEntity> = emptyList(),
 )
 
+@Serializable
+data class ExamsSyncPayload(
+    val registrations: List<ExamRegistrationEntity> = emptyList(),
+    val streams: List<ExamStreamEntity> = emptyList(),
+    val results: List<ExamResultEntity> = emptyList(),
+    val subjectMarks: List<ExamSubjectMarkEntity> = emptyList(),
+)
+
 data class DriveSyncSummary(
     val email: String,
     val folderId: String,
@@ -52,6 +64,7 @@ data class DriveSyncSummary(
     val tasksCount: Int,
     val transactionsCount: Int,
     val passwordsCount: Int,
+    val examsCount: Int,
     val syncedAt: Long,
 )
 
@@ -66,6 +79,7 @@ class GoogleDriveSyncManager(
         private const val FILE_TASKS = "tasks.json"
         private const val FILE_TRANSACTIONS = "transactions.json"
         private const val FILE_PASSWORDS = "passwords.json"
+        private const val FILE_EXAMS = "exams.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.file"),
@@ -161,6 +175,45 @@ class GoogleDriveSyncManager(
             repository.replacePasswords(mergedPasswords)
             upsertJsonFile(accessToken, folderId, FILE_PASSWORDS, json.encodeToString(mergedPasswords))
 
+            // 5. Exams (registrations, streams, results, subject marks)
+            val localRegs = repository.getExamRegistrationsOnce()
+            val localStreams = repository.getExamStreamsOnce()
+            val localResults = repository.getExamResultsOnce()
+            val localMarks = repository.getExamSubjectMarksOnce()
+            val remoteExams = readFileText(accessToken, folderId, FILE_EXAMS)?.let { decodeExamsPayload(it) }
+            val mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
+                val chosen = if (b.updatedAt > a.updatedAt) b else a
+                if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
+                    chosen.copy(receiptPath = a.receiptPath)
+                } else {
+                    chosen
+                }
+            }
+            val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
+                if (b.updatedAt > a.updatedAt) b else a
+            }
+            val mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
+                if (b.updatedAt > a.updatedAt) b else a
+            }
+            val validResultIds = mergedResults.map { it.id }.toSet()
+            val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
+                if (b.updatedAt > a.updatedAt) b else a
+            }.filter { it.examResultId in validResultIds }
+            repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks)
+            upsertJsonFile(
+                accessToken,
+                folderId,
+                FILE_EXAMS,
+                json.encodeToString(
+                    ExamsSyncPayload(
+                        registrations = mergedRegs,
+                        streams = mergedStreams,
+                        results = mergedResults,
+                        subjectMarks = mergedMarks,
+                    ),
+                ),
+            )
+
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
 
@@ -171,6 +224,7 @@ class GoogleDriveSyncManager(
                 tasksCount = mergedTasks.size,
                 transactionsCount = mergedTxs.size,
                 passwordsCount = mergedPasswords.size,
+                examsCount = mergedRegs.size + mergedResults.size,
                 syncedAt = now,
             )
         }
@@ -189,6 +243,10 @@ class GoogleDriveSyncManager(
             val txs = repository.getTransactionsOnce()
             val cards = repository.getCreditCardsOnce()
             val passwords = repository.getPasswordsOnce()
+            val regs = repository.getExamRegistrationsOnce()
+            val streams = repository.getExamStreamsOnce()
+            val results = repository.getExamResultsOnce()
+            val marks = repository.getExamSubjectMarksOnce()
 
             upsertJsonFile(
                 accessToken,
@@ -204,6 +262,19 @@ class GoogleDriveSyncManager(
                 json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)),
             )
             upsertJsonFile(accessToken, folderId, FILE_PASSWORDS, json.encodeToString(passwords))
+            upsertJsonFile(
+                accessToken,
+                folderId,
+                FILE_EXAMS,
+                json.encodeToString(
+                    ExamsSyncPayload(
+                        registrations = regs,
+                        streams = streams,
+                        results = results,
+                        subjectMarks = marks,
+                    ),
+                ),
+            )
 
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
@@ -215,6 +286,7 @@ class GoogleDriveSyncManager(
                 tasksCount = tasks.size,
                 transactionsCount = txs.size,
                 passwordsCount = passwords.size,
+                examsCount = regs.size + results.size,
                 syncedAt = now,
             )
         }
@@ -231,8 +303,9 @@ class GoogleDriveSyncManager(
             val tasksText = readFileText(accessToken, folderId, FILE_TASKS)
             val txsText = readFileText(accessToken, folderId, FILE_TRANSACTIONS)
             val passwordsText = readFileText(accessToken, folderId, FILE_PASSWORDS)
+            val examsText = readFileText(accessToken, folderId, FILE_EXAMS)
 
-            if (notesText == null && tasksText == null && txsText == null && passwordsText == null) {
+            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null) {
                 throw IllegalStateException("No synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
 
@@ -240,6 +313,7 @@ class GoogleDriveSyncManager(
             var tasksCount = repository.getTasksOnce().size
             var txsCount = repository.getTransactionsOnce().size
             var passwordsCount = repository.getPasswordsOnce().size
+            var examsCount = repository.getExamRegistrationsOnce().size + repository.getExamResultsOnce().size
 
             notesText?.let {
                 val payload = decodeNotesPayload(it)
@@ -261,6 +335,16 @@ class GoogleDriveSyncManager(
                 repository.replacePasswords(passwords)
                 passwordsCount = passwords.size
             }
+            examsText?.let {
+                val payload = decodeExamsPayload(it)
+                repository.replaceExamsData(
+                    registrations = payload.registrations,
+                    streams = payload.streams,
+                    results = payload.results,
+                    subjectMarks = payload.subjectMarks,
+                )
+                examsCount = payload.registrations.size + payload.results.size
+            }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
@@ -272,6 +356,7 @@ class GoogleDriveSyncManager(
                 tasksCount = tasksCount,
                 transactionsCount = txsCount,
                 passwordsCount = passwordsCount,
+                examsCount = examsCount,
                 syncedAt = now,
             )
         }
@@ -303,6 +388,10 @@ class GoogleDriveSyncManager(
         return runCatching { json.decodeFromString<List<PasswordEntity>>(text) }.getOrDefault(emptyList())
     }
 
+    private fun decodeExamsPayload(text: String): ExamsSyncPayload {
+        return runCatching { json.decodeFromString<ExamsSyncPayload>(text) }.getOrDefault(ExamsSyncPayload())
+    }
+
     private fun <T : Any> mergeById(
         local: List<T>,
         remote: List<T>,
@@ -324,6 +413,10 @@ class GoogleDriveSyncManager(
         is TransactionEntity -> item.id
         is CreditCardEntity -> item.id
         is PasswordEntity -> item.id
+        is ExamRegistrationEntity -> item.id
+        is ExamStreamEntity -> item.id
+        is ExamResultEntity -> item.id
+        is ExamSubjectMarkEntity -> item.id
         else -> item.hashCode().toString()
     }
 

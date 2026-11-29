@@ -15,5 +15,9 @@ import kotlinx.serialization.Serializable
 @Serializable object NotesRoute
 @Serializable data class AddNoteRoute(val noteId: String? = null)
 
+@Serializable object ExamsRoute
+@Serializable data class ExamStreamDetailRoute(val streamId: String)
+@Serializable data class ExamResultDetailRoute(val examResultId: String)
+
 @Serializable object SettingsRoute
 @Serializable object PasswordsRoute
