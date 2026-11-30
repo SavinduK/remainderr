@@ -28,12 +28,16 @@ import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,7 +65,7 @@ import java.util.Locale
 @Composable
 fun AddTaskScreen(
     onBack: () -> Unit,
-    onSave: (title: String, description: String, date: LocalDate, startTime: LocalTime?, endTime: LocalTime?) -> Unit,
+    onSave: (title: String, description: String, date: LocalDate, startTime: LocalTime?, endTime: LocalTime?, isPinned: Boolean) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
     val context = LocalContext.current
@@ -71,6 +75,7 @@ fun AddTaskScreen(
     var date by remember { mutableStateOf(LocalDate.now()) }
     var startTime by remember { mutableStateOf<LocalTime?>(null) }
     var endTime by remember { mutableStateOf<LocalTime?>(null) }
+    var isPinned by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val openDatePicker = {
@@ -106,7 +111,7 @@ fun AddTaskScreen(
                 validationError = "Invalid Time" to "End time must be after start time"
             }
             else -> {
-                onSave(title, description, date, startTime, endTime)
+                onSave(title, description, date, startTime, endTime, isPinned)
                 onBack()
             }
         }
@@ -255,6 +260,62 @@ fun AddTaskScreen(
                     .fillMaxWidth()
                     .testTag("task_description_input"),
             )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(palette.card)
+                    .border(
+                        1.dp,
+                        if (isPinned) palette.accent.copy(alpha = 0.6f) else palette.border,
+                        RoundedCornerShape(15.dp),
+                    )
+                    .testTag("pin_task_toggle")
+                    .clickable { isPinned = !isPinned }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = "Pin task",
+                        tint = if (isPinned) palette.accent else palette.subtext,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Pin Task",
+                            color = palette.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Show on widget every day & sync to Drive",
+                            color = palette.subtext,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Switch(
+                    checked = isPinned,
+                    onCheckedChange = { isPinned = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = palette.accent,
+                        uncheckedThumbColor = palette.subtext,
+                        uncheckedTrackColor = palette.background,
+                    ),
+                )
+            }
 
             Spacer(modifier = Modifier.height(32.dp))
         }

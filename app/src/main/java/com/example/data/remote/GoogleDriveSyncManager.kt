@@ -149,12 +149,19 @@ class GoogleDriveSyncManager(
                 json.encodeToString(NotesSyncPayload(notes = mergedNotes, categories = mergedCategories)),
             )
 
-            // 2. Tasks
+            // 2. Tasks (only pinned tasks sync to Google Drive)
             val localTasks = repository.getTasksOnce()
-            val remoteTasks = readFileText(accessToken, folderId, FILE_TASKS)?.let { decodeTasks(it) }.orEmpty()
-            val mergedTasks = mergeById(localTasks, remoteTasks) { a, b -> b }
-            repository.replaceTasks(mergedTasks)
-            upsertJsonFile(accessToken, folderId, FILE_TASKS, json.encodeToString(mergedTasks))
+            val localPinnedTasks = localTasks.filter { it.isPinned }
+            val localUnpinnedTasks = localTasks.filter { !it.isPinned }
+            val remotePinnedTasks = readFileText(accessToken, folderId, FILE_TASKS)
+                ?.let { decodeTasks(it) }
+                .orEmpty()
+                .filter { it.isPinned }
+            val mergedPinnedTasks = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
+            val mergedPinnedIds = mergedPinnedTasks.map { it.id }.toSet()
+            val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + mergedPinnedTasks
+            repository.replaceTasks(combinedTasks)
+            upsertJsonFile(accessToken, folderId, FILE_TASKS, json.encodeToString(mergedPinnedTasks))
 
             // 3. Transactions (+ Credit Cards)
             val localTxs = repository.getTransactionsOnce()
@@ -228,7 +235,7 @@ class GoogleDriveSyncManager(
                 email = email.ifBlank { secureConfigStore.getDriveEmail() },
                 folderId = folderId,
                 notesCount = mergedNotes.size,
-                tasksCount = mergedTasks.size,
+                tasksCount = mergedPinnedTasks.size,
                 transactionsCount = mergedTxs.size,
                 passwordsCount = mergedPasswords.size,
                 examsCount = mergedRegs.size + mergedResults.size,
@@ -246,7 +253,7 @@ class GoogleDriveSyncManager(
 
             val notes = repository.getNotesOnce()
             val categories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
-            val tasks = repository.getTasksOnce()
+            val tasks = repository.getTasksOnce().filter { it.isPinned }
             val txs = repository.getTransactionsOnce()
             val cards = repository.getCreditCardsOnce()
             val passwords = repository.getPasswordsOnce()
@@ -319,7 +326,7 @@ class GoogleDriveSyncManager(
             }
 
             var notesCount = repository.getNotesOnce().size
-            var tasksCount = repository.getTasksOnce().size
+            var tasksCount = repository.getTasksOnce().count { it.isPinned }
             var txsCount = repository.getTransactionsOnce().size
             var passwordsCount = repository.getPasswordsOnce().size
             var examsCount = repository.getExamRegistrationsOnce().size + repository.getExamResultsOnce().size
@@ -330,9 +337,11 @@ class GoogleDriveSyncManager(
                 notesCount = payload.notes.size
             }
             tasksText?.let {
-                val tasks = decodeTasks(it)
-                repository.replaceTasks(tasks)
-                tasksCount = tasks.size
+                val remotePinned = decodeTasks(it).filter { t -> t.isPinned }
+                val localUnpinned = repository.getTasksOnce().filter { t -> !t.isPinned }
+                val pinnedIds = remotePinned.map { t -> t.id }.toSet()
+                repository.replaceTasks(localUnpinned.filter { t -> t.id !in pinnedIds } + remotePinned)
+                tasksCount = remotePinned.size
             }
             txsText?.let {
                 val payload = decodeTransactionsPayload(it)

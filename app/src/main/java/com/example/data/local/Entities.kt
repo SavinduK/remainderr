@@ -15,6 +15,7 @@ data class TaskEntity(
     val startTime: String? = null,
     val endTime: String? = null,
     val createdDate: String? = null,
+    val isPinned: Boolean = false,
 )
 
 @Serializable

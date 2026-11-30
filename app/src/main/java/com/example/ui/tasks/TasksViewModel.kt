@@ -102,6 +102,12 @@ class TasksViewModel(
         }
     }
 
+    fun togglePin(task: TaskEntity) {
+        viewModelScope.launch {
+            repository.toggleTaskPinned(task.id, task.isPinned)
+        }
+    }
+
     fun requestDelete(id: String) {
         deleteTargetId.value = id
     }
@@ -124,6 +130,7 @@ class TasksViewModel(
         date: LocalDate,
         startTime: LocalTime?,
         endTime: LocalTime?,
+        isPinned: Boolean = false,
     ) {
         val zone = ZoneId.systemDefault()
         val dateIso = date.atStartOfDay(zone).toInstant().toString()
@@ -139,6 +146,7 @@ class TasksViewModel(
             startTime = startIso,
             endTime = endIso,
             createdDate = Instant.now().toString(),
+            isPinned = isPinned,
         )
         viewModelScope.launch {
             repository.addTask(task)

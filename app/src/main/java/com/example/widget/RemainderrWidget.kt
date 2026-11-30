@@ -7,26 +7,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.action.ActionParameters
-import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.appwidget.updateAll
 import androidx.glance.background
-import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -36,10 +27,7 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.layout.size
 import androidx.glance.layout.width
-import androidx.glance.state.GlanceStateDefinition
-import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
@@ -61,20 +49,13 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
-private data class WidgetExamBadge(
+private data class WidgetExamSummary(
     val label: String,
-    val dotColor: Color,
     val textColor: Color,
-    val backgroundColor: Color,
+    val pillColor: Color,
 )
 
 class RemainderrWidget : GlanceAppWidget() {
-
-    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
-
-    companion object {
-        val KEY_SELECTED_DATE = stringPreferencesKey("widget_selected_date")
-    }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val db = AppDatabase.getInstance(context)
@@ -83,422 +64,195 @@ class RemainderrWidget : GlanceAppWidget() {
         }
 
         provideContent {
-            val prefs = currentState<Preferences>()
             val allTasks by db.taskDao().observeAll().collectAsState(initial = initialTasks)
             val registrations by db.examRegistrationDao().observeAll().collectAsState(initial = initialRegistrations)
 
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
-            val selectedDate = prefs[KEY_SELECTED_DATE]
-                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                ?: today
 
-            val dayTasks = allTasks
-                .filter { parseTaskLocalDate(it.date, zone) == selectedDate }
+            val visibleTasks = allTasks
+                .filter { it.isPinned || parseTaskLocalDate(it.date, zone) == today }
                 .sortedWith(
                     compareBy<TaskEntity>(
                         { it.completed },
+                        { !it.isPinned },
                         { parseTaskLocalTime(it.startTime, zone) ?: parseTaskLocalTime(it.endTime, zone) ?: LocalTime.MAX },
                         { it.title.lowercase(Locale.US) },
                     ),
                 )
 
-            val examBadge = buildExamBadge(registrations, today)
+            val examSummary = buildExamSummary(registrations, today)
 
             WidgetContent(
-                selectedDate = selectedDate,
                 today = today,
-                tasks = dayTasks,
-                examBadge = examBadge,
+                tasks = visibleTasks,
+                examSummary = examSummary,
                 zone = zone,
             )
         }
     }
 
-    private fun buildExamBadge(
+    private fun buildExamSummary(
         registrations: List<ExamRegistrationEntity>,
         today: LocalDate,
-    ): WidgetExamBadge {
+    ): WidgetExamSummary {
         val nextUpcoming = ExamCalculations.selectNextUpcomingExam(registrations, today)
         val tone = ExamCalculations.topCardTone(registrations, nextUpcoming, today)
-        val hasPassedIncomplete = registrations.any { reg ->
-            val d = ExamCalculations.parseDate(reg.examDate)
-            !reg.isCompleted && d != null && d.isBefore(today)
-        }
 
-        val (dotColor, textColor, bgColor) = when (tone) {
-            ExamCardTone.GREEN -> Triple(Color(0xFF2ECC71), Color(0xFF5CE092), Color(0xFF123020))
-            ExamCardTone.YELLOW -> Triple(Color(0xFFF59E0B), Color(0xFFFBBF24), Color(0xFF33260B))
-            ExamCardTone.RED -> Triple(Color(0xFFFF4D4D), Color(0xFFFF7A7A), Color(0xFF351316))
+        val (textColor, pillColor) = when (tone) {
+            ExamCardTone.GREEN -> Color(0xFF7CF0A8) to Color(0x5516402B)
+            ExamCardTone.YELLOW -> Color(0xFFFDE047) to Color(0x5542310A)
+            ExamCardTone.RED -> Color(0xFFFF8E8E) to Color(0x5545161A)
         }
 
         val label = when {
             registrations.isEmpty() -> "No Exam"
-            hasPassedIncomplete -> "Exam Overdue"
             nextUpcoming == null -> "Exams Done"
             else -> {
+                val shortName = shortenExamName(nextUpcoming.examName, maxChars = 16)
                 val examDate = ExamCalculations.parseDate(nextUpcoming.examDate)
                 val days = examDate?.let { ChronoUnit.DAYS.between(today, it) }
-                val regPrefix = if (nextUpcoming.isRegistered) "Reg" else "Unreg"
                 when {
-                    days == null -> regPrefix
-                    days < 0L -> "$regPrefix • ${-days}d ago"
-                    days == 0L -> "$regPrefix • Today"
-                    else -> "$regPrefix • ${days}d"
+                    days == null -> shortName
+                    days < 0L -> "$shortName • ${-days}d overdue"
+                    days == 0L -> "$shortName • Today"
+                    else -> "$shortName • ${days}d"
                 }
             }
         }
 
-        return WidgetExamBadge(
+        return WidgetExamSummary(
             label = label,
-            dotColor = dotColor,
             textColor = textColor,
-            backgroundColor = bgColor,
+            pillColor = pillColor,
         )
+    }
+
+    private fun shortenExamName(name: String, maxChars: Int): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return "Exam"
+        if (trimmed.length <= maxChars) return trimmed
+        return trimmed.take(maxChars - 1).trimEnd() + "…"
     }
 
     @Composable
     private fun WidgetContent(
-        selectedDate: LocalDate,
         today: LocalDate,
         tasks: List<TaskEntity>,
-        examBadge: WidgetExamBadge,
+        examSummary: WidgetExamSummary,
         zone: ZoneId,
     ) {
-        val nowInstant = Instant.now()
-        val isToday = selectedDate == today
-        val dateTitle = when (selectedDate) {
-            today -> "TODAY • ${selectedDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)).uppercase(Locale.ENGLISH)}"
-            today.plusDays(1) -> "TOMORROW • ${selectedDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)).uppercase(Locale.ENGLISH)}"
-            today.minusDays(1) -> "YESTERDAY • ${selectedDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)).uppercase(Locale.ENGLISH)}"
-            else -> selectedDate.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)).uppercase(Locale.ENGLISH)
-        }
+        val dateLabel = today
+            .format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+            .uppercase(Locale.ENGLISH)
 
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .background(Color(0xFF000000)),
+                .cornerRadius(20.dp)
+                .background(Color(0x5C0A0A0E))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            // Top Bar: Date switcher + Exam registration badge
+            // Minimal Header: Today's date + Exam name & days to come
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
-                    .background(Color(0xFF000000))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .clickable(actionStartActivity<MainActivity>())
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = dateLabel,
+                    style = TextStyle(
+                        color = ColorProvider(Color.White),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Start,
+                    ),
+                    maxLines = 1,
+                )
+
+                Spacer(modifier = GlanceModifier.width(10.dp))
+
                 Box(
-                    modifier = GlanceModifier
-                        .size(28.dp)
-                        .cornerRadius(14.dp)
-                        .background(Color(0xFF1C1C1E))
-                        .clickable(
-                            actionRunCallback<ShiftWidgetDateAction>(
-                                actionParametersOf(ShiftWidgetDateAction.KEY_DELTA_DAYS to -1L),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
+                    modifier = GlanceModifier.defaultWeight(),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Text(
-                        text = "‹",
-                        style = TextStyle(
-                            color = ColorProvider(Color.White),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    )
-                }
-
-                Spacer(modifier = GlanceModifier.width(6.dp))
-
-                Column(
-                    modifier = GlanceModifier
-                        .defaultWeight()
-                        .clickable(
-                            if (isToday) {
-                                actionStartActivity<MainActivity>()
-                            } else {
-                                actionRunCallback<ResetWidgetDateAction>()
-                            },
-                        ),
-                    horizontalAlignment = Alignment.Start,
-                ) {
-                    Text(
-                        text = dateTitle,
-                        style = TextStyle(
-                            color = ColorProvider(if (isToday) Color.White else Color(0xFF3A86FF)),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Start,
-                        ),
-                        maxLines = 1,
-                    )
-                    if (!isToday) {
+                    Box(
+                        modifier = GlanceModifier
+                            .cornerRadius(10.dp)
+                            .background(examSummary.pillColor)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
                         Text(
-                            text = "Tap for Today",
+                            text = examSummary.label,
                             style = TextStyle(
-                                color = ColorProvider(Color(0xFF8E8E93)),
-                                fontSize = 10.sp,
+                                color = ColorProvider(examSummary.textColor),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.End,
                             ),
                             maxLines = 1,
                         )
                     }
                 }
-
-                Box(
-                    modifier = GlanceModifier
-                        .size(28.dp)
-                        .cornerRadius(14.dp)
-                        .background(Color(0xFF1C1C1E))
-                        .clickable(
-                            actionRunCallback<ShiftWidgetDateAction>(
-                                actionParametersOf(ShiftWidgetDateAction.KEY_DELTA_DAYS to 1L),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "›",
-                        style = TextStyle(
-                            color = ColorProvider(Color.White),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    )
-                }
-
-                Spacer(modifier = GlanceModifier.width(6.dp))
-
-                // Exam registration status badge
-                Row(
-                    modifier = GlanceModifier
-                        .cornerRadius(12.dp)
-                        .background(examBadge.backgroundColor)
-                        .clickable(actionStartActivity<MainActivity>())
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = GlanceModifier
-                            .size(7.dp)
-                            .cornerRadius(4.dp)
-                            .background(examBadge.dotColor),
-                    ) {}
-                    Spacer(modifier = GlanceModifier.width(5.dp))
-                    Text(
-                        text = examBadge.label,
-                        style = TextStyle(
-                            color = ColorProvider(examBadge.textColor),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        maxLines = 1,
-                    )
-                }
             }
-
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color(0xFF2C2C2E)),
-            ) {}
 
             if (tasks.isEmpty()) {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .padding(12.dp)
                         .clickable(actionStartActivity<MainActivity>()),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "No tasks for ${selectedDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}",
-                            style = TextStyle(
-                                color = ColorProvider(Color(0xFFD2D2E2)),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
-                        Spacer(modifier = GlanceModifier.height(4.dp))
-                        Text(
-                            text = "Tap to open Tasks or switch date",
-                            style = TextStyle(
-                                color = ColorProvider(Color(0xFF8E8E93)),
-                                fontSize = 11.sp,
-                            ),
-                        )
-                    }
+                    Text(
+                        text = "No tasks today",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
                 }
             } else {
                 LazyColumn(
-                    modifier = GlanceModifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = GlanceModifier.fillMaxSize(),
                 ) {
                     items(tasks) { item ->
-                        val startTimeText = formatWidgetTime(item.startTime, zone)
-                        val endTimeText = formatWidgetTime(item.endTime, zone)
-                        val isOverdue = !item.completed && isTaskOverdue(item, selectedDate, today, nowInstant)
-                        val accentColor = when {
-                            item.completed -> Color(0xFF2ECC71)
-                            isOverdue -> Color(0xFFFF4D4D)
-                            else -> Color(0xFF3A86FF)
-                        }
-                        val titleColor = if (item.completed) Color(0xFF8E8E93) else Color.White
-                        val timeColor = when {
-                            item.completed -> Color(0xFF636366)
-                            isOverdue -> Color(0xFFFF7A7A)
-                            else -> Color(0xFF3A86FF)
-                        }
+                        val timeText = formatTaskTimeRange(item.startTime, item.endTime, zone)
+                        val titleColor = if (item.completed) Color(0x88FFFFFF) else Color.White
+                        val timeColor = if (item.completed) Color(0x66FFFFFF) else Color(0xCCDAE6FF)
 
-                        Box(
+                        Row(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp),
+                                .clickable(actionStartActivity<MainActivity>())
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .cornerRadius(12.dp)
-                                    .background(Color(0xFF1C1C1E))
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                // Left colored accent bar
-                                Box(
-                                    modifier = GlanceModifier
-                                        .width(3.dp)
-                                        .height(26.dp)
-                                        .cornerRadius(2.dp)
-                                        .background(accentColor),
-                                ) {}
+                            Text(
+                                text = item.title,
+                                style = TextStyle(
+                                    color = ColorProvider(titleColor),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                modifier = GlanceModifier.defaultWeight(),
+                                maxLines = 1,
+                            )
 
-                                Spacer(modifier = GlanceModifier.width(9.dp))
+                            Spacer(modifier = GlanceModifier.width(12.dp))
 
-                                // Completion toggle button
-                                Box(
-                                    modifier = GlanceModifier
-                                        .size(20.dp)
-                                        .cornerRadius(10.dp)
-                                        .background(
-                                            if (item.completed) Color(0xFF2ECC71) else Color(0xFF2C2C2E),
-                                        )
-                                        .clickable(
-                                            actionRunCallback<ToggleWidgetTaskAction>(
-                                                actionParametersOf(
-                                                    ToggleWidgetTaskAction.KEY_TASK_ID to item.id,
-                                                    ToggleWidgetTaskAction.KEY_COMPLETED to item.completed,
-                                                ),
-                                            ),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (item.completed) {
-                                        Text(
-                                            text = "✓",
-                                            style = TextStyle(
-                                                color = ColorProvider(Color.White),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = GlanceModifier.width(9.dp))
-
-                                // Title & optional description
-                                Column(
-                                    modifier = GlanceModifier
-                                        .defaultWeight()
-                                        .clickable(actionStartActivity<MainActivity>()),
-                                ) {
-                                    Text(
-                                        text = item.title,
-                                        style = TextStyle(
-                                            color = ColorProvider(titleColor),
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                    if (item.description.isNotBlank()) {
-                                        Text(
-                                            text = item.description,
-                                            style = TextStyle(
-                                                color = ColorProvider(Color(0xFF8E8E93)),
-                                                fontSize = 11.sp,
-                                            ),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = GlanceModifier.width(8.dp))
-
-                                // Task time column
-                                Column(
-                                    modifier = GlanceModifier.clickable(actionStartActivity<MainActivity>()),
-                                    horizontalAlignment = Alignment.End,
-                                ) {
-                                    when {
-                                        startTimeText != null && endTimeText != null -> {
-                                            Text(
-                                                text = startTimeText,
-                                                style = TextStyle(
-                                                    color = ColorProvider(timeColor),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                ),
-                                                maxLines = 1,
-                                            )
-                                            Text(
-                                                text = endTimeText,
-                                                style = TextStyle(
-                                                    color = ColorProvider(Color(0xFF8E8E93)),
-                                                    fontSize = 10.sp,
-                                                ),
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        startTimeText != null -> {
-                                            Text(
-                                                text = startTimeText,
-                                                style = TextStyle(
-                                                    color = ColorProvider(timeColor),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                ),
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        endTimeText != null -> {
-                                            Text(
-                                                text = endTimeText,
-                                                style = TextStyle(
-                                                    color = ColorProvider(timeColor),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                ),
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        else -> {
-                                            Text(
-                                                text = "All day",
-                                                style = TextStyle(
-                                                    color = ColorProvider(Color(0xFF8E8E93)),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                text = timeText,
+                                style = TextStyle(
+                                    color = ColorProvider(timeColor),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    textAlign = TextAlign.End,
+                                ),
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -516,84 +270,25 @@ class RemainderrWidget : GlanceAppWidget() {
         return runCatching { Instant.parse(iso).atZone(zone).toLocalTime() }.getOrNull()
     }
 
-    private fun formatWidgetTime(iso: String?, zone: ZoneId): String? {
-        val time = parseTaskLocalTime(iso, zone) ?: return null
-        return time.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
-    }
-
-    private fun isTaskOverdue(
-        task: TaskEntity,
-        taskDate: LocalDate,
-        today: LocalDate,
-        nowInstant: Instant,
-    ): Boolean {
-        val timeInstant = (task.endTime ?: task.startTime)
-            ?.let { runCatching { Instant.parse(it) }.getOrNull() }
-        if (timeInstant != null) {
-            return timeInstant.isBefore(nowInstant)
-        }
-        return taskDate.isBefore(today)
-    }
-}
-
-class ShiftWidgetDateAction : ActionCallback {
-    override suspend fun onAction(
-        context: Context,
-        glanceId: GlanceId,
-        parameters: ActionParameters,
-    ) {
-        val deltaDays = parameters[KEY_DELTA_DAYS] ?: 0L
-        if (deltaDays == 0L) return
-        val today = LocalDate.now(ZoneId.systemDefault())
-        updateAppWidgetState(context, glanceId) { prefs ->
-            val current = prefs[RemainderrWidget.KEY_SELECTED_DATE]
-                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                ?: today
-            val nextDate = current.plusDays(deltaDays)
-            if (nextDate == today) {
-                prefs.remove(RemainderrWidget.KEY_SELECTED_DATE)
-            } else {
-                prefs[RemainderrWidget.KEY_SELECTED_DATE] = nextDate.toString()
+    private fun formatTaskTimeRange(startIso: String?, endIso: String?, zone: ZoneId): String {
+        val start = parseTaskLocalTime(startIso, zone)
+        val end = parseTaskLocalTime(endIso, zone)
+        val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val noPeriodFmt = DateTimeFormatter.ofPattern("h:mm", Locale.US)
+        return when {
+            start != null && end != null -> {
+                val startAmPm = start.hour < 12
+                val endAmPm = end.hour < 12
+                if (startAmPm == endAmPm) {
+                    "${start.format(noPeriodFmt)}–${end.format(timeFmt)}"
+                } else {
+                    "${start.format(timeFmt)}–${end.format(timeFmt)}"
+                }
             }
+            start != null -> start.format(timeFmt)
+            end != null -> end.format(timeFmt)
+            else -> "All day"
         }
-        RemainderrWidget().update(context, glanceId)
-    }
-
-    companion object {
-        val KEY_DELTA_DAYS = ActionParameters.Key<Long>("delta_days")
-    }
-}
-
-class ResetWidgetDateAction : ActionCallback {
-    override suspend fun onAction(
-        context: Context,
-        glanceId: GlanceId,
-        parameters: ActionParameters,
-    ) {
-        updateAppWidgetState(context, glanceId) { prefs ->
-            prefs.remove(RemainderrWidget.KEY_SELECTED_DATE)
-        }
-        RemainderrWidget().update(context, glanceId)
-    }
-}
-
-class ToggleWidgetTaskAction : ActionCallback {
-    override suspend fun onAction(
-        context: Context,
-        glanceId: GlanceId,
-        parameters: ActionParameters,
-    ) {
-        val taskId = parameters[KEY_TASK_ID] ?: return
-        val currentCompleted = parameters[KEY_COMPLETED] ?: false
-        withContext(Dispatchers.IO) {
-            AppDatabase.getInstance(context).taskDao().updateCompleted(taskId, !currentCompleted)
-        }
-        RemainderrWidget().updateAll(context)
-    }
-
-    companion object {
-        val KEY_TASK_ID = ActionParameters.Key<String>("task_id")
-        val KEY_COMPLETED = ActionParameters.Key<Boolean>("completed")
     }
 }
 

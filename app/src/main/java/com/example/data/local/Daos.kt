@@ -23,6 +23,9 @@ interface TaskDao {
     @Query("UPDATE tasks SET completed = :completed WHERE id = :id")
     suspend fun updateCompleted(id: String, completed: Boolean)
 
+    @Query("UPDATE tasks SET isPinned = :isPinned WHERE id = :id")
+    suspend fun updatePinned(id: String, isPinned: Boolean)
+
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteById(id: String)
 

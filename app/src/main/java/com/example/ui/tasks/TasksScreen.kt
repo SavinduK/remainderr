@@ -41,8 +41,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -143,9 +145,9 @@ fun TasksScreen(
     }
 
     val monthGrid = generateMonthGrid(state.viewMonth)
-    val selectedDateTasks = state.tasks.filter { task ->
-        parseTaskLocalDate(task.date, zone) == state.selectedDate
-    }
+    val selectedDateTasks = state.tasks
+        .filter { task -> parseTaskLocalDate(task.date, zone) == state.selectedDate }
+        .sortedByDescending { it.isPinned }
 
     Column(
         modifier = modifier
@@ -499,6 +501,7 @@ fun TasksScreen(
                                 task = task,
                                 isEditMode = state.isEditMode,
                                 onToggle = { viewModel.toggleComplete(task) },
+                                onTogglePin = { viewModel.togglePin(task) },
                                 onDelete = { viewModel.requestDelete(task.id) },
                             )
                         }
@@ -738,6 +741,7 @@ private fun TaskRow(
     task: TaskEntity,
     isEditMode: Boolean,
     onToggle: () -> Unit,
+    onTogglePin: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
@@ -787,7 +791,7 @@ private fun TaskRow(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 12.dp),
+                .padding(end = 8.dp),
         ) {
             Text(
                 text = task.title,
@@ -809,6 +813,20 @@ private fun TaskRow(
                         .alpha(0.6f),
                 )
             }
+        }
+
+        IconButton(
+            onClick = onTogglePin,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("pin_task_${task.id}"),
+        ) {
+            Icon(
+                imageVector = if (task.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                contentDescription = if (task.isPinned) "Unpin task" else "Pin task",
+                tint = if (task.isPinned) palette.taskBlue else palette.subtext.copy(alpha = 0.45f),
+                modifier = Modifier.size(18.dp),
+            )
         }
 
         if (isEditMode) {

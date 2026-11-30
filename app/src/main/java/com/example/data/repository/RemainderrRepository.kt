@@ -55,6 +55,11 @@ class RemainderrRepository(
         refreshWidget()
     }
 
+    suspend fun toggleTaskPinned(id: String, currentPinned: Boolean) {
+        db.taskDao().updatePinned(id, !currentPinned)
+        refreshWidget()
+    }
+
     suspend fun deleteTask(id: String) {
         db.taskDao().deleteById(id)
         refreshWidget()

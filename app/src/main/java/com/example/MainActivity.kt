@@ -258,8 +258,8 @@ class MainActivity : ComponentActivity() {
                             composable<AddTaskRoute> {
                                 AddTaskScreen(
                                     onBack = { navController.popBackStack() },
-                                    onSave = { title, desc, date, startTime, endTime ->
-                                        tasksViewModel.saveTask(title, desc, date, startTime, endTime)
+                                    onSave = { title, desc, date, startTime, endTime, isPinned ->
+                                        tasksViewModel.saveTask(title, desc, date, startTime, endTime, isPinned)
                                     },
                                 )
                             }
