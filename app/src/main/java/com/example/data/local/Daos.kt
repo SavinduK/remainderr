@@ -236,3 +236,24 @@ interface ExamSubjectMarkDao {
     @Query("DELETE FROM exam_subject_marks")
     suspend fun deleteAll()
 }
+
+@Dao
+interface ExamYearConfigDao {
+    @Query("SELECT * FROM exam_year_configs ORDER BY year DESC")
+    fun observeAll(): Flow<List<ExamYearConfigEntity>>
+
+    @Query("SELECT * FROM exam_year_configs ORDER BY year DESC")
+    suspend fun getAllOnce(): List<ExamYearConfigEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(config: ExamYearConfigEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(configs: List<ExamYearConfigEntity>)
+
+    @Query("DELETE FROM exam_year_configs WHERE year = :year")
+    suspend fun deleteByYear(year: Int)
+
+    @Query("DELETE FROM exam_year_configs")
+    suspend fun deleteAll()
+}

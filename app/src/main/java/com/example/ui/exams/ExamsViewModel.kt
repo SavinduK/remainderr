@@ -8,6 +8,7 @@ import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
+import com.example.data.local.ExamYearConfigEntity
 import com.example.data.repository.RemainderrRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -67,6 +68,7 @@ class ExamsViewModel(
         repository.examStreams,
         repository.examResults,
         repository.examSubjectMarks,
+        repository.examYearConfigs,
     ) { values ->
         val tab = values[0] as ExamsTab
         val year = values[1] as Int
@@ -78,6 +80,8 @@ class ExamsViewModel(
         val results = values[4] as List<ExamResultEntity>
         @Suppress("UNCHECKED_CAST")
         val subjectMarks = values[5] as List<ExamSubjectMarkEntity>
+        @Suppress("UNCHECKED_CAST")
+        val yearConfigs = values[6] as List<ExamYearConfigEntity>
 
         val today = LocalDate.now()
         val nextUpcoming = ExamCalculations.selectNextUpcomingExam(registrations, today)
@@ -100,22 +104,25 @@ class ExamsViewModel(
 
         val streamSummaries = streams.map { stream ->
             val streamExams = resultsWithMarks.filter { it.result.streamId == stream.id }
-            val avg = if (streamExams.isNotEmpty()) {
-                streamExams.map { it.overallPercentage }.average()
-            } else {
-                0.0
-            }
+            val avg = ExamCalculations.calculateStreamAverage(streamExams)
+            val completedWeight = streamExams.sumOf { it.result.totalOutOfFinal.coerceAtLeast(0.0) }
+            val remainingWeight = (100.0 - completedWeight).coerceAtLeast(0.0)
             StreamSummaryModel(
                 stream = stream,
                 exams = streamExams,
                 averagePercentage = avg,
+                completedWeightPercent = completedWeight,
+                remainingWeightPercent = remainingWeight,
                 passRequirement = ExamCalculations.calculateExpectedAverageNeeded(streamExams, 50.0),
                 distinctionRequirement = ExamCalculations.calculateExpectedAverageNeeded(streamExams, 70.0),
             )
         }
 
         val currentYear = today.year
-        val years = (results.map { it.year } + listOf(currentYear, year)).distinct().sortedDescending()
+        val years = (results.map { it.year } + yearConfigs.map { it.year } + listOf(currentYear, year))
+            .distinct()
+            .sortedDescending()
+        val totalExamsTargetForYear = yearConfigs.firstOrNull { it.year == year }?.totalExams
         val suggestions = (streams.map { it.name.trim() } + registrations.map { it.stream.trim() })
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
@@ -133,7 +140,11 @@ class ExamsViewModel(
             streamSuggestions = suggestions,
             streamSummaries = streamSummaries,
             resultsWithMarks = resultsWithMarks,
-            deansAwardSummary = ExamCalculations.calculateDeansAwardSummary(resultsWithMarks, year),
+            deansAwardSummary = ExamCalculations.calculateDeansAwardSummary(
+                allResults = resultsWithMarks,
+                year = year,
+                totalExamsTarget = totalExamsTargetForYear,
+            ),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -147,6 +158,12 @@ class ExamsViewModel(
 
     fun setSelectedYear(year: Int) {
         selectedYear.value = year
+    }
+
+    fun saveTotalExamsForYear(year: Int, totalExams: Int?) {
+        viewModelScope.launch {
+            repository.saveExamYearConfig(year, totalExams)
+        }
     }
 
     fun saveExamRegistration(

@@ -113,3 +113,11 @@ data class ExamSubjectMarkEntity(
     val sortOrder: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
 )
+
+@Serializable
+@Entity(tableName = "exam_year_configs")
+data class ExamYearConfigEntity(
+    @PrimaryKey val year: Int,
+    val totalExams: Int,
+    val updatedAt: Long = System.currentTimeMillis(),
+)

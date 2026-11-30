@@ -11,6 +11,7 @@ import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
+import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.TaskEntity
@@ -38,6 +39,14 @@ class RemainderrRepository(
 
     suspend fun addTask(task: TaskEntity) {
         db.taskDao().insert(task)
+        refreshWidget()
+    }
+
+    suspend fun addTasks(tasks: List<TaskEntity>) {
+        if (tasks.isEmpty()) return
+        db.withTransaction {
+            db.taskDao().insertAll(tasks)
+        }
         refreshWidget()
     }
 
@@ -185,11 +194,27 @@ class RemainderrRepository(
     val examStreams: Flow<List<ExamStreamEntity>> = db.examStreamDao().observeAll()
     val examResults: Flow<List<ExamResultEntity>> = db.examResultDao().observeAll()
     val examSubjectMarks: Flow<List<ExamSubjectMarkEntity>> = db.examSubjectMarkDao().observeAll()
+    val examYearConfigs: Flow<List<ExamYearConfigEntity>> = db.examYearConfigDao().observeAll()
 
     suspend fun getExamRegistrationsOnce(): List<ExamRegistrationEntity> = db.examRegistrationDao().getAllOnce()
     suspend fun getExamStreamsOnce(): List<ExamStreamEntity> = db.examStreamDao().getAllOnce()
     suspend fun getExamResultsOnce(): List<ExamResultEntity> = db.examResultDao().getAllOnce()
     suspend fun getExamSubjectMarksOnce(): List<ExamSubjectMarkEntity> = db.examSubjectMarkDao().getAllOnce()
+    suspend fun getExamYearConfigsOnce(): List<ExamYearConfigEntity> = db.examYearConfigDao().getAllOnce()
+
+    suspend fun saveExamYearConfig(year: Int, totalExams: Int?) {
+        if (totalExams == null || totalExams <= 0) {
+            db.examYearConfigDao().deleteByYear(year)
+        } else {
+            db.examYearConfigDao().insert(
+                ExamYearConfigEntity(
+                    year = year,
+                    totalExams = totalExams,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
 
     suspend fun saveExamRegistration(item: ExamRegistrationEntity) {
         db.examRegistrationDao().insert(item)
@@ -254,6 +279,7 @@ class RemainderrRepository(
         streams: List<ExamStreamEntity>,
         results: List<ExamResultEntity>,
         subjectMarks: List<ExamSubjectMarkEntity>,
+        yearConfigs: List<ExamYearConfigEntity> = emptyList(),
     ) {
         db.withTransaction {
             db.examRegistrationDao().deleteAll()
@@ -264,6 +290,8 @@ class RemainderrRepository(
             if (results.isNotEmpty()) db.examResultDao().insertAll(results)
             db.examSubjectMarkDao().deleteAll()
             if (subjectMarks.isNotEmpty()) db.examSubjectMarkDao().insertAll(subjectMarks)
+            db.examYearConfigDao().deleteAll()
+            if (yearConfigs.isNotEmpty()) db.examYearConfigDao().insertAll(yearConfigs)
         }
         refreshWidget()
     }

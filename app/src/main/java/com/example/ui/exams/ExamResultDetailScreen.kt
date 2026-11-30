@@ -158,8 +158,8 @@ fun ExamResultDetailScreen(
         val overallPct = examItem.overallPercentage
         val subjectAvgPct = examItem.subjectAveragePercentage
         val overallColor = ExamCalculations.toneColor(ExamCalculations.averageTone(overallPct), palette)
-        val passReq = ExamCalculations.calculateExpectedAverageNeeded(listOf(examItem), 50.0)
-        val distinctionReq = ExamCalculations.calculateExpectedAverageNeeded(listOf(examItem), 70.0)
+        val passReq = ExamCalculations.calculateSubjectTargetRequirement(examItem.subjects, 50.0)
+        val distinctionReq = ExamCalculations.calculateSubjectTargetRequirement(examItem.subjects, 70.0)
 
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -215,7 +215,7 @@ fun ExamResultDetailScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Term max: ${ExamCalculations.formatMark(examItem.result.totalOutOfThisTerm)} • Final max: ${ExamCalculations.formatMark(examItem.result.totalOutOfFinal)}",
+                            text = "Term max: ${ExamCalculations.formatMark(examItem.result.totalOutOfThisTerm)} • Final weight: ${ExamCalculations.formatMark(examItem.result.totalOutOfFinal)}%",
                             color = palette.subtext,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -286,7 +286,7 @@ fun ExamResultDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} (this term) • Out of ${ExamCalculations.formatMark(subject.outOfFinal)} (final)",
+                                    text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
                                     color = palette.subtext,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,

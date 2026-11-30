@@ -93,6 +93,7 @@ fun ExamsScreen(
     var streamDialogOpen by remember { mutableStateOf(false) }
     var editingStream by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var deleteStreamTarget by remember { mutableStateOf<ExamStreamEntity?>(null) }
+    var totalExamsDialogOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -212,6 +213,7 @@ fun ExamsScreen(
                     ResultsTabContent(
                         state = state,
                         onSelectYear = { viewModel.setSelectedYear(it) },
+                        onEditTotalExams = { totalExamsDialogOpen = true },
                         onAddStreamClick = {
                             editingStream = null
                             streamDialogOpen = true
@@ -254,6 +256,15 @@ fun ExamsScreen(
             editingStream = editingStream,
             onDismiss = { streamDialogOpen = false },
             onSave = { existingId, name -> viewModel.saveStream(existingId, name) },
+        )
+    }
+
+    if (totalExamsDialogOpen) {
+        SetTotalExamsDialog(
+            year = state.selectedYear,
+            currentTotal = state.deansAwardSummary.totalExamsTarget,
+            onDismiss = { totalExamsDialogOpen = false },
+            onSave = { total -> viewModel.saveTotalExamsForYear(state.selectedYear, total) },
         )
     }
 
@@ -747,6 +758,7 @@ private fun RegistrationRowCard(
 private fun ResultsTabContent(
     state: ExamsUiState,
     onSelectYear: (Int) -> Unit,
+    onEditTotalExams: () -> Unit,
     onAddStreamClick: () -> Unit,
     onOpenStream: (String) -> Unit,
     onRenameStream: (ExamStreamEntity) -> Unit,
@@ -765,6 +777,7 @@ private fun ResultsTabContent(
                 summary = state.deansAwardSummary,
                 availableYears = state.availableYears,
                 onSelectYear = onSelectYear,
+                onEditTotalExams = onEditTotalExams,
             )
         }
 
@@ -864,6 +877,7 @@ private fun DeansAwardSummaryCard(
     summary: DeansAwardSummary,
     availableYears: List<Int>,
     onSelectYear: (Int) -> Unit,
+    onEditTotalExams: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
     var yearDropdownExpanded by remember { mutableStateOf(false) }
@@ -1021,13 +1035,67 @@ private fun DeansAwardSummaryCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            // Total exams target for year row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.secondarySurface)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onEditTotalExams)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("deans_total_exams_row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (summary.totalExamsTarget != null) {
+                        "Total exams (${summary.year}): ${summary.examCount} / ${summary.totalExamsTarget} done"
+                    } else {
+                        "Total exams in ${summary.year}: Not set"
+                    },
+                    color = palette.text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Set total exams for year",
+                        tint = palette.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (summary.totalExamsTarget != null) "Edit" else "Set",
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val remainingLabel = when {
+                summary.remainingExamsCount != null && summary.remainingExamsCount > 0 ->
+                    "Avg needed in next ${summary.remainingExamsCount} ${if (summary.remainingExamsCount == 1) "exam" else "exams"}:"
+                summary.remainingExamsCount == 0 ->
+                    "All ${summary.totalExamsTarget} exams completed:"
+                else ->
+                    "Avg needed in upcoming exams:"
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Avg needed in remaining exams:",
+                    text = remainingLabel,
                     color = palette.subtext,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -1086,7 +1154,11 @@ private fun StreamCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${summary.exams.size} ${if (summary.exams.size == 1) "exam" else "exams"}",
+                        text = if (hasExams) {
+                            "${summary.exams.size} ${if (summary.exams.size == 1) "exam" else "exams"} • ${ExamCalculations.formatMark(summary.completedWeightPercent)}% weighted"
+                        } else {
+                            "0 exams"
+                        },
                         color = palette.subtext,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,

@@ -7,6 +7,7 @@ import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
+import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.SecureConfigStore
@@ -55,6 +56,7 @@ data class ExamsSyncPayload(
     val streams: List<ExamStreamEntity> = emptyList(),
     val results: List<ExamResultEntity> = emptyList(),
     val subjectMarks: List<ExamSubjectMarkEntity> = emptyList(),
+    val yearConfigs: List<ExamYearConfigEntity> = emptyList(),
 )
 
 data class DriveSyncSummary(
@@ -175,11 +177,12 @@ class GoogleDriveSyncManager(
             repository.replacePasswords(mergedPasswords)
             upsertJsonFile(accessToken, folderId, FILE_PASSWORDS, json.encodeToString(mergedPasswords))
 
-            // 5. Exams (registrations, streams, results, subject marks)
+            // 5. Exams (registrations, streams, results, subject marks, year configs)
             val localRegs = repository.getExamRegistrationsOnce()
             val localStreams = repository.getExamStreamsOnce()
             val localResults = repository.getExamResultsOnce()
             val localMarks = repository.getExamSubjectMarksOnce()
+            val localYearConfigs = repository.getExamYearConfigsOnce()
             val remoteExams = readFileText(accessToken, folderId, FILE_EXAMS)?.let { decodeExamsPayload(it) }
             val mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
                 val chosen = if (b.updatedAt > a.updatedAt) b else a
@@ -199,7 +202,10 @@ class GoogleDriveSyncManager(
             val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
                 if (b.updatedAt > a.updatedAt) b else a
             }.filter { it.examResultId in validResultIds }
-            repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks)
+            val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
+                if (b.updatedAt > a.updatedAt) b else a
+            }
+            repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
             upsertJsonFile(
                 accessToken,
                 folderId,
@@ -210,6 +216,7 @@ class GoogleDriveSyncManager(
                         streams = mergedStreams,
                         results = mergedResults,
                         subjectMarks = mergedMarks,
+                        yearConfigs = mergedYearConfigs,
                     ),
                 ),
             )
@@ -247,6 +254,7 @@ class GoogleDriveSyncManager(
             val streams = repository.getExamStreamsOnce()
             val results = repository.getExamResultsOnce()
             val marks = repository.getExamSubjectMarksOnce()
+            val yearConfigs = repository.getExamYearConfigsOnce()
 
             upsertJsonFile(
                 accessToken,
@@ -272,6 +280,7 @@ class GoogleDriveSyncManager(
                         streams = streams,
                         results = results,
                         subjectMarks = marks,
+                        yearConfigs = yearConfigs,
                     ),
                 ),
             )
@@ -342,6 +351,7 @@ class GoogleDriveSyncManager(
                     streams = payload.streams,
                     results = payload.results,
                     subjectMarks = payload.subjectMarks,
+                    yearConfigs = payload.yearConfigs,
                 )
                 examsCount = payload.registrations.size + payload.results.size
             }
@@ -417,6 +427,7 @@ class GoogleDriveSyncManager(
         is ExamStreamEntity -> item.id
         is ExamResultEntity -> item.id
         is ExamSubjectMarkEntity -> item.id
+        is ExamYearConfigEntity -> "year_${item.year}"
         else -> item.hashCode().toString()
     }
 

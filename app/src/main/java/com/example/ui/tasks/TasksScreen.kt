@@ -1,5 +1,7 @@
 package com.example.ui.tasks
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -39,10 +41,12 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -67,9 +71,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -95,10 +101,21 @@ fun TasksScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = RemainderrTheme.palette
+    val context = LocalContext.current
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
 
-    var isCalendarExpanded by rememberSaveable { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showEraseAllDialog by rememberSaveable { mutableStateOf(false) }
+    val jsonPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importScheduleFiles(context, uris)
+        }
+    }
+
+    var isCalendarExpanded by rememberSaveable { mutableStateOf(true) }
     val dragThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
     var nestedPullOffset by remember { mutableFloatStateOf(0f) }
 
@@ -174,21 +191,51 @@ fun TasksScreen(
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.5).sp,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(palette.taskBlue)
-                        .testTag("add_task_button")
-                        .clickable(onClick = onAddTaskClick),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = stringResource(R.string.new_task_title),
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(palette.card)
+                            .border(1.dp, palette.border, CircleShape)
+                            .testTag("import_schedule_button")
+                            .clickable(enabled = !state.isImporting) { showImportDialog = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isImporting) {
+                            CircularProgressIndicator(
+                                color = palette.taskBlue,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.UploadFile,
+                                contentDescription = stringResource(R.string.import_schedule_title),
+                                tint = palette.taskBlue,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.taskBlue)
+                            .testTag("add_task_button")
+                            .clickable(onClick = onAddTaskClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.new_task_title),
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -363,14 +410,6 @@ fun TasksScreen(
                         .padding(top = 12.dp, bottom = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(palette.border),
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -497,6 +536,197 @@ fun TasksScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = palette.taskRed),
                 ) {
                     Text(stringResource(R.string.action_delete), color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = "Import Schedule (JSON)",
+                    color = palette.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Select one or more .json schedule files to import into your Tasks.",
+                        color = palette.subtext,
+                        fontSize = 14.sp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.background)
+                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = "[\n  {\n    \"title\": \"Ward Round\",\n    \"date\": \"2026-12-01\",\n    \"startTime\": \"08:00\",\n    \"endTime\": \"10:00\",\n    \"description\": \"Surgical Ward\"\n  }\n]",
+                            color = palette.text,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                    Text(
+                        text = "Also supports grouped date/weekday maps or objects with \"schedule\" / \"tasks\" / \"events\" arrays.",
+                        color = palette.subtext,
+                        fontSize = 12.sp,
+                    )
+                    val taskCount = state.tasks.size
+                    val canErase = taskCount > 0 && !state.isImporting
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (canErase) palette.taskRed.copy(alpha = 0.14f) else palette.background,
+                            )
+                            .border(
+                                1.dp,
+                                if (canErase) palette.taskRed.copy(alpha = 0.45f) else palette.border,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .testTag("erase_all_tasks_button")
+                            .clickable(enabled = canErase) {
+                                showImportDialog = false
+                                showEraseAllDialog = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Erase all tasks",
+                            tint = if (canErase) palette.taskRed else palette.subtext,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (taskCount > 0) "Erase All Tasks ($taskCount)" else "No Tasks to Erase",
+                            color = if (canErase) palette.taskRed else palette.subtext,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showImportDialog = false
+                        jsonPickerLauncher.launch(arrayOf("application/json", "text/json", "text/plain", "*/*"))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.taskBlue),
+                    modifier = Modifier.testTag("confirm_pick_json_button"),
+                ) {
+                    Text("Choose JSON File(s)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
+    if (showEraseAllDialog) {
+        val totalCount = state.tasks.size
+        AlertDialog(
+            onDismissRequest = { showEraseAllDialog = false },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = "Erase All Tasks?",
+                    color = palette.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "This will permanently delete all $totalCount task(s) from your schedule. This action cannot be undone.",
+                    color = palette.subtext,
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEraseAllDialog = false },
+                    modifier = Modifier.testTag("cancel_erase_all_button"),
+                ) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEraseAllDialog = false
+                        viewModel.eraseAllTasks()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.taskRed),
+                    modifier = Modifier.testTag("confirm_erase_all_button"),
+                ) {
+                    Text("Erase All", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
+    if (state.importStatusTitle != null && state.importStatusMessage != null) {
+        val jumpDate = state.importedJumpDate
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissImportStatus() },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = state.importStatusTitle.orEmpty(),
+                    color = palette.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = state.importStatusMessage.orEmpty(),
+                    color = palette.subtext,
+                )
+            },
+            dismissButton = if (jumpDate != null && jumpDate != state.selectedDate) {
+                {
+                    TextButton(onClick = { viewModel.dismissImportStatus() }) {
+                        Text("Close", color = palette.subtext, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else {
+                null
+            },
+            confirmButton = {
+                if (jumpDate != null && jumpDate != state.selectedDate) {
+                    Button(
+                        onClick = { viewModel.jumpToImportedDate() },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.taskBlue),
+                    ) {
+                        Text(
+                            text = "View ${jumpDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = { viewModel.dismissImportStatus() },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.taskBlue),
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             },
         )

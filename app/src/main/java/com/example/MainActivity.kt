@@ -22,7 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -155,7 +157,10 @@ class MainActivity : ComponentActivity() {
 
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
-                            Lifecycle.Event.ON_START -> registerWifiMonitor()
+                            Lifecycle.Event.ON_START -> {
+                                registerWifiMonitor()
+                                lifecycleScope.launch { container.repository.refreshWidget() }
+                            }
                             Lifecycle.Event.ON_STOP -> unregisterWifiMonitor()
                             else -> Unit
                         }

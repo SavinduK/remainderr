@@ -166,6 +166,103 @@ fun AddEditStreamDialog(
     )
 }
 
+@Composable
+fun SetTotalExamsDialog(
+    year: Int,
+    currentTotal: Int?,
+    onDismiss: () -> Unit,
+    onSave: (Int?) -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    var countText by remember(year, currentTotal) {
+        mutableStateOf(currentTotal?.toString().orEmpty())
+    }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = {
+            Text(
+                text = "Total Exams in $year",
+                color = palette.title,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Set the total number of exams in $year to calculate the average mark needed across upcoming exams for the Dean's Award (70%).",
+                    color = palette.subtext,
+                    fontSize = 13.sp,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = countText,
+                    onValueChange = {
+                        countText = it.filter { ch -> ch.isDigit() }.take(3)
+                        error = null
+                    },
+                    placeholder = { Text("e.g., 10", color = palette.subtext.copy(alpha = 0.6f)) },
+                    label = { Text("Total exams ($year)", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.secondarySurface,
+                        unfocusedContainerColor = palette.secondarySurface,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.border,
+                        focusedTextColor = palette.title,
+                        unfocusedTextColor = palette.title,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("total_exams_year_input"),
+                )
+                if (error != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(error.orEmpty(), color = palette.taskRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (currentTotal != null) {
+                    TextButton(
+                        onClick = {
+                            onSave(null)
+                            onDismiss()
+                        },
+                    ) {
+                        Text("Clear", color = palette.delete, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val count = countText.toIntOrNull()
+                    if (count == null || count <= 0) {
+                        error = "Enter a valid number of exams (at least 1)."
+                    } else {
+                        onSave(count)
+                        onDismiss()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                modifier = Modifier.testTag("save_total_exams_button"),
+            ) {
+                Text(stringResource(R.string.action_save), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddEditExamResultSheet(
@@ -227,12 +324,24 @@ fun AddEditExamResultSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val liveOverallPct = remember(subjectDrafts.toList()) {
-        val validObtained = subjectDrafts.sumOf { it.marksObtained.toDoubleOrNull() ?: 0.0 }
-        val validTermMax = subjectDrafts.sumOf {
-            val max = it.outOfThisTerm.toDoubleOrNull() ?: 0.0
-            if (max > 0.0) max else 0.0
+        val validWithWeights = subjectDrafts.mapNotNull { d ->
+            val obt = d.marksObtained.toDoubleOrNull()
+            val termMax = d.outOfThisTerm.toDoubleOrNull()
+            val weight = d.outOfFinal.toDoubleOrNull() ?: 0.0
+            if (obt != null && termMax != null && termMax > 0.0) {
+                Triple((obt / termMax) * 100.0, weight, obt to termMax)
+            } else {
+                null
+            }
         }
-        if (validTermMax > 0.0) (validObtained / validTermMax) * 100.0 else 0.0
+        val sumWeights = validWithWeights.sumOf { it.second.coerceAtLeast(0.0) }
+        if (sumWeights > 0.0) {
+            validWithWeights.sumOf { it.first * it.second.coerceAtLeast(0.0) } / sumWeights
+        } else {
+            val validObtained = validWithWeights.sumOf { it.third.first }
+            val validTermMax = validWithWeights.sumOf { it.third.second }
+            if (validTermMax > 0.0) (validObtained / validTermMax) * 100.0 else 0.0
+        }
     }
 
     ModalBottomSheet(
@@ -407,7 +516,7 @@ fun AddEditExamResultSheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-            FieldHeader("Total Exam Mark")
+            FieldHeader("Exam Contribution & Max")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -418,7 +527,8 @@ fun AddEditExamResultSheet(
                         totalOutOfFinalText = it
                         validationError = null
                     },
-                    label = { Text("Out of (final)", fontSize = 12.sp) },
+                    label = { Text("% to final score", fontSize = 12.sp) },
+                    placeholder = { Text("e.g., 20", color = palette.subtext.copy(alpha = 0.6f)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -616,7 +726,8 @@ fun AddEditExamResultSheet(
                                     subjectDrafts[index] = draft.copy(outOfFinal = next)
                                     validationError = null
                                 },
-                                label = { Text("Final max", fontSize = 11.sp) },
+                                label = { Text("Final %", fontSize = 11.sp) },
+                                placeholder = { Text("e.g. 20", color = palette.subtext.copy(alpha = 0.6f), fontSize = 11.sp) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -739,9 +850,11 @@ private fun validateExamResultDraft(
     if (termValue.isBlank()) return "Term cannot be empty."
     val year = yearText.toIntOrNull()
     if (year == null || year < 1900 || year > 2100) return "Enter a valid year."
-    val finalMax = totalOutOfFinalText.toDoubleOrNull()
+    val finalWeightPct = totalOutOfFinalText.toDoubleOrNull()
     val termMax = totalOutOfThisTermText.toDoubleOrNull()
-    if (finalMax == null || finalMax <= 0.0) return "Out of (final) must be greater than 0."
+    if (finalWeightPct == null || finalWeightPct <= 0.0 || finalWeightPct > 100.0) {
+        return "% to final score must be between 0 and 100."
+    }
     if (termMax == null || termMax <= 0.0) return "Out of (this term) must be greater than 0."
     if (subjects.isEmpty()) return "Please add at least one subject."
 
@@ -751,12 +864,14 @@ private fun validateExamResultDraft(
         val obtained = s.marksObtained.toDoubleOrNull()
             ?: return "Enter valid marks obtained for $label."
         val subTermMax = s.outOfThisTerm.toDoubleOrNull()
-            ?: return "Enter valid 'out of (this term)' for $label."
-        val subFinalMax = s.outOfFinal.toDoubleOrNull()
-            ?: return "Enter valid 'out of (final)' for $label."
+            ?: return "Enter valid 'Term max' for $label."
+        val subFinalPct = s.outOfFinal.toDoubleOrNull()
+            ?: return "Enter valid 'Final %' for $label."
         if (obtained < 0.0) return "Marks obtained for $label cannot be negative."
         if (subTermMax <= 0.0) return "Term max for $label must be greater than 0."
-        if (subFinalMax <= 0.0) return "Final max for $label must be greater than 0."
+        if (subFinalPct <= 0.0 || subFinalPct > 100.0) {
+            return "Final % for $label must be between 0 and 100."
+        }
         if (obtained > subTermMax) return "Marks obtained for $label cannot exceed the term max ($subTermMax)."
     }
     return null

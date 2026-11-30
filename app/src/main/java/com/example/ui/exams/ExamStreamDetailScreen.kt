@@ -196,6 +196,16 @@ fun ExamStreamDetailScreen(
                             )
                         }
 
+                        if (hasExams) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${ExamCalculations.formatMark(summary.completedWeightPercent)}% of final assessed • ${ExamCalculations.formatMark(summary.remainingWeightPercent)}% remaining",
+                                color = palette.subtext,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
                         SegmentedProgressBar(
                             progress = if (hasExams) (summary.averagePercentage / 100.0).toFloat().coerceIn(0f, 1f) else 0f,
@@ -298,7 +308,7 @@ fun ExamStreamDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Term ${examItem.result.term} • ${examItem.result.year} • ${examItem.subjects.size} ${if (examItem.subjects.size == 1) "subject" else "subjects"}",
+                                    text = "Term ${examItem.result.term} • ${examItem.result.year} • ${ExamCalculations.formatMark(examItem.result.totalOutOfFinal)}% to final",
                                     color = palette.subtext,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
@@ -407,14 +417,14 @@ fun ExpectedTargetsBlock(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TargetRow(
-            label = "Expected average needed to PASS (50%)",
+            label = "Expected avg in next exams to PASS (50%)",
             requirement = passRequirement,
             achievedColor = palette.taskGreen,
             neededColor = palette.accent,
             impossibleColor = palette.taskRed,
         )
         TargetRow(
-            label = "Expected average needed for DISTINCTION (70%)",
+            label = "Expected avg in next exams for DISTINCTION (70%)",
             requirement = distinctionRequirement,
             achievedColor = palette.taskGreen,
             neededColor = Color(0xFFF59E0B),

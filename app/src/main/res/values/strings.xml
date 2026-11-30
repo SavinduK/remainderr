@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Remainderr</string>
-    <string name="widget_description">Upcoming and overdue tasks</string>
+    <string name="widget_description">Tasks for a selected date with time and exam registration status</string>
 
     <!-- Bottom Navigation -->
     <string name="nav_tasks">Tasks</string>
@@ -24,6 +24,7 @@
     <string name="delete_task_title">Delete Task</string>
     <string name="delete_task_subtitle">Remove this task permanently?</string>
     <string name="new_task_title">New Task</string>
+    <string name="import_schedule_title">Import Schedule</string>
     <string name="all_day">All day</string>
 
     <!-- Diary -->

@@ -44,6 +44,8 @@ data class StreamSummaryModel(
     val stream: ExamStreamEntity,
     val exams: List<ExamResultWithMarks>,
     val averagePercentage: Double,
+    val completedWeightPercent: Double,
+    val remainingWeightPercent: Double,
     val passRequirement: TargetRequirement,
     val distinctionRequirement: TargetRequirement,
 )
@@ -55,6 +57,8 @@ data class DeansAwardSummary(
     val neededInRemaining: TargetRequirement,
     val status: DeansAwardStatus,
     val hasExamBelow70Closed: Boolean,
+    val totalExamsTarget: Int? = null,
+    val remainingExamsCount: Int? = null,
 )
 
 object ExamCalculations {
@@ -184,24 +188,36 @@ object ExamCalculations {
         }
     }
 
+    fun calculateStreamAverage(exams: List<ExamResultWithMarks>): Double {
+        if (exams.isEmpty()) return 0.0
+        val totalWeight = exams.sumOf { it.result.totalOutOfFinal.coerceAtLeast(0.0) }
+        if (totalWeight > 0.0) {
+            val weightedPoints = exams.sumOf {
+                (it.overallPercentage / 100.0) * it.result.totalOutOfFinal.coerceAtLeast(0.0)
+            }
+            return (weightedPoints / totalWeight) * 100.0
+        }
+        return exams.map { it.overallPercentage }.average()
+    }
+
     fun calculateExpectedAverageNeeded(
         exams: List<ExamResultWithMarks>,
         targetPercent: Double,
     ): TargetRequirement {
         if (exams.isEmpty()) return TargetRequirement.Needed(targetPercent)
 
-        val sumEarnedFinal = exams.sumOf { (it.overallPercentage / 100.0) * it.result.totalOutOfThisTerm }
-        val sumTermMax = exams.sumOf { it.result.totalOutOfThisTerm }
-        val sumFinalMax = exams.sumOf { it.result.totalOutOfFinal }
-        val remaining = (sumFinalMax - sumTermMax).coerceAtLeast(0.0)
-
-        if (sumFinalMax <= 0.0 || sumTermMax <= 0.0) {
+        val sumWeightPct = exams.sumOf { it.result.totalOutOfFinal.coerceAtLeast(0.0) }
+        if (sumWeightPct <= 0.0) {
             return TargetRequirement.Needed(targetPercent)
         }
 
-        val targetMarks = (targetPercent / 100.0) * sumFinalMax
-        if (remaining <= 0.0001) {
-            val achievedPct = (sumEarnedFinal / sumTermMax) * 100.0
+        val earnedFinalPoints = exams.sumOf {
+            (it.overallPercentage / 100.0) * it.result.totalOutOfFinal.coerceAtLeast(0.0)
+        }
+        val remainingWeightPct = (100.0 - sumWeightPct).coerceAtLeast(0.0)
+
+        if (remainingWeightPct <= 0.0001) {
+            val achievedPct = (earnedFinalPoints / sumWeightPct) * 100.0
             return if (achievedPct >= targetPercent - 0.0001) {
                 TargetRequirement.Achieved
             } else {
@@ -209,12 +225,50 @@ object ExamCalculations {
             }
         }
 
-        val neededMarks = targetMarks - sumEarnedFinal
-        if (neededMarks <= 0.0001) {
+        val neededPoints = targetPercent - earnedFinalPoints
+        if (neededPoints <= 0.0001) {
             return TargetRequirement.Achieved
         }
 
-        val neededPct = (neededMarks / remaining) * 100.0
+        val neededPct = (neededPoints / remainingWeightPct) * 100.0
+        return if (neededPct > 100.0001) {
+            TargetRequirement.NotAchievable
+        } else {
+            TargetRequirement.Needed(neededPct)
+        }
+    }
+
+    fun calculateSubjectTargetRequirement(
+        subjects: List<ExamSubjectMarkEntity>,
+        targetPercent: Double,
+    ): TargetRequirement {
+        if (subjects.isEmpty()) return TargetRequirement.Needed(targetPercent)
+
+        val sumWeightPct = subjects.sumOf { it.outOfFinal.coerceAtLeast(0.0) }
+        if (sumWeightPct <= 0.0) {
+            return TargetRequirement.Needed(targetPercent)
+        }
+
+        val earnedPoints = subjects.sumOf {
+            (subjectPercentage(it) / 100.0) * it.outOfFinal.coerceAtLeast(0.0)
+        }
+        val remainingWeightPct = (100.0 - sumWeightPct).coerceAtLeast(0.0)
+
+        if (remainingWeightPct <= 0.0001) {
+            val achievedPct = (earnedPoints / sumWeightPct) * 100.0
+            return if (achievedPct >= targetPercent - 0.0001) {
+                TargetRequirement.Achieved
+            } else {
+                TargetRequirement.NotAchievable
+            }
+        }
+
+        val neededPoints = targetPercent - earnedPoints
+        if (neededPoints <= 0.0001) {
+            return TargetRequirement.Achieved
+        }
+
+        val neededPct = (neededPoints / remainingWeightPct) * 100.0
         return if (neededPct > 100.0001) {
             TargetRequirement.NotAchievable
         } else {
@@ -225,8 +279,13 @@ object ExamCalculations {
     fun calculateDeansAwardSummary(
         allResults: List<ExamResultWithMarks>,
         year: Int,
+        totalExamsTarget: Int? = null,
     ): DeansAwardSummary {
         val yearResults = allResults.filter { it.result.year == year }
+        val completedCount = yearResults.size
+        val validTarget = totalExamsTarget?.takeIf { it > 0 }
+        val remainingCount = validTarget?.let { (it - completedCount).coerceAtLeast(0) }
+
         if (yearResults.isEmpty()) {
             return DeansAwardSummary(
                 year = year,
@@ -235,20 +294,35 @@ object ExamCalculations {
                 neededInRemaining = TargetRequirement.Needed(70.0),
                 status = DeansAwardStatus.ON_TRACK,
                 hasExamBelow70Closed = false,
+                totalExamsTarget = validTarget,
+                remainingExamsCount = remainingCount,
             )
         }
 
         val yearAvg = yearResults.map { it.overallPercentage }.average()
-        val yearRequirement = calculateExpectedAverageNeeded(yearResults, 70.0)
-        val hasExamImpossible = yearResults.any {
-            calculateExpectedAverageNeeded(listOf(it), 70.0) is TargetRequirement.NotAchievable
+
+        val yearRequirement: TargetRequirement = if (validTarget != null) {
+            val remaining = (validTarget - completedCount).coerceAtLeast(0)
+            if (remaining == 0) {
+                if (yearAvg >= 70.0 - 0.0001) TargetRequirement.Achieved else TargetRequirement.NotAchievable
+            } else {
+                val sumCompleted = yearResults.sumOf { it.overallPercentage }
+                val totalTargetSum = 70.0 * validTarget
+                val neededPerUpcoming = (totalTargetSum - sumCompleted) / remaining
+                when {
+                    neededPerUpcoming <= 0.0001 -> TargetRequirement.Achieved
+                    neededPerUpcoming > 100.0001 -> TargetRequirement.NotAchievable
+                    else -> TargetRequirement.Needed(neededPerUpcoming)
+                }
+            }
+        } else {
+            calculateExpectedAverageNeeded(yearResults, 70.0)
         }
-        val allCurrently70Plus = yearResults.all { it.overallPercentage >= 70.0 - 0.0001 }
 
         val status = when {
-            hasExamImpossible || yearRequirement is TargetRequirement.NotAchievable ->
+            yearRequirement is TargetRequirement.NotAchievable ->
                 DeansAwardStatus.NOT_ACHIEVABLE
-            allCurrently70Plus && yearAvg >= 70.0 - 0.0001 ->
+            yearAvg >= 70.0 - 0.0001 ->
                 DeansAwardStatus.ON_TRACK
             else ->
                 DeansAwardStatus.AT_RISK
@@ -256,11 +330,13 @@ object ExamCalculations {
 
         return DeansAwardSummary(
             year = year,
-            examCount = yearResults.size,
+            examCount = completedCount,
             yearAverage = yearAvg,
-            neededInRemaining = if (hasExamImpossible) TargetRequirement.NotAchievable else yearRequirement,
+            neededInRemaining = yearRequirement,
             status = status,
-            hasExamBelow70Closed = hasExamImpossible,
+            hasExamBelow70Closed = yearRequirement is TargetRequirement.NotAchievable,
+            totalExamsTarget = validTarget,
+            remainingExamsCount = remainingCount,
         )
     }
 
@@ -273,6 +349,13 @@ object ExamCalculations {
 
 fun calculateOverallExamPercentage(subjects: List<ExamSubjectMarkEntity>): Double {
     if (subjects.isEmpty()) return 0.0
+    val totalWeight = subjects.sumOf { it.outOfFinal.coerceAtLeast(0.0) }
+    if (totalWeight > 0.0) {
+        val weightedSum = subjects.sumOf {
+            ExamCalculations.subjectPercentage(it) * it.outOfFinal.coerceAtLeast(0.0)
+        }
+        return weightedSum / totalWeight
+    }
     val sumObtained = subjects.sumOf { it.marksObtained }
     val sumTermMax = subjects.sumOf { it.outOfThisTerm }
     return if (sumTermMax > 0.0) (sumObtained / sumTermMax) * 100.0 else 0.0
