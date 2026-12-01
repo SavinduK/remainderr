@@ -81,6 +81,7 @@ fun ExamsScreen(
     viewModel: ExamsViewModel,
     onOpenStream: (String) -> Unit,
     onOpenNotificationTracking: () -> Unit,
+    onOpenGeminiSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -246,7 +247,8 @@ fun ExamsScreen(
                     UpdatesTabContent(
                         state = state,
                         onOpenNotificationTracking = onOpenNotificationTracking,
-                        onSummarizeLastSixHours = { viewModel.generateSixHourSummaryNow() },
+                        onOpenGeminiSettings = onOpenGeminiSettings,
+                        onSummarizeDayWithGemini = { viewModel.generateGeminiDaySummaryNow() },
                         onAddEntryClick = { addSummaryEntryDialogOpen = true },
                         onDeleteSummary = { viewModel.deleteAcademicSummary(it.id) },
                         onDeleteUpdate = { viewModel.deleteAcademicUpdate(it.id) },

@@ -32,6 +32,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.notifications.DailySummaryScheduler
 import com.example.ui.components.MainTab
 import com.example.ui.components.RemainderrBottomBar
 import com.example.ui.diary.AddDiaryEntryScreen
@@ -111,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 )
                 val examsViewModel: ExamsViewModel = viewModel(
                     factory = ExamsViewModel.Factory(
+                        applicationContext,
                         container.repository,
                         container.secureConfigStore,
                     ),
@@ -171,8 +173,9 @@ class MainActivity : ComponentActivity() {
                         when (event) {
                             Lifecycle.Event.ON_START -> {
                                 registerWifiMonitor()
+                                DailySummaryScheduler.scheduleNext6Am(this@MainActivity)
                                 lifecycleScope.launch { container.repository.refreshWidget() }
-                                examsViewModel.refreshSixHourSummaries()
+                                examsViewModel.ensureDailyGeminiSummary()
                             }
                             Lifecycle.Event.ON_STOP -> unregisterWifiMonitor()
                             else -> Unit
@@ -345,6 +348,16 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenNotificationTracking = {
                                         navController.navigate(NotificationTrackingRoute)
+                                    },
+                                    onOpenGeminiSettings = {
+                                        if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
+                                            navController.navigate(SettingsRoute) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                            }
+                                        }
                                     },
                                 )
                             }

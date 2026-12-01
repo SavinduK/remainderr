@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,16 +37,20 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -53,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +95,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationTrackingScreen(
     viewModel: NotificationTrackingViewModel,
@@ -114,22 +121,21 @@ fun NotificationTrackingScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var settingsPanelOpen by rememberSaveable { mutableStateOf(false) }
     var addGroupDialogOpen by remember { mutableStateOf(false) }
     var addAppDialogOpen by remember { mutableStateOf(false) }
     var confirmClearSourceType by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedGroupFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAppFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val availableGroups = remember(state.groupRules, state.groupUpdates) {
-        (state.groupRules.map { it.groupName } + state.groupUpdates.map { it.groupName })
-            .map { it.trim() }
+    val availableGroups = remember(state.groupUpdates) {
+        state.groupUpdates.map { it.groupName.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase(Locale.US) }
     }
 
-    val availableApps = remember(state.appRules, state.appUpdates) {
-        (state.appRules.map { it.appName } + state.appUpdates.map { it.appName })
-            .map { it.trim() }
+    val availableApps = remember(state.appUpdates) {
+        state.appUpdates.map { it.appName.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase(Locale.US) }
     }
@@ -152,7 +158,7 @@ fun NotificationTrackingScreen(
             .background(palette.background)
             .statusBarsPadding(),
     ) {
-        // Header
+        // Header with dedicated Settings/Config panel button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,30 +180,26 @@ fun NotificationTrackingScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(palette.accent)
-                    .clickable {
-                        when (state.activeSection) {
-                            NotificationTrackingSection.TRACKED_GROUPS -> addGroupDialogOpen = true
-                            NotificationTrackingSection.APP_MESSAGES -> addAppDialogOpen = true
-                        }
-                    }
-                    .testTag("notification_tracking_add_button"),
+                    .background(palette.card)
+                    .border(
+                        1.dp,
+                        if (!hasNotificationAccess) palette.taskRed.copy(alpha = 0.7f) else palette.accent.copy(alpha = 0.6f),
+                        CircleShape,
+                    )
+                    .clickable { settingsPanelOpen = true }
+                    .testTag("notification_tracker_settings_button"),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = if (state.activeSection == NotificationTrackingSection.TRACKED_GROUPS) {
-                        "Add tracked group"
-                    } else {
-                        "Add tracked app"
-                    },
-                    tint = Color.White,
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Notification tracker configuration",
+                    tint = if (!hasNotificationAccess) palette.taskRed else palette.accent,
                     modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        // Top Tabs: Tracked Groups / App Messages
+        // Top Tabs: Tracked Groups / App Messages (Notification details only)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -243,306 +245,13 @@ fun NotificationTrackingScreen(
             }
         }
 
+        // Main Notification Feed (ONLY notification details in the corresponding section)
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.weight(1f),
         ) {
-            // Status feedback banner
-            if (state.statusMessage != null) {
-                item(key = "status_feedback_banner") {
-                    AnimatedVisibility(visible = state.statusMessage != null) {
-                        AccentBarCard(
-                            accentColor = palette.accent,
-                            tintAlpha = 0.08f,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = state.statusMessage.orEmpty(),
-                                    color = palette.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                )
-                                IconButton(
-                                    onClick = { viewModel.dismissStatusMessage() },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Dismiss status",
-                                        tint = palette.subtext,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Notification Access Banner
-            item(key = "notification_access_banner") {
-                if (!hasNotificationAccess) {
-                    AccentBarCard(
-                        accentColor = palette.taskRed,
-                        tintAlpha = 0.09f,
-                        modifier = Modifier.testTag("settings_notification_access_required"),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(palette.taskRed.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.NotificationsOff,
-                                        contentDescription = null,
-                                        tint = palette.taskRed,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Notification Access Required",
-                                        color = palette.title,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                    )
-                                    Text(
-                                        text = "Enable notification viewing so Remainderr can save tracked group and app messages locally.",
-                                        color = palette.subtext,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = {
-                                    AcademicNotificationListenerService.openNotificationAccessSettings(context)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("settings_grant_notification_access_button"),
-                            ) {
-                                Text(
-                                    text = "Enable Notification Access",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    AccentBarCard(
-                        accentColor = palette.taskGreen,
-                        tintAlpha = 0.06f,
-                        onClick = { AcademicNotificationListenerService.openNotificationAccessSettings(context) },
-                        modifier = Modifier.testTag("settings_notification_access_active"),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = palette.taskGreen,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column {
-                                    Text(
-                                        text = "Notification Listener Active",
-                                        color = palette.title,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    val totalEnabled =
-                                        state.groupRules.count { it.isEnabled } + state.appRules.count { it.isEnabled }
-                                    Text(
-                                        text = "$totalEnabled active rule(s) • Saved locally only",
-                                        color = palette.subtext,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "System",
-                                color = palette.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Monthly Auto-Clear & Duplicate Removal Card
-            item(key = "storage_cleanup_card") {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.card),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(palette.accent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoDelete,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = "Auto-clear once a month",
-                                        color = palette.title,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        text = if (state.autoClearMonthly) {
-                                            "Automatically removes saved messages older than 30 days"
-                                        } else {
-                                            "Keep saved notifications until cleared manually"
-                                        },
-                                        color = palette.subtext,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = state.autoClearMonthly,
-                                onCheckedChange = { viewModel.setAutoClearMonthly(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = palette.accent,
-                                    uncheckedThumbColor = palette.subtext,
-                                    uncheckedTrackColor = palette.secondarySurface,
-                                ),
-                                modifier = Modifier.testTag("auto_clear_monthly_switch"),
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { viewModel.removeDuplicatesNow() },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("remove_duplicate_notifications_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CleaningServices,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Check & Remove Duplicate Messages",
-                                color = palette.accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
-
             if (state.activeSection == NotificationTrackingSection.TRACKED_GROUPS) {
-                // SECTION 1: TRACKED GROUPS (EXISTING METHOD)
-                item(key = "section_groups_header") {
-                    SectionActionHeader(
-                        title = "Tracked Groups",
-                        actionLabel = "Add group",
-                        buttonTag = "add_tracked_group_button",
-                        onActionClick = { addGroupDialogOpen = true },
-                    )
-                }
-
-                if (state.groupRules.isEmpty()) {
-                    item(key = "empty_group_rules") {
-                        EmptyRulePromptCard(
-                            title = "No tracked groups yet",
-                            subtitle = "Select an app (like WhatsApp) and enter a group title. Group updates also appear as 6h summaries in Exams.",
-                            onClick = { addGroupDialogOpen = true },
-                        )
-                    }
-                } else {
-                    items(state.groupRules, key = { "group_rule_${it.id}" }) { rule ->
-                        TrackedNotificationRuleCard(
-                            primaryTitle = rule.groupName,
-                            appLabel = rule.appName,
-                            subtitle = "Title match • Summarized in Exams",
-                            isEnabled = rule.isEnabled,
-                            onToggle = { viewModel.toggleRule(rule) },
-                            onDelete = { viewModel.deleteRule(rule.id) },
-                        )
-                    }
-                }
-
-                item(key = "group_updates_header") {
-                    FeedSectionHeader(
-                        title = "Saved Group Messages",
-                        count = state.groupUpdates.size,
-                        clearButtonTag = "clear_group_updates_button",
-                        onClearClick = { confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_GROUP },
-                    )
-                }
-
                 if (availableGroups.size > 1 && state.groupUpdates.isNotEmpty()) {
                     item(key = "group_filter_chips") {
                         FilterChipsRow(
@@ -555,8 +264,14 @@ fun NotificationTrackingScreen(
 
                 if (filteredGroupUpdates.isEmpty()) {
                     item(key = "empty_group_updates") {
-                        EmptyMessagesCard(
-                            message = "Matching notifications with your tracked group name in the title will appear here without duplicates.",
+                        EmptyNotificationsDetailCard(
+                            title = "No tracked group notifications",
+                            message = if (state.groupRules.isEmpty()) {
+                                "Open Tracker Settings to enable notification access and choose a group to monitor."
+                            } else {
+                                "Captured messages matching your tracked groups will appear here automatically."
+                            },
+                            onOpenSettings = { settingsPanelOpen = true },
                         )
                     }
                 } else {
@@ -570,46 +285,6 @@ fun NotificationTrackingScreen(
                     }
                 }
             } else {
-                // SECTION 2: ALL APP MESSAGES (NEW METHOD)
-                item(key = "section_apps_header") {
-                    SectionActionHeader(
-                        title = "Tracked Apps (All Messages)",
-                        actionLabel = "Add app",
-                        buttonTag = "add_tracked_app_button",
-                        onActionClick = { addAppDialogOpen = true },
-                    )
-                }
-
-                if (state.appRules.isEmpty()) {
-                    item(key = "empty_app_rules") {
-                        EmptyRulePromptCard(
-                            title = "No apps added yet",
-                            subtitle = "Select an app (like WhatsApp) to save all incoming messages locally with automatic duplicate removal.",
-                            onClick = { addAppDialogOpen = true },
-                        )
-                    }
-                } else {
-                    items(state.appRules, key = { "app_rule_${it.id}" }) { rule ->
-                        TrackedNotificationRuleCard(
-                            primaryTitle = rule.appName,
-                            appLabel = "All Messages",
-                            subtitle = rule.packageName,
-                            isEnabled = rule.isEnabled,
-                            onToggle = { viewModel.toggleRule(rule) },
-                            onDelete = { viewModel.deleteRule(rule.id) },
-                        )
-                    }
-                }
-
-                item(key = "app_updates_header") {
-                    FeedSectionHeader(
-                        title = "Saved App Messages",
-                        count = state.appUpdates.size,
-                        clearButtonTag = "clear_app_updates_button",
-                        onClearClick = { confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_APP },
-                    )
-                }
-
                 if (availableApps.size > 1 && state.appUpdates.isNotEmpty()) {
                     item(key = "app_filter_chips") {
                         FilterChipsRow(
@@ -622,8 +297,14 @@ fun NotificationTrackingScreen(
 
                 if (filteredAppUpdates.isEmpty()) {
                     item(key = "empty_app_updates") {
-                        EmptyMessagesCard(
-                            message = "All incoming notifications from your selected apps will be logged here with duplicates filtered out.",
+                        EmptyNotificationsDetailCard(
+                            title = "No app notifications saved",
+                            message = if (state.appRules.isEmpty()) {
+                                "Open Tracker Settings to select any installed app on your device."
+                            } else {
+                                "All incoming notifications from your selected apps will appear here automatically."
+                            },
+                            onOpenSettings = { settingsPanelOpen = true },
                         )
                     }
                 } else {
@@ -639,6 +320,39 @@ fun NotificationTrackingScreen(
             }
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
+        }
+    }
+
+    // Separate Configuration & Settings Panel
+    if (settingsPanelOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { settingsPanelOpen = false },
+            sheetState = sheetState,
+            containerColor = palette.card,
+            modifier = Modifier.testTag("notification_tracker_settings_panel"),
+        ) {
+            NotificationTrackerSettingsPanelContent(
+                state = state,
+                hasNotificationAccess = hasNotificationAccess,
+                onOpenSystemNotificationAccess = {
+                    AcademicNotificationListenerService.openNotificationAccessSettings(context)
+                },
+                onDismissStatus = { viewModel.dismissStatusMessage() },
+                onToggleAutoClearMonthly = { viewModel.setAutoClearMonthly(it) },
+                onRemoveDuplicatesNow = { viewModel.removeDuplicatesNow() },
+                onAddGroupClick = { addGroupDialogOpen = true },
+                onAddAppClick = { addAppDialogOpen = true },
+                onToggleRule = { viewModel.toggleRule(it) },
+                onDeleteRule = { viewModel.deleteRule(it.id) },
+                onClearGroupMessages = {
+                    confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_GROUP
+                },
+                onClearAppMessages = {
+                    confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_APP
+                },
+                onClose = { settingsPanelOpen = false },
+            )
         }
     }
 
@@ -704,6 +418,477 @@ fun NotificationTrackingScreen(
 }
 
 @Composable
+private fun NotificationTrackerSettingsPanelContent(
+    state: NotificationTrackingUiState,
+    hasNotificationAccess: Boolean,
+    onOpenSystemNotificationAccess: () -> Unit,
+    onDismissStatus: () -> Unit,
+    onToggleAutoClearMonthly: (Boolean) -> Unit,
+    onRemoveDuplicatesNow: () -> Unit,
+    onAddGroupClick: () -> Unit,
+    onAddAppClick: () -> Unit,
+    onToggleRule: (TrackedUpdateRuleEntity) -> Unit,
+    onDeleteRule: (TrackedUpdateRuleEntity) -> Unit,
+    onClearGroupMessages: () -> Unit,
+    onClearAppMessages: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.9f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Tracker Configuration",
+                    color = palette.title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = "Apps, tracked groups, cleanup & permissions",
+                    color = palette.subtext,
+                    fontSize = 12.sp,
+                )
+            }
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_done),
+                    color = palette.accent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        HorizontalDivider(color = palette.border)
+
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (state.statusMessage != null) {
+                item(key = "panel_status_feedback") {
+                    AnimatedVisibility(visible = state.statusMessage != null) {
+                        AccentBarCard(
+                            accentColor = palette.accent,
+                            tintAlpha = 0.08f,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = state.statusMessage.orEmpty(),
+                                    color = palette.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                IconButton(
+                                    onClick = onDismissStatus,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss status",
+                                        tint = palette.subtext,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Notification Access Banner
+            item(key = "panel_notification_access") {
+                if (!hasNotificationAccess) {
+                    AccentBarCard(
+                        accentColor = palette.taskRed,
+                        tintAlpha = 0.09f,
+                        modifier = Modifier.testTag("settings_notification_access_required"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = palette.taskRed,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Notification Access Required",
+                                        color = palette.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Text(
+                                        text = "Grant notification viewing so Remainderr can save tracked messages locally.",
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = onOpenSystemNotificationAccess,
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("settings_grant_notification_access_button"),
+                            ) {
+                                Text(
+                                    text = "Enable Notification Access",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    AccentBarCard(
+                        accentColor = palette.taskGreen,
+                        tintAlpha = 0.06f,
+                        onClick = onOpenSystemNotificationAccess,
+                        modifier = Modifier.testTag("settings_notification_access_active"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.taskGreen,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Notification Listener Active",
+                                        color = palette.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    val totalEnabled =
+                                        state.groupRules.count { it.isEnabled } + state.appRules.count { it.isEnabled }
+                                    Text(
+                                        text = "$totalEnabled active rule(s) • Saved locally only",
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "System",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Monthly Auto-Clear & Duplicate Removal Card
+            item(key = "panel_cleanup_controls") {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = palette.background),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoDelete,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Auto-clear once a month",
+                                        color = palette.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = if (state.autoClearMonthly) {
+                                            "Removes saved messages older than 30 days"
+                                        } else {
+                                            "Keep saved notifications until cleared manually"
+                                        },
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = state.autoClearMonthly,
+                                onCheckedChange = onToggleAutoClearMonthly,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = palette.accent,
+                                    uncheckedThumbColor = palette.subtext,
+                                    uncheckedTrackColor = palette.secondarySurface,
+                                ),
+                                modifier = Modifier.testTag("auto_clear_monthly_switch"),
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onRemoveDuplicatesNow,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("remove_duplicate_notifications_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CleaningServices,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Check & Remove Duplicate Messages",
+                                color = palette.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Tracked Groups Configuration Section
+            item(key = "panel_tracked_groups_header") {
+                SectionActionHeader(
+                    title = "Tracked Groups",
+                    actionLabel = "Add group",
+                    buttonTag = "add_tracked_group_button",
+                    onActionClick = onAddGroupClick,
+                )
+            }
+
+            if (state.groupRules.isEmpty()) {
+                item(key = "panel_empty_groups") {
+                    Text(
+                        text = "No group rules added yet. Tracked groups also feed daily Gemini summaries in Exams.",
+                        color = palette.subtext,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            } else {
+                items(state.groupRules, key = { "panel_group_rule_${it.id}" }) { rule ->
+                    TrackedNotificationRuleCard(
+                        primaryTitle = rule.groupName,
+                        appLabel = rule.appName,
+                        subtitle = "Title match • Summarized in Exams",
+                        isEnabled = rule.isEnabled,
+                        onToggle = { onToggleRule(rule) },
+                        onDelete = { onDeleteRule(rule) },
+                    )
+                }
+            }
+
+            if (state.groupUpdates.isNotEmpty()) {
+                item(key = "panel_clear_group_messages") {
+                    TextButton(
+                        onClick = onClearGroupMessages,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("clear_group_updates_button"),
+                    ) {
+                        Text(
+                            text = "Clear Saved Group Messages (${state.groupUpdates.size})",
+                            color = palette.delete,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            // App Messages Configuration Section
+            item(key = "panel_tracked_apps_header") {
+                SectionActionHeader(
+                    title = "All App Messages",
+                    actionLabel = "Add app",
+                    buttonTag = "add_tracked_app_button",
+                    onActionClick = onAddAppClick,
+                )
+            }
+
+            if (state.appRules.isEmpty()) {
+                item(key = "panel_empty_apps") {
+                    Text(
+                        text = "No app-wide rules added yet. Select any installed app to log all its messages.",
+                        color = palette.subtext,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            } else {
+                items(state.appRules, key = { "panel_app_rule_${it.id}" }) { rule ->
+                    TrackedNotificationRuleCard(
+                        primaryTitle = rule.appName,
+                        appLabel = "All Messages",
+                        subtitle = rule.packageName,
+                        isEnabled = rule.isEnabled,
+                        onToggle = { onToggleRule(rule) },
+                        onDelete = { onDeleteRule(rule) },
+                    )
+                }
+            }
+
+            if (state.appUpdates.isNotEmpty()) {
+                item(key = "panel_clear_app_messages") {
+                    TextButton(
+                        onClick = onClearAppMessages,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("clear_app_updates_button"),
+                    ) {
+                        Text(
+                            text = "Clear Saved App Messages (${state.appUpdates.size})",
+                            color = palette.delete,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun EmptyNotificationsDetailCard(
+    title: String,
+    message: String,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    AccentBarCard(
+        accentColor = palette.subtext,
+        tintAlpha = 0.03f,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 26.dp, horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.NotificationsNone,
+                contentDescription = null,
+                tint = palette.subtext,
+                modifier = Modifier.size(34.dp),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = title,
+                color = palette.title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = message,
+                color = palette.subtext,
+                fontSize = 12.sp,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedButton(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Open Tracker Settings",
+                    color = palette.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionActionHeader(
     title: String,
     actionLabel: String,
@@ -714,14 +899,14 @@ private fun SectionActionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp),
+            .padding(top = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
             color = palette.title,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.ExtraBold,
         )
         OutlinedButton(
@@ -745,123 +930,6 @@ private fun SectionActionHeader(
                 color = palette.accent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun FeedSectionHeader(
-    title: String,
-    count: Int,
-    clearButtonTag: String,
-    onClearClick: () -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "$title ($count)",
-            color = palette.title,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
-        if (count > 0) {
-            TextButton(
-                onClick = onClearClick,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag(clearButtonTag),
-            ) {
-                Text(
-                    text = "Clear all",
-                    color = palette.delete,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyRulePromptCard(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    AccentBarCard(
-        accentColor = palette.accent,
-        tintAlpha = 0.04f,
-        onClick = onClick,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.NotificationsActive,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(22.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = palette.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = subtitle,
-                    color = palette.subtext,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyMessagesCard(message: String) {
-    val palette = RemainderrTheme.palette
-    AccentBarCard(
-        accentColor = palette.subtext,
-        tintAlpha = 0.03f,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 26.dp, horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.NotificationsNone,
-                contentDescription = null,
-                tint = palette.subtext,
-                modifier = Modifier.size(34.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "No saved messages yet",
-                color = palette.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = message,
-                color = palette.subtext,
-                fontSize = 12.sp,
             )
         }
     }
@@ -1052,7 +1120,6 @@ private fun FilterChipsRow(
     selected: String?,
     onSelect: (String?) -> Unit,
 ) {
-    val palette = RemainderrTheme.palette
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1124,6 +1191,7 @@ private fun AddTrackedRuleDialog(
     var customPackage by remember { mutableStateOf("") }
     var groupName by remember { mutableStateOf("") }
     var appPickerOpen by remember { mutableStateOf(false) }
+    var appSearchQuery by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -1131,7 +1199,7 @@ private fun AddTrackedRuleDialog(
         containerColor = palette.card,
         title = {
             Text(
-                text = if (isGroupMode) "Track Academic Group" else "Track All App Messages",
+                text = if (isGroupMode) "Track Academic Group" else "Track Installed App",
                 color = palette.title,
                 fontWeight = FontWeight.Bold,
             )
@@ -1139,7 +1207,7 @@ private fun AddTrackedRuleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "App to monitor",
+                    text = "App to monitor (${appOptions.count { it.isInstalled }} installed)",
                     color = palette.subtext,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -1152,7 +1220,10 @@ private fun AddTrackedRuleDialog(
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.background)
                         .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .clickable { appPickerOpen = true }
+                        .clickable {
+                            appSearchQuery = ""
+                            appPickerOpen = true
+                        }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("select_app_dropdown"),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1244,9 +1315,9 @@ private fun AddTrackedRuleDialog(
 
                 Text(
                     text = if (isGroupMode) {
-                        "Saves matching group messages locally (never synced to Drive) and summarizes them every 6 hours in the Exams tab."
+                        "Saves matching group messages locally and uses Gemini to create daily summaries in Exams."
                     } else {
-                        "Saves all incoming messages from this app locally (never synced to Drive) with duplicate filtering."
+                        "Saves all incoming messages from this installed app locally with duplicate filtering."
                     },
                     color = palette.subtext,
                     fontSize = 11.sp,
@@ -1299,111 +1370,159 @@ private fun AddTrackedRuleDialog(
     )
 
     if (appPickerOpen) {
+        val filteredApps = remember(appOptions, appSearchQuery) {
+            val q = appSearchQuery.trim()
+            if (q.isEmpty()) appOptions
+            else appOptions.filter {
+                it.appName.contains(q, ignoreCase = true) ||
+                    it.packageName.contains(q, ignoreCase = true)
+            }
+        }
         AlertDialog(
             onDismissRequest = { appPickerOpen = false },
             containerColor = palette.card,
             title = {
                 Text(
-                    text = "Select App",
+                    text = "Select Installed App",
                     color = palette.title,
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(appOptions, key = { it.packageName }) { option ->
-                        val isSelected = !useCustomPackage && selectedApp.packageName == option.packageName
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) palette.accent.copy(alpha = 0.14f) else palette.background)
-                                .border(
-                                    1.dp,
-                                    if (isSelected) palette.accent else palette.border,
-                                    RoundedCornerShape(10.dp),
-                                )
-                                .clickable {
-                                    useCustomPackage = false
-                                    selectedApp = option
-                                    appPickerOpen = false
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = appSearchQuery,
+                        onValueChange = { appSearchQuery = it },
+                        placeholder = { Text("Search installed apps...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = palette.subtext,
+                            )
+                        },
+                        trailingIcon = if (appSearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { appSearchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Clear search",
+                                        tint = palette.subtext,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = option.appName,
-                                    color = palette.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = option.packageName + if (option.isInstalled) " • Installed" else "",
-                                    color = palette.subtext,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = "Selected",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = palette.background,
+                            unfocusedContainerColor = palette.background,
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.title,
+                            unfocusedTextColor = palette.title,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("installed_app_search_input"),
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(filteredApps, key = { it.packageName }) { option ->
+                            val isSelected = !useCustomPackage && selectedApp.packageName == option.packageName
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) palette.accent.copy(alpha = 0.14f) else palette.background)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) palette.accent else palette.border,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable {
+                                        useCustomPackage = false
+                                        selectedApp = option
+                                        appPickerOpen = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.appName,
+                                        color = palette.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = option.packageName + if (option.isInstalled) " • Installed" else "",
+                                        color = palette.subtext,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    item(key = "custom_pkg_option") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (useCustomPackage) palette.accent.copy(alpha = 0.14f) else palette.background)
-                                .border(
-                                    1.dp,
-                                    if (useCustomPackage) palette.accent else palette.border,
-                                    RoundedCornerShape(10.dp),
-                                )
-                                .clickable {
-                                    useCustomPackage = true
-                                    appPickerOpen = false
+                        item(key = "custom_pkg_option") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (useCustomPackage) palette.accent.copy(alpha = 0.14f) else palette.background)
+                                    .border(
+                                        1.dp,
+                                        if (useCustomPackage) palette.accent else palette.border,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable {
+                                        useCustomPackage = true
+                                        appPickerOpen = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom Package Name",
+                                        color = palette.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Enter any app package manually",
+                                        color = palette.subtext,
+                                        fontSize = 11.sp,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Custom Package Name",
-                                    color = palette.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Enter any app package manually",
-                                    color = palette.subtext,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            if (useCustomPackage) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = "Selected",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                if (useCustomPackage) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }

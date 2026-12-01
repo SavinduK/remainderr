@@ -1,5 +1,6 @@
 package com.example.ui.exams
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,8 +15,8 @@ import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.repository.RemainderrRepository
-import com.example.notifications.AcademicNotificationListenerService
-import com.example.notifications.AcademicSummaryBuilder
+import com.example.notifications.DailySummaryCoordinator
+import com.example.notifications.DailySummaryOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -63,9 +64,13 @@ data class ExamsUiState(
     val trackedGroupUpdates: List<AcademicUpdateEntity> = emptyList(),
     val academicSummaries: List<AcademicSummaryEntity> = emptyList(),
     val updatesFeedbackMessage: String? = null,
+    val isGeneratingGeminiSummary: Boolean = false,
+    val isGeminiKeyConfigured: Boolean = false,
+    val selectedGeminiModelId: String = SecureConfigStore.DEFAULT_GEMINI_MODEL_ID,
 )
 
 class ExamsViewModel(
+    private val appContext: Context,
     private val repository: RemainderrRepository,
     private val secureConfigStore: SecureConfigStore,
 ) : ViewModel() {
@@ -73,18 +78,27 @@ class ExamsViewModel(
     private val activeTab = MutableStateFlow(ExamsTab.REGISTRATION)
     private val selectedYear = MutableStateFlow(LocalDate.now().year)
     private val updatesFeedbackMessage = MutableStateFlow<String?>(null)
+    private val isGeneratingGeminiSummary = MutableStateFlow(false)
+    private val geminiConfigRefreshTrigger = MutableStateFlow(0)
 
     private val updatesFlow = combine(
-        repository.trackedUpdateRules,
-        repository.trackedGroupUpdates,
-        repository.academicSummaries,
+        combine(
+            repository.trackedUpdateRules,
+            repository.trackedGroupUpdates,
+            repository.academicSummaries,
+        ) { rules, groupUpdates, summaries ->
+            Triple(rules, groupUpdates, summaries)
+        },
         updatesFeedbackMessage,
-    ) { rules, groupUpdates, summaries, feedback ->
+        isGeneratingGeminiSummary,
+        geminiConfigRefreshTrigger,
+    ) { (rules, groupUpdates, summaries), feedback, generating, _ ->
         UpdatesBundle(
             groupRules = rules.filter { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP },
             groupUpdates = groupUpdates,
             summaries = summaries,
             feedback = feedback,
+            isGenerating = generating,
         )
     }
 
@@ -178,21 +192,27 @@ class ExamsViewModel(
             trackedGroupUpdates = updatesBundle.groupUpdates,
             academicSummaries = updatesBundle.summaries,
             updatesFeedbackMessage = updatesBundle.feedback,
+            isGeneratingGeminiSummary = updatesBundle.isGenerating,
+            isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
+            selectedGeminiModelId = secureConfigStore.getGeminiModelId(),
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = ExamsUiState(),
+        initialValue = ExamsUiState(
+            isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
+            selectedGeminiModelId = secureConfigStore.getGeminiModelId(),
+        ),
     )
 
     init {
-        refreshSixHourSummaries()
+        ensureDailyGeminiSummary()
     }
 
     fun setTab(tab: ExamsTab) {
         activeTab.value = tab
         if (tab == ExamsTab.UPDATES) {
-            refreshSixHourSummaries()
+            ensureDailyGeminiSummary()
         }
     }
 
@@ -335,36 +355,44 @@ class ExamsViewModel(
         }
     }
 
-    fun refreshSixHourSummaries() {
+    fun ensureDailyGeminiSummary() {
+        geminiConfigRefreshTrigger.value += 1
         viewModelScope.launch {
-            if (secureConfigStore.isAutoClearNotificationsMonthly()) {
-                val cutoff = System.currentTimeMillis() - AcademicNotificationListenerService.THIRTY_DAYS_MILLIS
-                repository.pruneExpiredNotificationsOlderThan(cutoff)
-                secureConfigStore.setLastNotificationsAutoClearedAt(System.currentTimeMillis())
-            }
-            val groupUpdates = repository.getTrackedGroupUpdatesOnce()
-            val existingIds = repository.getAcademicSummariesOnce().map { it.id }.toSet()
-            val (newSummaries, newWatermark) = AcademicSummaryBuilder.buildCompletedWindowSummaries(
-                allUpdates = groupUpdates,
-                lastSummarizedWindowEnd = secureConfigStore.getLastSummaryWindowEnd(),
-                existingSummaryIds = existingIds,
+            DailySummaryCoordinator.generateDailySummaryIfNeeded(
+                context = appContext,
+                forceManual = false,
             )
-            if (newSummaries.isNotEmpty()) {
-                repository.saveAcademicSummaries(newSummaries)
-                secureConfigStore.setLastSummaryWindowEnd(newWatermark)
-            }
+            geminiConfigRefreshTrigger.value += 1
         }
     }
 
-    fun generateSixHourSummaryNow() {
+    fun generateGeminiDaySummaryNow() {
+        geminiConfigRefreshTrigger.value += 1
+        if (isGeneratingGeminiSummary.value) return
         viewModelScope.launch {
-            val groupUpdates = repository.getTrackedGroupUpdatesOnce()
-            val summary = AcademicSummaryBuilder.buildRollingSixHourSummary(groupUpdates)
-            if (summary == null) {
-                updatesFeedbackMessage.value = "No tracked group notifications in the last 6 hours."
-            } else {
-                repository.saveAcademicSummary(summary)
-                updatesFeedbackMessage.value = "Added 6-hour summary (${summary.messageCount} message${if (summary.messageCount == 1) "" else "s"})."
+            isGeneratingGeminiSummary.value = true
+            try {
+                when (
+                    val outcome = DailySummaryCoordinator.generateDailySummaryIfNeeded(
+                        context = appContext,
+                        forceManual = true,
+                    )
+                ) {
+                    is DailySummaryOutcome.Created -> {
+                        updatesFeedbackMessage.value =
+                            "Daily summary generated with ${secureConfigStore.getGeminiModelId()} (${outcome.summary.messageCount} msgs)."
+                    }
+                    is DailySummaryOutcome.Skipped -> {
+                        updatesFeedbackMessage.value = outcome.reason
+                    }
+                    is DailySummaryOutcome.Error -> {
+                        updatesFeedbackMessage.value = outcome.message
+                    }
+                    DailySummaryOutcome.AlreadyDoneToday -> Unit
+                }
+            } finally {
+                isGeneratingGeminiSummary.value = false
+                geminiConfigRefreshTrigger.value += 1
             }
         }
     }
@@ -421,15 +449,17 @@ class ExamsViewModel(
         val groupUpdates: List<AcademicUpdateEntity>,
         val summaries: List<AcademicSummaryEntity>,
         val feedback: String?,
+        val isGenerating: Boolean,
     )
 
     class Factory(
+        private val appContext: Context,
         private val repository: RemainderrRepository,
         private val secureConfigStore: SecureConfigStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ExamsViewModel(repository, secureConfigStore) as T
+            return ExamsViewModel(appContext.applicationContext, repository, secureConfigStore) as T
         }
     }
 }

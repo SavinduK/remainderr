@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.SecureConfigStore
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
+import com.example.notifications.GeminiModelOption
+import com.example.notifications.GeminiNotificationSummarizer
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +36,12 @@ data class SettingsUiState(
     val restoreConfirmVisible: Boolean = false,
     val alertTitle: String? = null,
     val alertMessage: String? = null,
+    val geminiApiKeyInput: String = "",
+    val isGeminiKeySaved: Boolean = false,
+    val selectedGeminiModelId: String = SecureConfigStore.DEFAULT_GEMINI_MODEL_ID,
+    val availableGeminiModels: List<GeminiModelOption> = GeminiNotificationSummarizer.defaultMiniModels25,
+    val isLoadingGeminiModels: Boolean = false,
+    val geminiStatusMessage: String? = null,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -55,10 +63,15 @@ class SettingsViewModel(
     }
 
     private fun refreshSyncMetadata() {
+        val savedGeminiKey = secureConfigStore.getGeminiApiKey()
+        val savedModelId = secureConfigStore.getGeminiModelId()
         _uiState.update {
             it.copy(
                 connectedEmail = secureConfigStore.getDriveEmail(),
                 lastSyncedAt = secureConfigStore.getLastSyncedAt(),
+                geminiApiKeyInput = savedGeminiKey,
+                isGeminiKeySaved = savedGeminiKey.isNotBlank(),
+                selectedGeminiModelId = savedModelId,
             )
         }
     }
@@ -324,6 +337,82 @@ class SettingsViewModel(
 
     fun dismissAlert() {
         _uiState.update { it.copy(alertTitle = null, alertMessage = null) }
+    }
+
+    fun onGeminiApiKeyChanged(value: String) {
+        _uiState.update { it.copy(geminiApiKeyInput = value, geminiStatusMessage = null) }
+    }
+
+    fun saveGeminiApiKey() {
+        val key = _uiState.value.geminiApiKeyInput.trim()
+        secureConfigStore.setGeminiApiKey(key)
+        _uiState.update {
+            it.copy(
+                geminiApiKeyInput = key,
+                isGeminiKeySaved = key.isNotBlank(),
+                geminiStatusMessage = if (key.isNotBlank()) {
+                    "Gemini API key saved securely on this device."
+                } else {
+                    "Gemini API key cleared."
+                },
+            )
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        secureConfigStore.setGeminiApiKey("")
+        _uiState.update {
+            it.copy(
+                geminiApiKeyInput = "",
+                isGeminiKeySaved = false,
+                availableGeminiModels = GeminiNotificationSummarizer.defaultMiniModels25,
+                geminiStatusMessage = "Gemini API key removed.",
+            )
+        }
+    }
+
+    fun selectGeminiModel(modelId: String) {
+        secureConfigStore.setGeminiModelId(modelId)
+        _uiState.update {
+            it.copy(
+                selectedGeminiModelId = modelId,
+                geminiStatusMessage = "Selected model: $modelId",
+            )
+        }
+    }
+
+    fun refreshGeminiMiniModels() {
+        val key = _uiState.value.geminiApiKeyInput.trim().ifBlank { secureConfigStore.getGeminiApiKey() }
+        if (key.isBlank()) {
+            _uiState.update { it.copy(geminiStatusMessage = "Save a Gemini API key first to fetch live 2.5 models.") }
+            return
+        }
+        _uiState.update { it.copy(isLoadingGeminiModels = true, geminiStatusMessage = null) }
+        viewModelScope.launch {
+            val result = GeminiNotificationSummarizer.fetchAvailableMiniModels25(key)
+            result.onSuccess { models ->
+                _uiState.update { state ->
+                    val currentModel = state.selectedGeminiModelId
+                    val resolvedList = if (models.any { it.id == currentModel }) {
+                        models
+                    } else {
+                        models
+                    }
+                    state.copy(
+                        isLoadingGeminiModels = false,
+                        availableGeminiModels = resolvedList,
+                        geminiStatusMessage = "Loaded ${resolvedList.size} Gemini 2.5 mini model(s).",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingGeminiModels = false,
+                        geminiStatusMessage = err.message ?: "Could not fetch Gemini 2.5 models.",
+                    )
+                }
+            }
+        }
     }
 
     class Factory(

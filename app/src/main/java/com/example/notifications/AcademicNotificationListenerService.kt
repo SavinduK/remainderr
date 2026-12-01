@@ -145,20 +145,6 @@ class AcademicNotificationListenerService : NotificationListenerService() {
                         )
                     }
                 }
-
-                // 3. Roll up completed 6-hour tracked-group summaries
-                val allGroupUpdates = db.academicUpdateDao()
-                    .getAllBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
-                val existingSummaryIds = db.academicSummaryDao().getAllOnce().map { it.id }.toSet()
-                val (newSummaries, newWatermark) = AcademicSummaryBuilder.buildCompletedWindowSummaries(
-                    allUpdates = allGroupUpdates,
-                    lastSummarizedWindowEnd = config.getLastSummaryWindowEnd(),
-                    existingSummaryIds = existingSummaryIds,
-                )
-                if (newSummaries.isNotEmpty()) {
-                    db.academicSummaryDao().insertAll(newSummaries)
-                    config.setLastSummaryWindowEnd(newWatermark)
-                }
             }
         }
     }
@@ -307,16 +293,39 @@ class AcademicNotificationListenerService : NotificationListenerService() {
             val pm = context.packageManager
             val map = linkedMapOf<String, SelectableAppOption>()
 
-            for ((label, pkg) in knownMessagingApps) {
-                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
-                val resolvedName = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: label
-                map[pkg] = SelectableAppOption(
-                    appName = resolvedName,
-                    packageName = pkg,
-                    isInstalled = appInfo != null,
-                )
+            // 1. All installed launchable apps on the device (via <queries> MAIN + LAUNCHER)
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val launchable = runCatching {
+                pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+
+            for (info in launchable) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName) continue
+                if (!map.containsKey(pkg)) {
+                    val label = info.loadLabel(pm).toString().trim().ifBlank { pkg }
+                    map[pkg] = SelectableAppOption(
+                        appName = label,
+                        packageName = pkg,
+                        isInstalled = true,
+                    )
+                }
             }
 
+            // 2. Also check known messaging apps (ensures messaging presets appear even if uninstalled)
+            for ((label, pkg) in knownMessagingApps) {
+                if (!map.containsKey(pkg)) {
+                    val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                    val resolvedName = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: label
+                    map[pkg] = SelectableAppOption(
+                        appName = resolvedName,
+                        packageName = pkg,
+                        isInstalled = appInfo != null,
+                    )
+                }
+            }
+
+            // 3. Also check share-sheet apps (ACTION_SEND text/plain)
             val shareIntent = Intent(Intent.ACTION_SEND).apply { type = "text/plain" }
             val resolved = runCatching {
                 pm.queryIntentActivities(shareIntent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -326,7 +335,7 @@ class AcademicNotificationListenerService : NotificationListenerService() {
                 val pkg = info.activityInfo?.packageName ?: continue
                 if (pkg == context.packageName) continue
                 if (!map.containsKey(pkg)) {
-                    val label = info.loadLabel(pm).toString().ifBlank { pkg }
+                    val label = info.loadLabel(pm).toString().trim().ifBlank { pkg }
                     map[pkg] = SelectableAppOption(
                         appName = label,
                         packageName = pkg,

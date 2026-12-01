@@ -30,11 +30,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -79,7 +79,8 @@ import java.util.Locale
 fun UpdatesTabContent(
     state: ExamsUiState,
     onOpenNotificationTracking: () -> Unit,
-    onSummarizeLastSixHours: () -> Unit,
+    onOpenGeminiSettings: () -> Unit,
+    onSummarizeDayWithGemini: () -> Unit,
     onAddEntryClick: () -> Unit,
     onDeleteSummary: (AcademicSummaryEntity) -> Unit,
     onDeleteUpdate: (AcademicUpdateEntity) -> Unit,
@@ -172,13 +173,19 @@ fun UpdatesTabContent(
             val activeGroupCount = state.trackedGroupRules.count { it.isEnabled }
             val accentColor = when {
                 !hasNotificationAccess -> palette.taskRed
-                activeGroupCount == 0 -> Color(0xFFF59E0B)
+                !state.isGeminiKeyConfigured || activeGroupCount == 0 -> Color(0xFFF59E0B)
                 else -> palette.taskGreen
             }
             AccentBarCard(
                 accentColor = accentColor,
                 tintAlpha = 0.06f,
-                onClick = onOpenNotificationTracking,
+                onClick = {
+                    if (hasNotificationAccess && !state.isGeminiKeyConfigured) {
+                        onOpenGeminiSettings()
+                    } else {
+                        onOpenNotificationTracking()
+                    }
+                },
                 modifier = Modifier.testTag("exams_updates_manage_settings_card"),
             ) {
                 Row(
@@ -204,16 +211,19 @@ fun UpdatesTabContent(
                                 text = when {
                                     !hasNotificationAccess -> "Notification access needed"
                                     activeGroupCount == 0 -> "No tracked groups configured"
-                                    else -> "Tracked Groups Summary ($activeGroupCount active)"
+                                    !state.isGeminiKeyConfigured -> "Add Gemini API key in Settings"
+                                    else -> "Daily Gemini Digest ($activeGroupCount groups)"
                                 },
                                 color = palette.title,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Shows tracked groups only • Auto-summarizes every 6h",
+                                text = "${state.selectedGeminiModelId} • Summarizes at 6:00 AM or first open",
                                 color = palette.subtext,
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -227,8 +237,8 @@ fun UpdatesTabContent(
             }
         }
 
-        // 6-Hour Summaries & Entries Header + Action Row
-        item(key = "six_hour_summaries_header") {
+        // Daily Gemini Summaries & Entries Header + Action Row
+        item(key = "daily_gemini_summaries_header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -236,7 +246,7 @@ fun UpdatesTabContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "6-Hour Summaries",
+                    text = "Daily Gemini Summaries",
                     color = palette.title,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -246,24 +256,33 @@ fun UpdatesTabContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
-                        onClick = onSummarizeLastSixHours,
+                        onClick = onSummarizeDayWithGemini,
+                        enabled = !state.isGeneratingGeminiSummary,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
-                            .testTag("summarize_6h_button"),
+                            .testTag("summarize_day_gemini_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (state.isGeneratingGeminiSummary) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Summarize 6h",
+                            text = if (state.isGeneratingGeminiSummary) "Summarizing..." else "Summarize Day",
                             color = palette.accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -313,21 +332,21 @@ fun UpdatesTabContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Schedule,
+                            imageVector = Icons.Filled.AutoAwesome,
                             contentDescription = null,
                             tint = palette.subtext,
                             modifier = Modifier.size(30.dp),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "No 6-hour summaries yet",
+                            text = "No daily summaries yet",
                             color = palette.title,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Completed 6-hour windows from your tracked groups appear automatically, or tap \"Summarize 6h\" / \"Add entry\".",
+                            text = "Gemini summarizes your tracked-group notifications daily at 6:00 AM (or first app open), or tap \"Summarize Day\".",
                             color = palette.subtext,
                             fontSize = 12.sp,
                         )
@@ -496,7 +515,13 @@ private fun AcademicSummaryCard(
 ) {
     val palette = RemainderrTheme.palette
     val isPureManualEntry = summary.isManual && summary.messageCount == 0
+    val isGeminiSummary = summary.id.startsWith("daily_gemini_") || summary.id.startsWith("gemini_")
     val accentColor = if (isPureManualEntry) palette.taskGreen else palette.accent
+    val pillLabel = when {
+        isPureManualEntry -> "Entry"
+        isGeminiSummary -> "Gemini Summary"
+        else -> "Summary"
+    }
     val windowLabel = remember(summary.id, summary.windowStartMillis, summary.windowEndMillis, summary.createdAt) {
         if (isPureManualEntry) {
             formatUpdateTimestamp(summary.createdAt)
@@ -526,7 +551,7 @@ private fun AcademicSummaryCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     StatusPill(
-                        text = if (isPureManualEntry) "Entry" else "6h Summary",
+                        text = pillLabel,
                         color = accentColor,
                     )
                     if (summary.messageCount > 0) {

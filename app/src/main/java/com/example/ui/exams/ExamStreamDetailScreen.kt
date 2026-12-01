@@ -282,6 +282,8 @@ fun ExamStreamDetailScreen(
                 items(summary.exams, key = { it.result.id }) { examItem ->
                     val pct = examItem.overallPercentage
                     val examColor = ExamCalculations.toneColor(ExamCalculations.averageTone(pct), palette)
+                    val passReq = ExamCalculations.calculateSubjectTargetRequirement(examItem.subjects, 50.0)
+                    val distinctionReq = ExamCalculations.calculateSubjectTargetRequirement(examItem.subjects, 70.0)
                     var menuExpanded by remember { mutableStateOf(false) }
 
                     AccentBarCard(
@@ -290,74 +292,147 @@ fun ExamStreamDetailScreen(
                         onClick = { onOpenExamResult(examItem.result.id) },
                         modifier = Modifier.testTag("exam_result_card_${examItem.result.id}"),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = examItem.result.examName,
-                                    color = palette.title,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Term ${examItem.result.term} • ${examItem.result.year} • ${ExamCalculations.formatMark(examItem.result.totalOutOfFinal)}% to final",
-                                    color = palette.subtext,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = examItem.result.examName,
+                                        color = palette.title,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Term ${examItem.result.term} • ${examItem.result.year} • ${ExamCalculations.formatMark(examItem.result.totalOutOfFinal)}% to final",
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = ExamCalculations.formatPercent(pct),
+                                        color = examColor,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuExpanded = true },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MoreVert,
+                                                contentDescription = "Exam result options",
+                                                tint = palette.subtext,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuExpanded,
+                                            onDismissRequest = { menuExpanded = false },
+                                            containerColor = palette.card,
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.action_edit), color = palette.title, fontWeight = FontWeight.SemiBold) },
+                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = palette.title) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    editingExam = examItem
+                                                    addResultSheetOpen = true
+                                                },
+                                            )
+                                            HorizontalDivider(color = palette.border)
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.action_delete), color = palette.delete, fontWeight = FontWeight.SemiBold) },
+                                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = palette.delete) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    deleteExamTarget = examItem
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = ExamCalculations.formatPercent(pct),
-                                    color = examColor,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.ExtraBold,
+                            if (examItem.subjects.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(
+                                    color = palette.border,
+                                    modifier = Modifier.padding(end = 10.dp),
                                 )
-                                Box {
-                                    IconButton(
-                                        onClick = { menuExpanded = true },
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.MoreVert,
-                                            contentDescription = "Exam result options",
-                                            tint = palette.subtext,
-                                            modifier = Modifier.size(18.dp),
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Text(
+                                    text = "Subject Scores (${examItem.subjects.size})",
+                                    color = palette.subtext,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(end = 10.dp),
+                                ) {
+                                    examItem.subjects.forEach { subject ->
+                                        val subPct = ExamCalculations.subjectPercentage(subject)
+                                        val subColor = ExamCalculations.toneColor(
+                                            ExamCalculations.averageTone(subPct),
+                                            palette,
                                         )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(palette.secondarySurface)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = subject.name,
+                                                    color = palette.title,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
+                                                    color = palette.subtext,
+                                                    fontSize = 11.sp,
+                                                )
+                                            }
+                                            Text(
+                                                text = ExamCalculations.formatPercent(subPct),
+                                                color = subColor,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                            )
+                                        }
                                     }
-                                    DropdownMenu(
-                                        expanded = menuExpanded,
-                                        onDismissRequest = { menuExpanded = false },
-                                        containerColor = palette.card,
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.action_edit), color = palette.title, fontWeight = FontWeight.SemiBold) },
-                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = palette.title) },
-                                            onClick = {
-                                                menuExpanded = false
-                                                editingExam = examItem
-                                                addResultSheetOpen = true
-                                            },
-                                        )
-                                        HorizontalDivider(color = palette.border)
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.action_delete), color = palette.delete, fontWeight = FontWeight.SemiBold) },
-                                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = palette.delete) },
-                                            onClick = {
-                                                menuExpanded = false
-                                                deleteExamTarget = examItem
-                                            },
-                                        )
-                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Box(modifier = Modifier.padding(end = 10.dp)) {
+                                    ExpectedTargetsBlock(
+                                        passRequirement = passReq,
+                                        distinctionRequirement = distinctionReq,
+                                    )
                                 }
                             }
                         }

@@ -23,6 +23,10 @@ class SecureConfigStore(context: Context) {
         private const val PREF_AUTO_CLEAR_NOTIFS_MONTHLY = "auto_clear_notifications_monthly"
         private const val PREF_LAST_NOTIFS_AUTO_CLEARED_AT = "last_notifications_auto_cleared_at"
         private const val PREF_LAST_SUMMARY_WINDOW_END = "last_academic_summary_window_end"
+        private const val PREF_GEMINI_API_KEY = "enc_gemini_api_key"
+        private const val PREF_GEMINI_MODEL_ID = "gemini_model_id"
+        private const val PREF_LAST_DAILY_GEMINI_SUMMARY_DATE = "last_daily_gemini_summary_date"
+        const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -123,5 +127,36 @@ class SecureConfigStore(context: Context) {
 
     fun setLastSummaryWindowEnd(epochMillis: Long) {
         prefs.edit().putLong(PREF_LAST_SUMMARY_WINDOW_END, epochMillis).apply()
+    }
+
+    fun getGeminiApiKey(): String {
+        val stored = prefs.getString(PREF_GEMINI_API_KEY, null) ?: return ""
+        return runCatching { decrypt(stored) }.getOrDefault("")
+    }
+
+    fun setGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(PREF_GEMINI_API_KEY).apply()
+        } else {
+            prefs.edit().putString(PREF_GEMINI_API_KEY, encrypt(clean)).apply()
+        }
+    }
+
+    fun getGeminiModelId(): String =
+        prefs.getString(PREF_GEMINI_MODEL_ID, DEFAULT_GEMINI_MODEL_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_GEMINI_MODEL_ID
+
+    fun setGeminiModelId(modelId: String) {
+        val clean = modelId.trim().ifBlank { DEFAULT_GEMINI_MODEL_ID }
+        prefs.edit().putString(PREF_GEMINI_MODEL_ID, clean).apply()
+    }
+
+    fun getLastDailyGeminiSummaryDate(): String =
+        prefs.getString(PREF_LAST_DAILY_GEMINI_SUMMARY_DATE, "") ?: ""
+
+    fun setLastDailyGeminiSummaryDate(isoDate: String) {
+        prefs.edit().putString(PREF_LAST_DAILY_GEMINI_SUMMARY_DATE, isoDate.trim()).apply()
     }
 }
