@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.room.withTransaction
+import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
@@ -326,9 +327,14 @@ class RemainderrRepository(
         }
     }
 
-    // --- ACADEMIC UPDATES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
+    // --- ACADEMIC UPDATES & SUMMARIES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
     val trackedUpdateRules: Flow<List<TrackedUpdateRuleEntity>> = db.trackedUpdateRuleDao().observeAll()
     val academicUpdates: Flow<List<AcademicUpdateEntity>> = db.academicUpdateDao().observeAll()
+    val trackedGroupUpdates: Flow<List<AcademicUpdateEntity>> =
+        db.academicUpdateDao().observeBySourceType(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
+    val appWideUpdates: Flow<List<AcademicUpdateEntity>> =
+        db.academicUpdateDao().observeBySourceType(TrackedUpdateRuleEntity.RULE_TYPE_APP)
+    val academicSummaries: Flow<List<AcademicSummaryEntity>> = db.academicSummaryDao().observeAll()
 
     suspend fun saveTrackedUpdateRule(rule: TrackedUpdateRuleEntity) {
         db.trackedUpdateRuleDao().insert(rule)
@@ -346,7 +352,51 @@ class RemainderrRepository(
         db.academicUpdateDao().deleteById(id)
     }
 
+    suspend fun clearAcademicUpdatesBySourceType(sourceType: String) {
+        db.academicUpdateDao().deleteBySourceType(sourceType)
+    }
+
     suspend fun clearAllAcademicUpdates() {
         db.academicUpdateDao().deleteAll()
+    }
+
+    suspend fun pruneExpiredNotificationsOlderThan(cutoffMillis: Long): Int {
+        return db.academicUpdateDao().deleteOlderThan(cutoffMillis)
+    }
+
+    suspend fun removeDuplicateNotifications(): Int {
+        val all = db.academicUpdateDao().getAllOnce()
+        val duplicateIds = com.example.notifications.NotificationDuplicateDetector.findDuplicateIds(all)
+        if (duplicateIds.isNotEmpty()) {
+            duplicateIds.chunked(200).forEach { chunk ->
+                db.academicUpdateDao().deleteByIds(chunk)
+            }
+        }
+        return duplicateIds.size
+    }
+
+    suspend fun getTrackedGroupUpdatesOnce(): List<AcademicUpdateEntity> {
+        return db.academicUpdateDao().getAllBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
+    }
+
+    suspend fun getAcademicSummariesOnce(): List<AcademicSummaryEntity> {
+        return db.academicSummaryDao().getAllOnce()
+    }
+
+    suspend fun saveAcademicSummary(summary: AcademicSummaryEntity) {
+        db.academicSummaryDao().insert(summary)
+    }
+
+    suspend fun saveAcademicSummaries(summaries: List<AcademicSummaryEntity>) {
+        if (summaries.isEmpty()) return
+        db.academicSummaryDao().insertAll(summaries)
+    }
+
+    suspend fun deleteAcademicSummary(id: String) {
+        db.academicSummaryDao().deleteById(id)
+    }
+
+    suspend fun clearAllAcademicSummaries() {
+        db.academicSummaryDao().deleteAll()
     }
 }

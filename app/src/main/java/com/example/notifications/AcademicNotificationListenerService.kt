@@ -13,6 +13,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
+import com.example.data.local.SecureConfigStore
+import com.example.data.local.TrackedUpdateRuleEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,42 +57,108 @@ class AcademicNotificationListenerService : NotificationListenerService() {
         serviceScope.launch {
             processMutex.withLock {
                 val db = AppDatabase.getInstance(applicationContext)
-                val rules = db.trackedUpdateRuleDao().getAllOnce()
+                val config = SecureConfigStore(applicationContext)
+
+                if (config.isAutoClearNotificationsMonthly()) {
+                    val thirtyDaysAgo = System.currentTimeMillis() - THIRTY_DAYS_MILLIS
+                    db.academicUpdateDao().deleteOlderThan(thirtyDaysAgo)
+                    config.setLastNotificationsAutoClearedAt(System.currentTimeMillis())
+                }
+
+                val enabledRulesForPkg = db.trackedUpdateRuleDao().getAllOnce()
                     .filter { it.isEnabled && it.packageName.equals(pkg, ignoreCase = true) }
 
-                if (rules.isEmpty()) return@withLock
+                if (enabledRulesForPkg.isEmpty()) return@withLock
 
-                val matchingRule = rules.firstOrNull { rule ->
-                    val needle = rule.groupName.trim()
-                    needle.isNotEmpty() && extracted.titleCandidates.any { candidate ->
-                        candidate.contains(needle, ignoreCase = true)
+                // 1. Check Tracked Group Rules
+                val matchingGroupRule = enabledRulesForPkg
+                    .filter { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP }
+                    .firstOrNull { rule ->
+                        val needle = rule.groupName.trim()
+                        needle.isNotEmpty() && extracted.titleCandidates.any { candidate ->
+                            candidate.contains(needle, ignoreCase = true)
+                        }
                     }
-                } ?: return@withLock
 
-                val recentUpdates = db.academicUpdateDao().getRecentOnce(150)
-                val isDuplicate = NotificationDuplicateDetector.isDuplicate(
-                    packageName = pkg,
-                    groupName = matchingRule.groupName,
-                    body = extracted.body,
-                    subText = extracted.subText,
-                    recentUpdates = recentUpdates,
-                )
-                if (isDuplicate) return@withLock
-
-                db.academicUpdateDao().insert(
-                    AcademicUpdateEntity(
-                        id = UUID.randomUUID().toString(),
-                        ruleId = matchingRule.id,
-                        appName = matchingRule.appName,
+                if (matchingGroupRule != null) {
+                    val recentGroupUpdates = db.academicUpdateDao()
+                        .getRecentBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP, 200)
+                    val isDup = NotificationDuplicateDetector.isDuplicate(
                         packageName = pkg,
-                        groupName = matchingRule.groupName,
+                        sourceType = TrackedUpdateRuleEntity.RULE_TYPE_GROUP,
+                        groupName = matchingGroupRule.groupName,
                         notificationTitle = extracted.primaryTitle,
                         body = extracted.body,
                         subText = extracted.subText,
-                        receivedAt = receivedAt,
-                        isRead = false,
-                    ),
+                        recentUpdates = recentGroupUpdates,
+                    )
+                    if (!isDup) {
+                        db.academicUpdateDao().insert(
+                            AcademicUpdateEntity(
+                                id = UUID.randomUUID().toString(),
+                                ruleId = matchingGroupRule.id,
+                                appName = matchingGroupRule.appName,
+                                packageName = pkg,
+                                groupName = matchingGroupRule.groupName,
+                                notificationTitle = extracted.primaryTitle,
+                                body = extracted.body,
+                                subText = extracted.subText,
+                                receivedAt = receivedAt,
+                                isRead = false,
+                                sourceType = TrackedUpdateRuleEntity.RULE_TYPE_GROUP,
+                            ),
+                        )
+                    }
+                }
+
+                // 2. Check All-App-Messages Rules
+                val matchingAppRule = enabledRulesForPkg
+                    .firstOrNull { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_APP }
+
+                if (matchingAppRule != null) {
+                    val recentAppUpdates = db.academicUpdateDao()
+                        .getRecentBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_APP, 200)
+                    val isDup = NotificationDuplicateDetector.isDuplicate(
+                        packageName = pkg,
+                        sourceType = TrackedUpdateRuleEntity.RULE_TYPE_APP,
+                        groupName = "",
+                        notificationTitle = extracted.primaryTitle,
+                        body = extracted.body,
+                        subText = extracted.subText,
+                        recentUpdates = recentAppUpdates,
+                    )
+                    if (!isDup) {
+                        db.academicUpdateDao().insert(
+                            AcademicUpdateEntity(
+                                id = UUID.randomUUID().toString(),
+                                ruleId = matchingAppRule.id,
+                                appName = matchingAppRule.appName,
+                                packageName = pkg,
+                                groupName = extracted.primaryTitle,
+                                notificationTitle = extracted.primaryTitle,
+                                body = extracted.body,
+                                subText = extracted.subText,
+                                receivedAt = receivedAt,
+                                isRead = false,
+                                sourceType = TrackedUpdateRuleEntity.RULE_TYPE_APP,
+                            ),
+                        )
+                    }
+                }
+
+                // 3. Roll up completed 6-hour tracked-group summaries
+                val allGroupUpdates = db.academicUpdateDao()
+                    .getAllBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
+                val existingSummaryIds = db.academicSummaryDao().getAllOnce().map { it.id }.toSet()
+                val (newSummaries, newWatermark) = AcademicSummaryBuilder.buildCompletedWindowSummaries(
+                    allUpdates = allGroupUpdates,
+                    lastSummarizedWindowEnd = config.getLastSummaryWindowEnd(),
+                    existingSummaryIds = existingSummaryIds,
                 )
+                if (newSummaries.isNotEmpty()) {
+                    db.academicSummaryDao().insertAll(newSummaries)
+                    config.setLastSummaryWindowEnd(newWatermark)
+                }
             }
         }
     }
@@ -179,6 +247,8 @@ class AcademicNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
+        const val THIRTY_DAYS_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
+
         private val knownMessagingApps = listOf(
             "WhatsApp" to "com.whatsapp",
             "WhatsApp Business" to "com.whatsapp.w4b",
@@ -247,7 +317,6 @@ class AcademicNotificationListenerService : NotificationListenerService() {
                 )
             }
 
-            // Also include any installed apps handling text/plain sharing (chat/messaging apps)
             val shareIntent = Intent(Intent.ACTION_SEND).apply { type = "text/plain" }
             val resolved = runCatching {
                 pm.queryIntentActivities(shareIntent, PackageManager.MATCH_DEFAULT_ONLY)

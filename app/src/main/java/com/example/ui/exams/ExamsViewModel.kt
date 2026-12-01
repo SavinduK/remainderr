@@ -4,14 +4,18 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
+import com.example.data.local.SecureConfigStore
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.repository.RemainderrRepository
+import com.example.notifications.AcademicNotificationListenerService
+import com.example.notifications.AcademicSummaryBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -55,21 +59,34 @@ data class ExamsUiState(
         status = DeansAwardStatus.ON_TRACK,
         hasExamBelow70Closed = false,
     ),
-    val trackedUpdateRules: List<TrackedUpdateRuleEntity> = emptyList(),
-    val academicUpdates: List<AcademicUpdateEntity> = emptyList(),
+    val trackedGroupRules: List<TrackedUpdateRuleEntity> = emptyList(),
+    val trackedGroupUpdates: List<AcademicUpdateEntity> = emptyList(),
+    val academicSummaries: List<AcademicSummaryEntity> = emptyList(),
+    val updatesFeedbackMessage: String? = null,
 )
 
 class ExamsViewModel(
     private val repository: RemainderrRepository,
+    private val secureConfigStore: SecureConfigStore,
 ) : ViewModel() {
 
     private val activeTab = MutableStateFlow(ExamsTab.REGISTRATION)
     private val selectedYear = MutableStateFlow(LocalDate.now().year)
+    private val updatesFeedbackMessage = MutableStateFlow<String?>(null)
 
     private val updatesFlow = combine(
         repository.trackedUpdateRules,
-        repository.academicUpdates,
-    ) { rules, updates -> rules to updates }
+        repository.trackedGroupUpdates,
+        repository.academicSummaries,
+        updatesFeedbackMessage,
+    ) { rules, groupUpdates, summaries, feedback ->
+        UpdatesBundle(
+            groupRules = rules.filter { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP },
+            groupUpdates = groupUpdates,
+            summaries = summaries,
+            feedback = feedback,
+        )
+    }
 
     val uiState: StateFlow<ExamsUiState> = combine(
         activeTab,
@@ -93,9 +110,7 @@ class ExamsViewModel(
         val subjectMarks = values[5] as List<ExamSubjectMarkEntity>
         @Suppress("UNCHECKED_CAST")
         val yearConfigs = values[6] as List<ExamYearConfigEntity>
-        @Suppress("UNCHECKED_CAST")
-        val updatesPair = values[7] as Pair<List<TrackedUpdateRuleEntity>, List<AcademicUpdateEntity>>
-        val (trackedRules, academicUpdates) = updatesPair
+        val updatesBundle = values[7] as UpdatesBundle
 
         val today = LocalDate.now()
         val nextUpcoming = ExamCalculations.selectNextUpcomingExam(registrations, today)
@@ -159,8 +174,10 @@ class ExamsViewModel(
                 year = year,
                 totalExamsTarget = totalExamsTargetForYear,
             ),
-            trackedUpdateRules = trackedRules,
-            academicUpdates = academicUpdates,
+            trackedGroupRules = updatesBundle.groupRules,
+            trackedGroupUpdates = updatesBundle.groupUpdates,
+            academicSummaries = updatesBundle.summaries,
+            updatesFeedbackMessage = updatesBundle.feedback,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -168,8 +185,15 @@ class ExamsViewModel(
         initialValue = ExamsUiState(),
     )
 
+    init {
+        refreshSixHourSummaries()
+    }
+
     fun setTab(tab: ExamsTab) {
         activeTab.value = tab
+        if (tab == ExamsTab.UPDATES) {
+            refreshSixHourSummaries()
+        }
     }
 
     fun setSelectedYear(year: Int) {
@@ -311,38 +335,68 @@ class ExamsViewModel(
         }
     }
 
-    fun saveTrackedUpdateRule(
-        appName: String,
-        packageName: String,
-        groupName: String,
-    ) {
-        val cleanPkg = packageName.trim()
-        val cleanGroup = groupName.trim()
-        val cleanApp = appName.trim().ifBlank { cleanPkg }
-        if (cleanPkg.isEmpty() || cleanGroup.isEmpty()) return
+    fun refreshSixHourSummaries() {
         viewModelScope.launch {
-            repository.saveTrackedUpdateRule(
-                TrackedUpdateRuleEntity(
-                    id = UUID.randomUUID().toString(),
-                    appName = cleanApp,
-                    packageName = cleanPkg,
-                    groupName = cleanGroup,
-                    isEnabled = true,
-                    createdAt = System.currentTimeMillis(),
+            if (secureConfigStore.isAutoClearNotificationsMonthly()) {
+                val cutoff = System.currentTimeMillis() - AcademicNotificationListenerService.THIRTY_DAYS_MILLIS
+                repository.pruneExpiredNotificationsOlderThan(cutoff)
+                secureConfigStore.setLastNotificationsAutoClearedAt(System.currentTimeMillis())
+            }
+            val groupUpdates = repository.getTrackedGroupUpdatesOnce()
+            val existingIds = repository.getAcademicSummariesOnce().map { it.id }.toSet()
+            val (newSummaries, newWatermark) = AcademicSummaryBuilder.buildCompletedWindowSummaries(
+                allUpdates = groupUpdates,
+                lastSummarizedWindowEnd = secureConfigStore.getLastSummaryWindowEnd(),
+                existingSummaryIds = existingIds,
+            )
+            if (newSummaries.isNotEmpty()) {
+                repository.saveAcademicSummaries(newSummaries)
+                secureConfigStore.setLastSummaryWindowEnd(newWatermark)
+            }
+        }
+    }
+
+    fun generateSixHourSummaryNow() {
+        viewModelScope.launch {
+            val groupUpdates = repository.getTrackedGroupUpdatesOnce()
+            val summary = AcademicSummaryBuilder.buildRollingSixHourSummary(groupUpdates)
+            if (summary == null) {
+                updatesFeedbackMessage.value = "No tracked group notifications in the last 6 hours."
+            } else {
+                repository.saveAcademicSummary(summary)
+                updatesFeedbackMessage.value = "Added 6-hour summary (${summary.messageCount} message${if (summary.messageCount == 1) "" else "s"})."
+            }
+        }
+    }
+
+    fun addManualSummaryEntry(
+        groupLabel: String,
+        summaryText: String,
+    ) {
+        val cleanText = summaryText.trim()
+        if (cleanText.isEmpty()) return
+        val cleanGroup = groupLabel.trim().ifBlank { "Manual Entry" }
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            repository.saveAcademicSummary(
+                AcademicSummaryEntity(
+                    id = "manual_${UUID.randomUUID()}",
+                    windowStartMillis = now,
+                    windowEndMillis = now,
+                    groupSummary = cleanGroup,
+                    messageCount = 0,
+                    summaryText = cleanText,
+                    isManual = true,
+                    createdAt = now,
                 ),
             )
+            updatesFeedbackMessage.value = "Summary entry added."
         }
     }
 
-    fun toggleTrackedUpdateRule(rule: TrackedUpdateRuleEntity) {
+    fun deleteAcademicSummary(id: String) {
         viewModelScope.launch {
-            repository.toggleTrackedUpdateRule(rule.id, rule.isEnabled)
-        }
-    }
-
-    fun deleteTrackedUpdateRule(id: String) {
-        viewModelScope.launch {
-            repository.deleteTrackedUpdateRule(id)
+            repository.deleteAcademicSummary(id)
         }
     }
 
@@ -352,18 +406,30 @@ class ExamsViewModel(
         }
     }
 
-    fun clearAllAcademicUpdates() {
+    fun clearTrackedGroupUpdates() {
         viewModelScope.launch {
-            repository.clearAllAcademicUpdates()
+            repository.clearAcademicUpdatesBySourceType(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
         }
     }
 
+    fun dismissUpdatesFeedback() {
+        updatesFeedbackMessage.value = null
+    }
+
+    private data class UpdatesBundle(
+        val groupRules: List<TrackedUpdateRuleEntity>,
+        val groupUpdates: List<AcademicUpdateEntity>,
+        val summaries: List<AcademicSummaryEntity>,
+        val feedback: String?,
+    )
+
     class Factory(
         private val repository: RemainderrRepository,
+        private val secureConfigStore: SecureConfigStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ExamsViewModel(repository) as T
+            return ExamsViewModel(repository, secureConfigStore) as T
         }
     }
 }

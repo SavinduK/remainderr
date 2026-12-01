@@ -284,8 +284,17 @@ interface AcademicUpdateDao {
     @Query("SELECT * FROM academic_updates ORDER BY receivedAt DESC")
     fun observeAll(): Flow<List<AcademicUpdateEntity>>
 
-    @Query("SELECT * FROM academic_updates ORDER BY receivedAt DESC LIMIT :limit")
-    suspend fun getRecentOnce(limit: Int = 150): List<AcademicUpdateEntity>
+    @Query("SELECT * FROM academic_updates WHERE sourceType = :sourceType ORDER BY receivedAt DESC")
+    fun observeBySourceType(sourceType: String): Flow<List<AcademicUpdateEntity>>
+
+    @Query("SELECT * FROM academic_updates ORDER BY receivedAt DESC")
+    suspend fun getAllOnce(): List<AcademicUpdateEntity>
+
+    @Query("SELECT * FROM academic_updates WHERE sourceType = :sourceType ORDER BY receivedAt DESC")
+    suspend fun getAllBySourceTypeOnce(sourceType: String): List<AcademicUpdateEntity>
+
+    @Query("SELECT * FROM academic_updates WHERE sourceType = :sourceType ORDER BY receivedAt DESC LIMIT :limit")
+    suspend fun getRecentBySourceTypeOnce(sourceType: String, limit: Int = 200): List<AcademicUpdateEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(update: AcademicUpdateEntity)
@@ -299,6 +308,36 @@ interface AcademicUpdateDao {
     @Query("DELETE FROM academic_updates WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM academic_updates WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM academic_updates WHERE sourceType = :sourceType")
+    suspend fun deleteBySourceType(sourceType: String)
+
+    @Query("DELETE FROM academic_updates WHERE receivedAt < :cutoffMillis")
+    suspend fun deleteOlderThan(cutoffMillis: Long): Int
+
     @Query("DELETE FROM academic_updates")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AcademicSummaryDao {
+    @Query("SELECT * FROM academic_summaries ORDER BY windowEndMillis DESC, createdAt DESC")
+    fun observeAll(): Flow<List<AcademicSummaryEntity>>
+
+    @Query("SELECT * FROM academic_summaries ORDER BY windowEndMillis DESC, createdAt DESC")
+    suspend fun getAllOnce(): List<AcademicSummaryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(summary: AcademicSummaryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(summaries: List<AcademicSummaryEntity>)
+
+    @Query("DELETE FROM academic_summaries WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM academic_summaries")
     suspend fun deleteAll()
 }

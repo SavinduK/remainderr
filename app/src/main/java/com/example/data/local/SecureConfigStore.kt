@@ -20,6 +20,9 @@ class SecureConfigStore(context: Context) {
         private const val PREF_DRIVE_EMAIL = "enc_drive_email"
         private const val PREF_DRIVE_FOLDER_ID = "enc_drive_folder_id"
         private const val PREF_LAST_SYNCED_AT = "drive_last_synced_at"
+        private const val PREF_AUTO_CLEAR_NOTIFS_MONTHLY = "auto_clear_notifications_monthly"
+        private const val PREF_LAST_NOTIFS_AUTO_CLEARED_AT = "last_notifications_auto_cleared_at"
+        private const val PREF_LAST_SUMMARY_WINDOW_END = "last_academic_summary_window_end"
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -99,5 +102,26 @@ class SecureConfigStore(context: Context) {
             .remove(PREF_DRIVE_FOLDER_ID)
             .remove(PREF_LAST_SYNCED_AT)
             .apply()
+    }
+
+    fun isAutoClearNotificationsMonthly(): Boolean =
+        prefs.getBoolean(PREF_AUTO_CLEAR_NOTIFS_MONTHLY, false)
+
+    fun setAutoClearNotificationsMonthly(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_AUTO_CLEAR_NOTIFS_MONTHLY, enabled).apply()
+    }
+
+    fun getLastNotificationsAutoClearedAt(): Long =
+        prefs.getLong(PREF_LAST_NOTIFS_AUTO_CLEARED_AT, 0L)
+
+    fun setLastNotificationsAutoClearedAt(epochMillis: Long) {
+        prefs.edit().putLong(PREF_LAST_NOTIFS_AUTO_CLEARED_AT, epochMillis).apply()
+    }
+
+    fun getLastSummaryWindowEnd(): Long =
+        prefs.getLong(PREF_LAST_SUMMARY_WINDOW_END, 0L)
+
+    fun setLastSummaryWindowEnd(epochMillis: Long) {
+        prefs.edit().putLong(PREF_LAST_SUMMARY_WINDOW_END, epochMillis).apply()
     }
 }

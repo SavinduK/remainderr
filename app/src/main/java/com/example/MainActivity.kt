@@ -52,6 +52,7 @@ import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
 import com.example.ui.navigation.ExamsRoute
 import com.example.ui.navigation.NotesRoute
+import com.example.ui.navigation.NotificationTrackingRoute
 import com.example.ui.navigation.PasswordsRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.TasksRoute
@@ -61,6 +62,8 @@ import com.example.ui.notes.NotesScreen
 import com.example.ui.notes.NotesViewModel
 import com.example.ui.passwords.PasswordsScreen
 import com.example.ui.passwords.PasswordsViewModel
+import com.example.ui.settings.NotificationTrackingScreen
+import com.example.ui.settings.NotificationTrackingViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.tasks.AddTaskScreen
@@ -107,7 +110,16 @@ class MainActivity : ComponentActivity() {
                     factory = PasswordsViewModel.Factory(container.repository),
                 )
                 val examsViewModel: ExamsViewModel = viewModel(
-                    factory = ExamsViewModel.Factory(container.repository),
+                    factory = ExamsViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                    ),
+                )
+                val notificationTrackingViewModel: NotificationTrackingViewModel = viewModel(
+                    factory = NotificationTrackingViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                    ),
                 )
 
                 DisposableEffect(this@MainActivity, settingsViewModel) {
@@ -160,6 +172,7 @@ class MainActivity : ComponentActivity() {
                             Lifecycle.Event.ON_START -> {
                                 registerWifiMonitor()
                                 lifecycleScope.launch { container.repository.refreshWidget() }
+                                examsViewModel.refreshSixHourSummaries()
                             }
                             Lifecycle.Event.ON_STOP -> unregisterWifiMonitor()
                             else -> Unit
@@ -184,7 +197,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<SettingsRoute>() ||
                     destination.hasRoute<PasswordsRoute>() ||
                     destination.hasRoute<TransactionsRoute>() ||
-                    destination.hasRoute<DiaryRoute>()
+                    destination.hasRoute<DiaryRoute>() ||
+                    destination.hasRoute<NotificationTrackingRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
@@ -193,7 +207,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<PasswordsRoute>() -> MainTab.PASSWORDS
                     destination.hasRoute<SettingsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
-                        destination.hasRoute<DiaryRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<DiaryRoute>() ||
+                        destination.hasRoute<NotificationTrackingRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
@@ -328,6 +343,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenStream = { streamId ->
                                         navController.navigate(ExamStreamDetailRoute(streamId))
                                     },
+                                    onOpenNotificationTracking = {
+                                        navController.navigate(NotificationTrackingRoute)
+                                    },
                                 )
                             }
                             composable<ExamStreamDetailRoute> { entry ->
@@ -355,6 +373,13 @@ class MainActivity : ComponentActivity() {
                                     viewModel = settingsViewModel,
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
+                                    onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
+                                )
+                            }
+
+                            composable<NotificationTrackingRoute> {
+                                NotificationTrackingScreen(
+                                    viewModel = notificationTrackingViewModel,
                                 )
                             }
 

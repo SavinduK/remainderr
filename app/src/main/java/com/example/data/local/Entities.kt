@@ -131,7 +131,13 @@ data class TrackedUpdateRuleEntity(
     val groupName: String,
     val isEnabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-)
+    val ruleType: String = RULE_TYPE_GROUP,
+) {
+    companion object {
+        const val RULE_TYPE_GROUP = "GROUP"
+        const val RULE_TYPE_APP = "APP"
+    }
+}
 
 @Entity(tableName = "academic_updates")
 data class AcademicUpdateEntity(
@@ -145,4 +151,17 @@ data class AcademicUpdateEntity(
     val subText: String = "",
     val receivedAt: Long,
     val isRead: Boolean = false,
+    val sourceType: String = TrackedUpdateRuleEntity.RULE_TYPE_GROUP,
+)
+
+@Entity(tableName = "academic_summaries")
+data class AcademicSummaryEntity(
+    @PrimaryKey val id: String,
+    val windowStartMillis: Long,
+    val windowEndMillis: Long,
+    val groupSummary: String,
+    val messageCount: Int,
+    val summaryText: String,
+    val isManual: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
 )

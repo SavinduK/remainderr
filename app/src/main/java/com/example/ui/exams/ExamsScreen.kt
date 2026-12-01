@@ -80,6 +80,7 @@ import java.io.File
 fun ExamsScreen(
     viewModel: ExamsViewModel,
     onOpenStream: (String) -> Unit,
+    onOpenNotificationTracking: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -94,7 +95,7 @@ fun ExamsScreen(
     var editingStream by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var deleteStreamTarget by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var totalExamsDialogOpen by remember { mutableStateOf(false) }
-    var addRuleDialogOpen by remember { mutableStateOf(false) }
+    var addSummaryEntryDialogOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -133,7 +134,7 @@ fun ExamsScreen(
                                 streamDialogOpen = true
                             }
                             ExamsTab.UPDATES -> {
-                                addRuleDialogOpen = true
+                                addSummaryEntryDialogOpen = true
                             }
                         }
                     }
@@ -145,7 +146,7 @@ fun ExamsScreen(
                     contentDescription = when (state.activeTab) {
                         ExamsTab.REGISTRATION -> "Add exam"
                         ExamsTab.RESULTS -> "Add stream"
-                        ExamsTab.UPDATES -> "Add tracked group"
+                        ExamsTab.UPDATES -> "Add summary entry"
                     },
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
@@ -244,11 +245,13 @@ fun ExamsScreen(
                 ExamsTab.UPDATES -> {
                     UpdatesTabContent(
                         state = state,
-                        onAddRuleClick = { addRuleDialogOpen = true },
-                        onToggleRule = { viewModel.toggleTrackedUpdateRule(it) },
-                        onDeleteRule = { viewModel.deleteTrackedUpdateRule(it.id) },
+                        onOpenNotificationTracking = onOpenNotificationTracking,
+                        onSummarizeLastSixHours = { viewModel.generateSixHourSummaryNow() },
+                        onAddEntryClick = { addSummaryEntryDialogOpen = true },
+                        onDeleteSummary = { viewModel.deleteAcademicSummary(it.id) },
                         onDeleteUpdate = { viewModel.deleteAcademicUpdate(it.id) },
-                        onClearAllUpdates = { viewModel.clearAllAcademicUpdates() },
+                        onClearAllUpdates = { viewModel.clearTrackedGroupUpdates() },
+                        onDismissFeedback = { viewModel.dismissUpdatesFeedback() },
                     )
                 }
             }
@@ -293,11 +296,18 @@ fun ExamsScreen(
         )
     }
 
-    if (addRuleDialogOpen) {
-        AddTrackedUpdateRuleDialog(
-            onDismiss = { addRuleDialogOpen = false },
-            onSave = { appName, packageName, groupName ->
-                viewModel.saveTrackedUpdateRule(appName, packageName, groupName)
+    if (addSummaryEntryDialogOpen) {
+        val suggestedGroups = remember(state.trackedGroupRules, state.trackedGroupUpdates) {
+            (state.trackedGroupRules.map { it.groupName } + state.trackedGroupUpdates.map { it.groupName })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
+        AddSummaryEntryDialog(
+            suggestedGroups = suggestedGroups,
+            onDismiss = { addSummaryEntryDialogOpen = false },
+            onSave = { groupLabel, summaryText ->
+                viewModel.addManualSummaryEntry(groupLabel, summaryText)
             },
         )
     }

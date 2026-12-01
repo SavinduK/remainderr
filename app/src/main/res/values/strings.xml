@@ -55,6 +55,9 @@
     <string name="settings_title">Settings</string>
     <string name="google_drive_sync">Google Drive Sync</string>
     <string name="password_tracker">Password Tracker</string>
+    <string name="notification_tracking_title">Notification Tracking</string>
+    <string name="notification_tracking_tab_groups">Tracked Groups</string>
+    <string name="notification_tracking_tab_apps">App Messages</string>
 
     <!-- Passwords -->
     <string name="passwords_title">Passwords</string>

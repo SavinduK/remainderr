@@ -22,8 +22,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExamYearConfigEntity::class,
         TrackedUpdateRuleEntity::class,
         AcademicUpdateEntity::class,
+        AcademicSummaryEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -40,6 +41,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun examYearConfigDao(): ExamYearConfigDao
     abstract fun trackedUpdateRuleDao(): TrackedUpdateRuleDao
     abstract fun academicUpdateDao(): AcademicUpdateDao
+    abstract fun academicSummaryDao(): AcademicSummaryDao
 
     companion object {
         @Volatile
@@ -168,6 +170,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tracked_update_rules` ADD COLUMN `ruleType` TEXT NOT NULL DEFAULT 'GROUP'")
+                db.execSQL("ALTER TABLE `academic_updates` ADD COLUMN `sourceType` TEXT NOT NULL DEFAULT 'GROUP'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `academic_summaries` (
+                        `id` TEXT NOT NULL,
+                        `windowStartMillis` INTEGER NOT NULL,
+                        `windowEndMillis` INTEGER NOT NULL,
+                        `groupSummary` TEXT NOT NULL,
+                        `messageCount` INTEGER NOT NULL,
+                        `summaryText` TEXT NOT NULL,
+                        `isManual` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -175,7 +199,14 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "remainderr_db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

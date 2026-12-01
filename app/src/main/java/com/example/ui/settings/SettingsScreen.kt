@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +81,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenTransactions: () -> Unit,
     onOpenDiary: () -> Unit,
+    onOpenNotificationTracking: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -322,6 +324,15 @@ fun SettingsScreen(
                 subtitle = "Write daily journal entries & photos",
                 testTag = "nav_diary",
                 onClick = onOpenDiary,
+            )
+
+            // Notification Tracking Navigation Card
+            SettingsNavigationCard(
+                icon = Icons.Filled.NotificationsActive,
+                title = stringResource(R.string.notification_tracking_title),
+                subtitle = "Track group & app messages locally",
+                testTag = "nav_notification_tracking",
+                onClick = onOpenNotificationTracking,
             )
         }
     }

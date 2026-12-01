@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.TrackedUpdateRuleEntity
 import java.util.Locale
 
 object NotificationDuplicateDetector {
@@ -27,7 +28,9 @@ object NotificationDuplicateDetector {
 
     fun isDuplicate(
         packageName: String,
+        sourceType: String,
         groupName: String,
+        notificationTitle: String,
         body: String,
         subText: String,
         recentUpdates: List<AcademicUpdateEntity>,
@@ -39,35 +42,83 @@ object NotificationDuplicateDetector {
 
         if (normBody.isBlank() && normSub.isBlank()) return true
 
-        val groupLower = groupName.trim().lowercase(Locale.US)
+        val keyLower = if (sourceType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP) {
+            groupName.trim().lowercase(Locale.US)
+        } else {
+            notificationTitle.trim().lowercase(Locale.US)
+        }
 
         for (existing in recentUpdates) {
+            if (!existing.sourceType.equals(sourceType, ignoreCase = true)) continue
             if (!existing.packageName.equals(packageName, ignoreCase = true)) continue
-            if (!existing.groupName.trim().lowercase(Locale.US).equals(groupLower)) continue
 
-            val exBody = normalize(existing.body)
-            val exBodyNoSender = normalize(stripLeadingSender(existing.body))
-            val exSub = normalize(existing.subText)
-            val exCombined = normalize("${existing.body} ${existing.subText}")
+            val existingKey = if (sourceType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP) {
+                existing.groupName.trim().lowercase(Locale.US)
+            } else {
+                existing.notificationTitle.trim().lowercase(Locale.US)
+            }
+            if (existingKey != keyLower) continue
 
-            if (normBody.isNotEmpty() && (normBody == exBody || normBodyNoSender == exBodyNoSender)) {
+            if (isEntrySimilar(normBody, normBodyNoSender, normSub, normCombined, existing)) {
                 return true
             }
-            if (normCombined.isNotEmpty() && normCombined == exCombined) {
-                return true
-            }
-            if (normSub.isNotEmpty() && exSub.isNotEmpty() && normSub == exSub && normBody == exBody) {
-                return true
-            }
+        }
+        return false
+    }
 
-            if (areSimilar(normBodyNoSender, exBodyNoSender)) {
-                return true
+    fun findDuplicateIds(updates: List<AcademicUpdateEntity>): List<String> {
+        val kept = mutableListOf<AcademicUpdateEntity>()
+        val duplicateIds = mutableListOf<String>()
+
+        // Keep newest entries first (updates are usually sorted DESC by receivedAt)
+        val ordered = updates.sortedByDescending { it.receivedAt }
+        for (item in ordered) {
+            val dup = isDuplicate(
+                packageName = item.packageName,
+                sourceType = item.sourceType,
+                groupName = item.groupName,
+                notificationTitle = item.notificationTitle,
+                body = item.body,
+                subText = item.subText,
+                recentUpdates = kept,
+            )
+            if (dup) {
+                duplicateIds.add(item.id)
+            } else {
+                kept.add(item)
             }
-            if (normSub.length >= 10 && exSub.length >= 10 && areSimilar(normSub, exSub) &&
-                (normBody.isEmpty() || exBody.isEmpty() || areSimilar(normBody, exBody))
-            ) {
-                return true
-            }
+        }
+        return duplicateIds
+    }
+
+    private fun isEntrySimilar(
+        normBody: String,
+        normBodyNoSender: String,
+        normSub: String,
+        normCombined: String,
+        existing: AcademicUpdateEntity,
+    ): Boolean {
+        val exBody = normalize(existing.body)
+        val exBodyNoSender = normalize(stripLeadingSender(existing.body))
+        val exSub = normalize(existing.subText)
+        val exCombined = normalize("${existing.body} ${existing.subText}")
+
+        if (normBody.isNotEmpty() && (normBody == exBody || normBodyNoSender == exBodyNoSender)) {
+            return true
+        }
+        if (normCombined.isNotEmpty() && normCombined == exCombined) {
+            return true
+        }
+        if (normSub.isNotEmpty() && exSub.isNotEmpty() && normSub == exSub && normBody == exBody) {
+            return true
+        }
+        if (areSimilar(normBodyNoSender, exBodyNoSender)) {
+            return true
+        }
+        if (normSub.length >= 10 && exSub.length >= 10 && areSimilar(normSub, exSub) &&
+            (normBody.isEmpty() || exBody.isEmpty() || areSimilar(normBody, exBody))
+        ) {
+            return true
         }
         return false
     }
@@ -76,7 +127,6 @@ object NotificationDuplicateDetector {
         if (a.isBlank() || b.isBlank()) return false
         if (a == b) return true
 
-        // One message is an expanded/truncated version of the other
         val minLen = minOf(a.length, b.length)
         if (minLen >= 14 && (a.contains(b) || b.contains(a))) {
             return true
