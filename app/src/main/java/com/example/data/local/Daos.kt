@@ -260,3 +260,45 @@ interface ExamYearConfigDao {
     @Query("DELETE FROM exam_year_configs")
     suspend fun deleteAll()
 }
+
+@Dao
+interface TrackedUpdateRuleDao {
+    @Query("SELECT * FROM tracked_update_rules ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<TrackedUpdateRuleEntity>>
+
+    @Query("SELECT * FROM tracked_update_rules ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<TrackedUpdateRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(rule: TrackedUpdateRuleEntity)
+
+    @Query("UPDATE tracked_update_rules SET isEnabled = :isEnabled WHERE id = :id")
+    suspend fun updateEnabled(id: String, isEnabled: Boolean)
+
+    @Query("DELETE FROM tracked_update_rules WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface AcademicUpdateDao {
+    @Query("SELECT * FROM academic_updates ORDER BY receivedAt DESC")
+    fun observeAll(): Flow<List<AcademicUpdateEntity>>
+
+    @Query("SELECT * FROM academic_updates ORDER BY receivedAt DESC LIMIT :limit")
+    suspend fun getRecentOnce(limit: Int = 150): List<AcademicUpdateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(update: AcademicUpdateEntity)
+
+    @Query("UPDATE academic_updates SET isRead = 1 WHERE id = :id")
+    suspend fun markRead(id: String)
+
+    @Query("UPDATE academic_updates SET isRead = 1")
+    suspend fun markAllRead()
+
+    @Query("DELETE FROM academic_updates WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM academic_updates")
+    suspend fun deleteAll()
+}

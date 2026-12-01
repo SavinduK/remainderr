@@ -20,8 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExamResultEntity::class,
         ExamSubjectMarkEntity::class,
         ExamYearConfigEntity::class,
+        TrackedUpdateRuleEntity::class,
+        AcademicUpdateEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -36,6 +38,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun examResultDao(): ExamResultDao
     abstract fun examSubjectMarkDao(): ExamSubjectMarkDao
     abstract fun examYearConfigDao(): ExamYearConfigDao
+    abstract fun trackedUpdateRuleDao(): TrackedUpdateRuleDao
+    abstract fun academicUpdateDao(): AcademicUpdateDao
 
     companion object {
         @Volatile
@@ -129,6 +133,41 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tracked_update_rules` (
+                        `id` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `groupName` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `academic_updates` (
+                        `id` TEXT NOT NULL,
+                        `ruleId` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `groupName` TEXT NOT NULL,
+                        `notificationTitle` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `subText` TEXT NOT NULL,
+                        `receivedAt` INTEGER NOT NULL,
+                        `isRead` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -136,7 +175,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "remainderr_db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

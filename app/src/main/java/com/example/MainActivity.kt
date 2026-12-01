@@ -353,7 +353,6 @@ class MainActivity : ComponentActivity() {
                             composable<SettingsRoute> {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
-                                    onOpenPasswords = { navigateToMainTab(MainTab.PASSWORDS) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                 )

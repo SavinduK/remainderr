@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,7 +78,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onOpenPasswords: () -> Unit,
     onOpenTransactions: () -> Unit,
     onOpenDiary: () -> Unit,
     modifier: Modifier = Modifier,
@@ -307,15 +305,6 @@ fun SettingsScreen(
                     }
                 }
             }
-
-            // Password Tracker Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.Filled.Key,
-                title = stringResource(R.string.password_tracker),
-                subtitle = "Manage saved logins and credentials",
-                testTag = "nav_password_tracker",
-                onClick = onOpenPasswords,
-            )
 
             // Transactions Navigation Card
             SettingsNavigationCard(

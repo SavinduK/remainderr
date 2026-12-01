@@ -4,11 +4,13 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
+import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.repository.RemainderrRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,6 +24,7 @@ import java.util.UUID
 enum class ExamsTab {
     REGISTRATION,
     RESULTS,
+    UPDATES,
 }
 
 data class SubjectDraftInput(
@@ -52,6 +55,8 @@ data class ExamsUiState(
         status = DeansAwardStatus.ON_TRACK,
         hasExamBelow70Closed = false,
     ),
+    val trackedUpdateRules: List<TrackedUpdateRuleEntity> = emptyList(),
+    val academicUpdates: List<AcademicUpdateEntity> = emptyList(),
 )
 
 class ExamsViewModel(
@@ -61,6 +66,11 @@ class ExamsViewModel(
     private val activeTab = MutableStateFlow(ExamsTab.REGISTRATION)
     private val selectedYear = MutableStateFlow(LocalDate.now().year)
 
+    private val updatesFlow = combine(
+        repository.trackedUpdateRules,
+        repository.academicUpdates,
+    ) { rules, updates -> rules to updates }
+
     val uiState: StateFlow<ExamsUiState> = combine(
         activeTab,
         selectedYear,
@@ -69,6 +79,7 @@ class ExamsViewModel(
         repository.examResults,
         repository.examSubjectMarks,
         repository.examYearConfigs,
+        updatesFlow,
     ) { values ->
         val tab = values[0] as ExamsTab
         val year = values[1] as Int
@@ -82,6 +93,9 @@ class ExamsViewModel(
         val subjectMarks = values[5] as List<ExamSubjectMarkEntity>
         @Suppress("UNCHECKED_CAST")
         val yearConfigs = values[6] as List<ExamYearConfigEntity>
+        @Suppress("UNCHECKED_CAST")
+        val updatesPair = values[7] as Pair<List<TrackedUpdateRuleEntity>, List<AcademicUpdateEntity>>
+        val (trackedRules, academicUpdates) = updatesPair
 
         val today = LocalDate.now()
         val nextUpcoming = ExamCalculations.selectNextUpcomingExam(registrations, today)
@@ -145,6 +159,8 @@ class ExamsViewModel(
                 year = year,
                 totalExamsTarget = totalExamsTargetForYear,
             ),
+            trackedUpdateRules = trackedRules,
+            academicUpdates = academicUpdates,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -292,6 +308,53 @@ class ExamsViewModel(
     fun deleteExamResult(resultId: String) {
         viewModelScope.launch {
             repository.deleteExamResult(resultId)
+        }
+    }
+
+    fun saveTrackedUpdateRule(
+        appName: String,
+        packageName: String,
+        groupName: String,
+    ) {
+        val cleanPkg = packageName.trim()
+        val cleanGroup = groupName.trim()
+        val cleanApp = appName.trim().ifBlank { cleanPkg }
+        if (cleanPkg.isEmpty() || cleanGroup.isEmpty()) return
+        viewModelScope.launch {
+            repository.saveTrackedUpdateRule(
+                TrackedUpdateRuleEntity(
+                    id = UUID.randomUUID().toString(),
+                    appName = cleanApp,
+                    packageName = cleanPkg,
+                    groupName = cleanGroup,
+                    isEnabled = true,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun toggleTrackedUpdateRule(rule: TrackedUpdateRuleEntity) {
+        viewModelScope.launch {
+            repository.toggleTrackedUpdateRule(rule.id, rule.isEnabled)
+        }
+    }
+
+    fun deleteTrackedUpdateRule(id: String) {
+        viewModelScope.launch {
+            repository.deleteTrackedUpdateRule(id)
+        }
+    }
+
+    fun deleteAcademicUpdate(id: String) {
+        viewModelScope.launch {
+            repository.deleteAcademicUpdate(id)
+        }
+    }
+
+    fun clearAllAcademicUpdates() {
+        viewModelScope.launch {
+            repository.clearAllAcademicUpdates()
         }
     }
 

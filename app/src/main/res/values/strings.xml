@@ -16,6 +16,8 @@
     <string name="exams_title">Exams</string>
     <string name="exams_tab_registration">Registration</string>
     <string name="exams_tab_results">Results</string>
+    <string name="exams_tab_updates">Updates</string>
+    <string name="notification_listener_label">Remainderr Academic Updates</string>
     <string name="no_exam_data_empty">No exam data. Tap + to add one.</string>
 
     <!-- Tasks -->

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.room.withTransaction
+import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
@@ -15,6 +16,7 @@ import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.TaskEntity
+import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.Dispatchers
@@ -322,5 +324,29 @@ class RemainderrRepository(
                 file.delete()
             }
         }
+    }
+
+    // --- ACADEMIC UPDATES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
+    val trackedUpdateRules: Flow<List<TrackedUpdateRuleEntity>> = db.trackedUpdateRuleDao().observeAll()
+    val academicUpdates: Flow<List<AcademicUpdateEntity>> = db.academicUpdateDao().observeAll()
+
+    suspend fun saveTrackedUpdateRule(rule: TrackedUpdateRuleEntity) {
+        db.trackedUpdateRuleDao().insert(rule)
+    }
+
+    suspend fun toggleTrackedUpdateRule(id: String, currentEnabled: Boolean) {
+        db.trackedUpdateRuleDao().updateEnabled(id, !currentEnabled)
+    }
+
+    suspend fun deleteTrackedUpdateRule(id: String) {
+        db.trackedUpdateRuleDao().deleteById(id)
+    }
+
+    suspend fun deleteAcademicUpdate(id: String) {
+        db.academicUpdateDao().deleteById(id)
+    }
+
+    suspend fun clearAllAcademicUpdates() {
+        db.academicUpdateDao().deleteAll()
     }
 }

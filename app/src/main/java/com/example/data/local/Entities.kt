@@ -122,3 +122,27 @@ data class ExamYearConfigEntity(
     val totalExams: Int,
     val updatedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "tracked_update_rules")
+data class TrackedUpdateRuleEntity(
+    @PrimaryKey val id: String,
+    val appName: String,
+    val packageName: String,
+    val groupName: String,
+    val isEnabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "academic_updates")
+data class AcademicUpdateEntity(
+    @PrimaryKey val id: String,
+    val ruleId: String,
+    val appName: String,
+    val packageName: String,
+    val groupName: String,
+    val notificationTitle: String,
+    val body: String,
+    val subText: String = "",
+    val receivedAt: Long,
+    val isRead: Boolean = false,
+)

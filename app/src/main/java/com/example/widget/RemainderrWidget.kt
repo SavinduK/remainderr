@@ -161,16 +161,23 @@ class RemainderrWidget : GlanceAppWidget() {
                     .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = dateLabel,
-                    style = TextStyle(
-                        color = ColorProvider(Color.White),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Start,
-                    ),
-                    maxLines = 1,
-                )
+                Box(
+                    modifier = GlanceModifier
+                        .cornerRadius(10.dp)
+                        .background(Color(0x663A86FF))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = dateLabel,
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xFFDCEBFF)),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Start,
+                        ),
+                        maxLines = 1,
+                    )
+                }
 
                 Spacer(modifier = GlanceModifier.width(10.dp))
 
@@ -219,7 +226,7 @@ class RemainderrWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxSize(),
                 ) {
                     items(tasks) { item ->
-                        val timeText = formatTaskTimeRange(item.startTime, item.endTime, zone)
+                        val timeText = formatTaskTimeOrDate(item.date, item.startTime, item.endTime, zone)
                         val titleColor = if (item.completed) Color(0x88FFFFFF) else Color.White
                         val timeColor = if (item.completed) Color(0x66FFFFFF) else Color(0xCCDAE6FF)
 
@@ -270,7 +277,12 @@ class RemainderrWidget : GlanceAppWidget() {
         return runCatching { Instant.parse(iso).atZone(zone).toLocalTime() }.getOrNull()
     }
 
-    private fun formatTaskTimeRange(startIso: String?, endIso: String?, zone: ZoneId): String {
+    private fun formatTaskTimeOrDate(
+        dateIso: String,
+        startIso: String?,
+        endIso: String?,
+        zone: ZoneId,
+    ): String {
         val start = parseTaskLocalTime(startIso, zone)
         val end = parseTaskLocalTime(endIso, zone)
         val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
@@ -287,7 +299,9 @@ class RemainderrWidget : GlanceAppWidget() {
             }
             start != null -> start.format(timeFmt)
             end != null -> end.format(timeFmt)
-            else -> "All day"
+            else -> parseTaskLocalDate(dateIso, zone)
+                ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+                ?: ""
         }
     }
 }

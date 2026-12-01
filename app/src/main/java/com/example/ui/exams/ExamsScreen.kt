@@ -94,6 +94,7 @@ fun ExamsScreen(
     var editingStream by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var deleteStreamTarget by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var totalExamsDialogOpen by remember { mutableStateOf(false) }
+    var addRuleDialogOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -122,12 +123,18 @@ fun ExamsScreen(
                     .clip(CircleShape)
                     .background(palette.accent)
                     .clickable {
-                        if (state.activeTab == ExamsTab.REGISTRATION) {
-                            editingRegistration = null
-                            registrationSheetOpen = true
-                        } else {
-                            editingStream = null
-                            streamDialogOpen = true
+                        when (state.activeTab) {
+                            ExamsTab.REGISTRATION -> {
+                                editingRegistration = null
+                                registrationSheetOpen = true
+                            }
+                            ExamsTab.RESULTS -> {
+                                editingStream = null
+                                streamDialogOpen = true
+                            }
+                            ExamsTab.UPDATES -> {
+                                addRuleDialogOpen = true
+                            }
                         }
                     }
                     .testTag("exams_add_button"),
@@ -135,32 +142,38 @@ fun ExamsScreen(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Add,
-                    contentDescription = if (state.activeTab == ExamsTab.REGISTRATION) "Add exam" else "Add stream",
+                    contentDescription = when (state.activeTab) {
+                        ExamsTab.REGISTRATION -> "Add exam"
+                        ExamsTab.RESULTS -> "Add stream"
+                        ExamsTab.UPDATES -> "Add tracked group"
+                    },
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        // Top Tabs: Registration / Results (matching All Notes / Categories)
+        // Top Tabs: Registration / Results / Updates
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 14.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             val tabs = listOf(
                 ExamsTab.REGISTRATION to stringResource(R.string.exams_tab_registration),
                 ExamsTab.RESULTS to stringResource(R.string.exams_tab_results),
+                ExamsTab.UPDATES to stringResource(R.string.exams_tab_updates),
             )
             tabs.forEach { (tab, label) ->
                 val active = state.activeTab == tab
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .weight(1f)
                         .clickable { viewModel.setTab(tab) }
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                         .testTag("exams_tab_${tab.name.lowercase()}"),
                 ) {
                     Text(
@@ -168,12 +181,13 @@ fun ExamsScreen(
                         color = if (active) palette.accent else palette.subtext,
                         fontSize = 15.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     if (active) {
                         Box(
                             modifier = Modifier
-                                .width(84.dp)
+                                .width(72.dp)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(palette.accent),
@@ -226,6 +240,17 @@ fun ExamsScreen(
                         onDeleteStream = { stream -> deleteStreamTarget = stream },
                     )
                 }
+
+                ExamsTab.UPDATES -> {
+                    UpdatesTabContent(
+                        state = state,
+                        onAddRuleClick = { addRuleDialogOpen = true },
+                        onToggleRule = { viewModel.toggleTrackedUpdateRule(it) },
+                        onDeleteRule = { viewModel.deleteTrackedUpdateRule(it.id) },
+                        onDeleteUpdate = { viewModel.deleteAcademicUpdate(it.id) },
+                        onClearAllUpdates = { viewModel.clearAllAcademicUpdates() },
+                    )
+                }
             }
         }
     }
@@ -265,6 +290,15 @@ fun ExamsScreen(
             currentTotal = state.deansAwardSummary.totalExamsTarget,
             onDismiss = { totalExamsDialogOpen = false },
             onSave = { total -> viewModel.saveTotalExamsForYear(state.selectedYear, total) },
+        )
+    }
+
+    if (addRuleDialogOpen) {
+        AddTrackedUpdateRuleDialog(
+            onDismiss = { addRuleDialogOpen = false },
+            onSave = { appName, packageName, groupName ->
+                viewModel.saveTrackedUpdateRule(appName, packageName, groupName)
+            },
         )
     }
 
