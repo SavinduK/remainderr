@@ -84,13 +84,11 @@ class RemainderrWidget : GlanceAppWidget() {
 
             val visibleTasks = allTasks
                 .filter { task ->
-                    task.id != topPinnedTask?.id &&
-                        (task.isPinned || parseTaskLocalDate(task.date, zone) == today)
+                    !task.isPinned && parseTaskLocalDate(task.date, zone) == today
                 }
                 .sortedWith(
                     compareBy<TaskEntity>(
                         { it.completed },
-                        { !it.isPinned },
                         { parseTaskLocalTime(it.startTime, zone) ?: parseTaskLocalTime(it.endTime, zone) ?: LocalTime.MAX },
                         { it.title.lowercase(Locale.US) },
                     ),
@@ -170,19 +168,19 @@ class RemainderrWidget : GlanceAppWidget() {
                 .background(Color(0x5C0A0A0E))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            // Minimal Header: Today's date + Exam name & days to come
+            // Minimal Header: Today's date + Light faded green pinned task pill (left of exam) + Exam label
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .clickable(actionStartActivity<MainActivity>())
-                    .padding(bottom = if (topPinnedTask != null) 8.dp else 10.dp),
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = GlanceModifier
                         .cornerRadius(10.dp)
                         .background(Color(0x663A86FF))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
                         text = dateLabel,
@@ -196,99 +194,56 @@ class RemainderrWidget : GlanceAppWidget() {
                     )
                 }
 
-                Spacer(modifier = GlanceModifier.width(10.dp))
+                if (topPinnedTask != null) {
+                    val pinnedDateLabel = parseTaskLocalDate(topPinnedTask.date, zone)
+                        ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+                        ?.uppercase(Locale.ENGLISH)
+                        ?: topPinnedTask.date.take(10)
 
-                Box(
-                    modifier = GlanceModifier.defaultWeight(),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
+                    Spacer(modifier = GlanceModifier.width(6.dp))
+
                     Box(
                         modifier = GlanceModifier
-                            .cornerRadius(10.dp)
-                            .background(examSummary.pillColor)
+                            .defaultWeight()
+                            .cornerRadius(24.dp)
+                            .background(Color(0x4534C759))
                             .padding(horizontal = 9.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            text = examSummary.label,
+                            text = "$pinnedDateLabel • ${topPinnedTask.title}",
                             style = TextStyle(
-                                color = ColorProvider(examSummary.textColor),
+                                color = ColorProvider(
+                                    if (topPinnedTask.completed) Color(0x99DCFCE7) else Color(0xFFE6FFEF),
+                                ),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.End,
                             ),
                             maxLines = 1,
                         )
                     }
-                }
-            }
 
-            if (topPinnedTask != null) {
-                val pinnedDateLabel = parseTaskLocalDate(topPinnedTask.date, zone)
-                    ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
-                    ?.uppercase(Locale.ENGLISH)
-                    ?: topPinnedTask.date.take(10)
-                val pinnedTimeLabel = formatTaskTimeOnly(topPinnedTask.startTime, topPinnedTask.endTime, zone)
+                    Spacer(modifier = GlanceModifier.width(6.dp))
+                } else {
+                    Spacer(modifier = GlanceModifier.defaultWeight())
+                }
 
                 Box(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
+                        .cornerRadius(10.dp)
+                        .background(examSummary.pillColor)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Row(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .cornerRadius(24.dp)
-                            .background(Color(0x423A86FF))
-                            .clickable(actionStartActivity<MainActivity>())
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = GlanceModifier
-                                .cornerRadius(14.dp)
-                                .background(Color(0x753A86FF))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = pinnedDateLabel,
-                                style = TextStyle(
-                                    color = ColorProvider(Color(0xFFEAF2FF)),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-
-                        Spacer(modifier = GlanceModifier.width(8.dp))
-
-                        Text(
-                            text = topPinnedTask.title,
-                            style = TextStyle(
-                                color = ColorProvider(
-                                    if (topPinnedTask.completed) Color(0x99FFFFFF) else Color.White,
-                                ),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            modifier = GlanceModifier.defaultWeight(),
-                            maxLines = 1,
-                        )
-
-                        if (pinnedTimeLabel != null) {
-                            Spacer(modifier = GlanceModifier.width(8.dp))
-                            Text(
-                                text = pinnedTimeLabel,
-                                style = TextStyle(
-                                    color = ColorProvider(Color(0xCCDAE6FF)),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.End,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    Text(
+                        text = examSummary.label,
+                        style = TextStyle(
+                            color = ColorProvider(examSummary.textColor),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.End,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
 

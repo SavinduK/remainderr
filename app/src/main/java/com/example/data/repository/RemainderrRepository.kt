@@ -403,6 +403,13 @@ class RemainderrRepository(
         db.academicSummaryDao().deleteAll()
     }
 
+    suspend fun replaceAcademicSummaries(summaries: List<AcademicSummaryEntity>) {
+        db.withTransaction {
+            db.academicSummaryDao().deleteAll()
+            if (summaries.isNotEmpty()) db.academicSummaryDao().insertAll(summaries)
+        }
+    }
+
     // --- EMAIL TRACKING & 14-DAY SUMMARIES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
     val trackedEmailRules: Flow<List<TrackedEmailRuleEntity>> = db.trackedEmailRuleDao().observeAll()
     val trackedEmails: Flow<List<TrackedEmailMessageEntity>> = db.trackedEmailMessageDao().observeAll()

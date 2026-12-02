@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import android.accounts.Account
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.util.Base64
 import androidx.core.text.HtmlCompat
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.SecureConfigStore
+import com.example.data.local.SignedInGmailAccount
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.repository.RemainderrRepository
@@ -71,11 +73,18 @@ class GmailTrackingManager(
         ignoreUnknownKeys = true
     }
 
-    suspend fun requestAuthorization(activity: Activity): AuthorizationResult =
+    suspend fun requestAuthorization(
+        activity: Activity,
+        accountEmail: String? = null,
+    ): AuthorizationResult =
         suspendCancellableCoroutine { cont ->
-            val request = AuthorizationRequest.builder()
+            val builder = AuthorizationRequest.builder()
                 .setRequestedScopes(REQUIRED_SCOPES)
-                .build()
+            val cleanAccount = accountEmail?.trim().orEmpty()
+            if (cleanAccount.isNotBlank() && isValidEmail(cleanAccount)) {
+                builder.setAccount(Account(cleanAccount, "com.google"))
+            }
+            val request = builder.build()
             Identity.getAuthorizationClient(activity)
                 .authorize(request)
                 .addOnSuccessListener { result ->
@@ -90,38 +99,54 @@ class GmailTrackingManager(
         return Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
     }
 
-    suspend fun refreshAccountInfo(accessToken: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun refreshAccountInfo(
+        accessToken: String,
+        expectedEmail: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val email = fetchUserEmail(accessToken)
-            if (email.isNotBlank()) {
-                secureConfigStore.setGmailEmail(email)
+            val fetched = fetchUserEmail(accessToken).trim()
+            val resolved = fetched.ifBlank { expectedEmail?.trim().orEmpty() }
+            if (resolved.isNotBlank() && isValidEmail(resolved)) {
+                secureConfigStore.upsertGmailAccount(resolved, isEnabled = true)
             }
-            email
+            resolved
         }
     }
 
-    suspend fun fetchEmailsForTrackedRules(accessToken: String): Result<EmailFetchResult> =
+    suspend fun fetchEmailsForAccount(
+        accessToken: String,
+        expectedEmail: String? = null,
+    ): Result<EmailFetchResult> =
         withContext(Dispatchers.IO) {
             try {
-                val accountEmail = fetchUserEmail(accessToken).also {
-                    if (it.isNotBlank()) secureConfigStore.setGmailEmail(it)
+                val fetchedEmail = fetchUserEmail(accessToken).trim()
+                val accountEmail = fetchedEmail.ifBlank { expectedEmail?.trim().orEmpty() }
+                if (!isValidEmail(accountEmail)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Could not determine signed-in Gmail address."),
+                    )
                 }
+                val accountLower = accountEmail.lowercase(Locale.US)
+                secureConfigStore.upsertGmailAccount(accountEmail, isEnabled = true)
 
                 val enabledRules = repository.getTrackedEmailRulesOnce()
                     .filter { it.isEnabled && isValidEmail(it.emailAddress) }
-                if (enabledRules.isEmpty()) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Add and enable at least one tracked email address first."),
-                    )
-                }
 
                 val existingIds = repository.getTrackedEmailsOnce().mapTo(HashSet()) { it.id }
                 val fetchedMessages = LinkedHashMap<String, TrackedEmailMessageEntity>()
                 val now = System.currentTimeMillis()
 
-                for (rule in enabledRules) {
-                    val normalizedEmail = rule.emailAddress.trim().lowercase(Locale.US)
-                    val query = "(from:$normalizedEmail OR to:$normalizedEmail)"
+                // Pair of (gmail search query, ruleEmail label stored on TrackedEmailMessageEntity)
+                val queryTargets: List<Pair<String, String>> = if (enabledRules.isNotEmpty()) {
+                    enabledRules.map { rule ->
+                        val normalizedRule = rule.emailAddress.trim().lowercase(Locale.US)
+                        "(from:$normalizedRule OR to:$normalizedRule)" to normalizedRule
+                    }
+                } else {
+                    listOf("in:inbox" to accountLower)
+                }
+
+                for ((query, ruleTag) in queryTargets) {
                     val listUrl = URL(
                         "https://gmail.googleapis.com/gmail/v1/users/me/messages" +
                             "?q=${URLEncoder.encode(query, "UTF-8")}&maxResults=$MAX_RESULTS_PER_RULE",
@@ -130,18 +155,26 @@ class GmailTrackingManager(
                     val messageIds = parseMessageIds(listResp)
 
                     for (msgId in messageIds) {
-                        if (msgId in existingIds || fetchedMessages.containsKey(msgId)) continue
+                        val compositeId = "${accountLower}_$msgId"
+                        if (compositeId in existingIds ||
+                            msgId in existingIds ||
+                            fetchedMessages.containsKey(compositeId)
+                        ) {
+                            continue
+                        }
                         val detailUrl = URL(
                             "https://gmail.googleapis.com/gmail/v1/users/me/messages/$msgId?format=full",
                         )
                         val detailResp = executeGet(detailUrl, accessToken)
                         val parsed = parseGmailMessage(
                             rawJson = detailResp,
-                            ruleEmail = normalizedEmail,
+                            compositeId = compositeId,
+                            ruleEmail = ruleTag,
+                            accountEmail = accountLower,
                             fetchedAt = now,
                         )
                         if (parsed != null) {
-                            fetchedMessages[msgId] = parsed
+                            fetchedMessages[compositeId] = parsed
                         }
                     }
                 }
@@ -155,7 +188,7 @@ class GmailTrackingManager(
 
                 Result.success(
                     EmailFetchResult(
-                        connectedEmail = accountEmail.ifBlank { secureConfigStore.getGmailEmail() },
+                        connectedEmail = accountEmail,
                         newlyStoredCount = newList.size,
                         totalStoredCount = totalStored,
                         syncedAt = now,
@@ -180,14 +213,25 @@ class GmailTrackingManager(
             }
             val modelId = secureConfigStore.getGeminiModelId()
 
-            val enabledEmails = repository.getTrackedEmailRulesOnce()
+            val enabledSignedInEmails = secureConfigStore.getGmailAccounts()
+                .filter { it.isEnabled && isValidEmail(it.email) }
+                .map { it.email.trim().lowercase(Locale.US) }
+                .toSet()
+
+            val enabledRuleEmails = repository.getTrackedEmailRulesOnce()
                 .filter { it.isEnabled && isValidEmail(it.emailAddress) }
                 .map { it.emailAddress.trim().lowercase(Locale.US) }
                 .toSet()
 
+            val enabledEmails = if (enabledRuleEmails.isNotEmpty()) {
+                enabledRuleEmails
+            } else {
+                enabledSignedInEmails
+            }
+
             if (enabledEmails.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Enable at least one tracked email address to summarize."),
+                    IllegalStateException("Sign in with and enable at least one Gmail account first."),
                 )
             }
 
@@ -196,14 +240,22 @@ class GmailTrackingManager(
                 val ruleMatch = mail.ruleEmail.lowercase(Locale.US) in enabledEmails
                 val senderLower = mail.sender.lowercase(Locale.US)
                 val recipientLower = mail.recipient.lowercase(Locale.US)
-                ruleMatch || enabledEmails.any { tracked ->
+                val accountPrefixMatch = enabledSignedInEmails.any { acct ->
+                    mail.id.startsWith("${acct}_")
+                }
+                val senderOrRecipientMatch = enabledEmails.any { tracked ->
                     senderLower.contains(tracked) || recipientLower.contains(tracked)
+                }
+                if (enabledRuleEmails.isNotEmpty()) {
+                    ruleMatch || senderOrRecipientMatch
+                } else {
+                    ruleMatch || accountPrefixMatch || senderOrRecipientMatch
                 }
             }.sortedBy { it.receivedAt }
 
             if (matchingEmails.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("No stored emails for the enabled tracked email address(es). Fetch emails first."),
+                    IllegalStateException("No stored emails for the enabled account(s). Fetch emails first."),
                 )
             }
 
@@ -281,7 +333,11 @@ class GmailTrackingManager(
         }
     }
 
-    fun disconnect() {
+    fun disconnectAccount(email: String): List<SignedInGmailAccount> {
+        return secureConfigStore.removeGmailAccount(email)
+    }
+
+    fun disconnectAll() {
         secureConfigStore.clearGmailAccount()
     }
 
@@ -305,12 +361,14 @@ class GmailTrackingManager(
 
     private fun parseGmailMessage(
         rawJson: String,
+        compositeId: String,
         ruleEmail: String,
+        accountEmail: String,
         fetchedAt: Long,
     ): TrackedEmailMessageEntity? {
         return runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
-            val id = root["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+            root["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
             val receivedAt = root["internalDate"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: fetchedAt
             val rawSnippet = root["snippet"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val snippet = decodeHtmlToPlainText(rawSnippet).take(400)
@@ -318,14 +376,14 @@ class GmailTrackingManager(
             val payload = root["payload"]?.jsonObject
             val headers = parseHeaders(payload)
             val sender = headers["from"].orEmpty().ifBlank { ruleEmail }
-            val recipient = headers["to"].orEmpty()
+            val recipient = headers["to"].orEmpty().ifBlank { accountEmail }
             val subject = headers["subject"].orEmpty().ifBlank { "(No Subject)" }
 
             val bodyPlain = payload?.let { extractPlainTextFromPayload(it) }.orEmpty().trim()
             val cleanBody = if (bodyPlain.isNotBlank()) bodyPlain.take(4000) else snippet
 
             TrackedEmailMessageEntity(
-                id = id,
+                id = compositeId,
                 ruleEmail = ruleEmail,
                 sender = sender,
                 recipient = recipient,

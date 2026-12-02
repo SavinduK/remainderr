@@ -154,6 +154,7 @@ data class AcademicUpdateEntity(
     val sourceType: String = TrackedUpdateRuleEntity.RULE_TYPE_GROUP,
 )
 
+@Serializable
 @Entity(tableName = "academic_summaries")
 data class AcademicSummaryEntity(
     @PrimaryKey val id: String,

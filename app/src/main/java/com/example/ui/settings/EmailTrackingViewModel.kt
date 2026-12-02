@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.SecureConfigStore
+import com.example.data.local.SignedInGmailAccount
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.remote.GmailTrackingManager
@@ -30,13 +31,15 @@ enum class GmailAction {
 }
 
 private data class EmailTrackingOpState(
-    val connectedEmail: String = "",
+    val signedInAccounts: List<SignedInGmailAccount> = emptyList(),
     val lastSyncAt: Long = 0L,
     val activeGeminiModelId: String = SecureConfigStore.DEFAULT_GEMINI_MODEL_ID,
     val isGeminiKeyConfigured: Boolean = false,
     val isFetchingEmails: Boolean = false,
     val isSummarizing: Boolean = false,
+    val activeSyncAccount: String? = null,
     val pendingAction: GmailAction? = null,
+    val pendingAccountEmail: String? = null,
     val pendingResolution: IntentSender? = null,
     val statusMessage: String? = null,
     val isStatusError: Boolean = false,
@@ -46,18 +49,19 @@ data class EmailTrackingUiState(
     val rules: List<TrackedEmailRuleEntity> = emptyList(),
     val emails: List<TrackedEmailMessageEntity> = emptyList(),
     val summaries: List<EmailBatchSummaryEntity> = emptyList(),
-    val connectedEmail: String = "",
+    val signedInAccounts: List<SignedInGmailAccount> = emptyList(),
     val lastSyncAt: Long = 0L,
     val activeGeminiModelId: String = SecureConfigStore.DEFAULT_GEMINI_MODEL_ID,
     val isGeminiKeyConfigured: Boolean = false,
     val isFetchingEmails: Boolean = false,
     val isSummarizing: Boolean = false,
+    val activeSyncAccount: String? = null,
     val pendingResolution: IntentSender? = null,
     val statusMessage: String? = null,
     val isStatusError: Boolean = false,
 ) {
     val isConnected: Boolean
-        get() = connectedEmail.isNotBlank()
+        get() = signedInAccounts.isNotEmpty()
 }
 
 class EmailTrackingViewModel(
@@ -68,12 +72,18 @@ class EmailTrackingViewModel(
 
     private val opState = MutableStateFlow(
         EmailTrackingOpState(
-            connectedEmail = secureConfigStore.getGmailEmail(),
+            signedInAccounts = secureConfigStore.getGmailAccounts(),
             lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
             activeGeminiModelId = secureConfigStore.getGeminiModelId(),
             isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
         ),
     )
+
+    private val pendingFetchQueue = mutableListOf<String>()
+    private var batchNewCount = 0
+    private var batchTotalStored = 0
+    private val batchSyncedAccounts = mutableListOf<String>()
+    private val batchErrors = mutableListOf<String>()
 
     val uiState: StateFlow<EmailTrackingUiState> = combine(
         repository.trackedEmailRules,
@@ -85,12 +95,13 @@ class EmailTrackingViewModel(
             rules = rules,
             emails = emails,
             summaries = summaries,
-            connectedEmail = op.connectedEmail,
+            signedInAccounts = op.signedInAccounts,
             lastSyncAt = op.lastSyncAt,
             activeGeminiModelId = op.activeGeminiModelId,
             isGeminiKeyConfigured = op.isGeminiKeyConfigured,
             isFetchingEmails = op.isFetchingEmails,
             isSummarizing = op.isSummarizing,
+            activeSyncAccount = op.activeSyncAccount,
             pendingResolution = op.pendingResolution,
             statusMessage = op.statusMessage,
             isStatusError = op.isStatusError,
@@ -99,7 +110,7 @@ class EmailTrackingViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = EmailTrackingUiState(
-            connectedEmail = secureConfigStore.getGmailEmail(),
+            signedInAccounts = secureConfigStore.getGmailAccounts(),
             lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
             activeGeminiModelId = secureConfigStore.getGeminiModelId(),
             isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
@@ -109,7 +120,7 @@ class EmailTrackingViewModel(
     fun refreshConfigSnapshot() {
         opState.update {
             it.copy(
-                connectedEmail = secureConfigStore.getGmailEmail(),
+                signedInAccounts = secureConfigStore.getGmailAccounts(),
                 lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
                 activeGeminiModelId = secureConfigStore.getGeminiModelId(),
                 isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
@@ -134,7 +145,7 @@ class EmailTrackingViewModel(
         if (duplicate) {
             opState.update {
                 it.copy(
-                    statusMessage = "$cleanEmail is already tracked.",
+                    statusMessage = "$cleanEmail is already in filters.",
                     isStatusError = false,
                 )
             }
@@ -152,7 +163,7 @@ class EmailTrackingViewModel(
             )
             opState.update {
                 it.copy(
-                    statusMessage = "Added tracked email: $cleanEmail",
+                    statusMessage = "Added sender filter: $cleanEmail",
                     isStatusError = false,
                 )
             }
@@ -169,6 +180,23 @@ class EmailTrackingViewModel(
     fun deleteTrackedEmailRule(ruleId: String) {
         viewModelScope.launch {
             repository.deleteTrackedEmailRule(ruleId)
+        }
+    }
+
+    fun toggleSignedInAccount(account: SignedInGmailAccount) {
+        val updated = secureConfigStore.setGmailAccountEnabled(account.email, !account.isEnabled)
+        opState.update { it.copy(signedInAccounts = updated) }
+    }
+
+    fun disconnectSignedInAccount(email: String) {
+        val updated = gmailTrackingManager.disconnectAccount(email)
+        opState.update {
+            it.copy(
+                signedInAccounts = updated,
+                lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
+                statusMessage = "Removed $email from tracked accounts.",
+                isStatusError = false,
+            )
         }
     }
 
@@ -208,18 +236,34 @@ class EmailTrackingViewModel(
         }
     }
 
-    fun startGmailAction(activity: Activity, action: GmailAction) {
+    fun connectPickedAccount(activity: Activity, accountEmail: String) {
         if (opState.value.isFetchingEmails || opState.value.isSummarizing) return
+        val cleanEmail = accountEmail.trim()
+        if (!GmailTrackingManager.isValidEmail(cleanEmail)) {
+            opState.update {
+                it.copy(
+                    statusMessage = "Selected account does not have a valid email address.",
+                    isStatusError = true,
+                )
+            }
+            return
+        }
+
         opState.update {
             it.copy(
                 isFetchingEmails = true,
-                pendingAction = action,
+                activeSyncAccount = cleanEmail,
+                pendingAction = GmailAction.CONNECT,
+                pendingAccountEmail = cleanEmail,
                 statusMessage = null,
                 isStatusError = false,
             )
         }
+
         viewModelScope.launch {
-            val authResult = runCatching { gmailTrackingManager.requestAuthorization(activity) }
+            val authResult = runCatching {
+                gmailTrackingManager.requestAuthorization(activity, cleanEmail)
+            }
             authResult.onSuccess { result ->
                 if (result.hasResolution() && result.pendingIntent != null) {
                     opState.update {
@@ -231,13 +275,15 @@ class EmailTrackingViewModel(
                 } else {
                     val token = result.accessToken
                     if (!token.isNullOrBlank()) {
-                        executeGmailAction(token, action)
+                        completeConnect(token, cleanEmail)
                     } else {
                         opState.update {
                             it.copy(
                                 isFetchingEmails = false,
+                                activeSyncAccount = null,
                                 pendingAction = null,
-                                statusMessage = "Unable to obtain Gmail access token.",
+                                pendingAccountEmail = null,
+                                statusMessage = "Unable to obtain Gmail access token for $cleanEmail.",
                                 isStatusError = true,
                             )
                         }
@@ -247,12 +293,99 @@ class EmailTrackingViewModel(
                 opState.update {
                     it.copy(
                         isFetchingEmails = false,
+                        activeSyncAccount = null,
                         pendingAction = null,
-                        statusMessage = err.message ?: "Gmail authorization failed.",
+                        pendingAccountEmail = null,
+                        statusMessage = err.message ?: "Gmail authorization failed for $cleanEmail.",
                         isStatusError = true,
                     )
                 }
             }
+        }
+    }
+
+    fun fetchEmailsAcrossEnabledAccounts(activity: Activity) {
+        if (opState.value.isFetchingEmails || opState.value.isSummarizing) return
+        val enabledAccounts = secureConfigStore.getGmailAccounts()
+            .filter { it.isEnabled }
+            .map { it.email }
+
+        if (enabledAccounts.isEmpty()) {
+            opState.update {
+                it.copy(
+                    statusMessage = "Sign in with and enable at least one Gmail account first.",
+                    isStatusError = true,
+                )
+            }
+            return
+        }
+
+        pendingFetchQueue.clear()
+        pendingFetchQueue.addAll(enabledAccounts)
+        batchNewCount = 0
+        batchTotalStored = uiState.value.emails.size
+        batchSyncedAccounts.clear()
+        batchErrors.clear()
+
+        viewModelScope.launch {
+            processNextFetchAccount(activity)
+        }
+    }
+
+    private suspend fun processNextFetchAccount(activity: Activity) {
+        if (pendingFetchQueue.isEmpty()) {
+            val msg = buildFetchBatchMessage()
+            opState.update {
+                it.copy(
+                    signedInAccounts = secureConfigStore.getGmailAccounts(),
+                    lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
+                    isFetchingEmails = false,
+                    activeSyncAccount = null,
+                    pendingAction = null,
+                    pendingAccountEmail = null,
+                    statusMessage = msg,
+                    isStatusError = batchSyncedAccounts.isEmpty() && batchErrors.isNotEmpty(),
+                )
+            }
+            return
+        }
+
+        val nextAccount = pendingFetchQueue.removeAt(0)
+        opState.update {
+            it.copy(
+                isFetchingEmails = true,
+                activeSyncAccount = nextAccount,
+                pendingAction = GmailAction.FETCH_EMAILS,
+                pendingAccountEmail = nextAccount,
+                statusMessage = null,
+                isStatusError = false,
+            )
+        }
+
+        val authResult = runCatching {
+            gmailTrackingManager.requestAuthorization(activity, nextAccount)
+        }
+        authResult.onSuccess { result ->
+            if (result.hasResolution() && result.pendingIntent != null) {
+                opState.update {
+                    it.copy(
+                        isFetchingEmails = false,
+                        pendingResolution = result.pendingIntent!!.intentSender,
+                    )
+                }
+            } else {
+                val token = result.accessToken
+                if (!token.isNullOrBlank()) {
+                    executeFetchForAccount(token, nextAccount)
+                    processNextFetchAccount(activity)
+                } else {
+                    batchErrors.add("$nextAccount: no access token")
+                    processNextFetchAccount(activity)
+                }
+            }
+        }.onFailure { err ->
+            batchErrors.add("$nextAccount: ${err.message ?: "auth failed"}")
+            processNextFetchAccount(activity)
         }
     }
 
@@ -261,15 +394,24 @@ class EmailTrackingViewModel(
     }
 
     fun handleAuthorizationIntentResult(activity: Activity, resultCode: Int, data: Intent?) {
-        val action = opState.value.pendingAction ?: GmailAction.FETCH_EMAILS
+        val action = opState.value.pendingAction ?: GmailAction.CONNECT
+        val expectedEmail = opState.value.pendingAccountEmail
+
         if (data == null && resultCode != Activity.RESULT_OK) {
-            opState.update {
-                it.copy(
-                    isFetchingEmails = false,
-                    pendingAction = null,
-                    statusMessage = "Gmail sign-in was canceled.",
-                    isStatusError = true,
-                )
+            if (action == GmailAction.FETCH_EMAILS) {
+                expectedEmail?.let { batchErrors.add("$it: sign-in canceled") }
+                viewModelScope.launch { processNextFetchAccount(activity) }
+            } else {
+                opState.update {
+                    it.copy(
+                        isFetchingEmails = false,
+                        activeSyncAccount = null,
+                        pendingAction = null,
+                        pendingAccountEmail = null,
+                        statusMessage = "Gmail sign-in was canceled.",
+                        isStatusError = true,
+                    )
+                }
             }
             return
         }
@@ -282,15 +424,28 @@ class EmailTrackingViewModel(
             result.onSuccess { authResult ->
                 val token = authResult.accessToken
                 if (!token.isNullOrBlank()) {
-                    executeGmailAction(token, action)
+                    when (action) {
+                        GmailAction.CONNECT -> completeConnect(token, expectedEmail)
+                        GmailAction.FETCH_EMAILS -> {
+                            executeFetchForAccount(token, expectedEmail)
+                            processNextFetchAccount(activity)
+                        }
+                    }
                 } else {
-                    opState.update {
-                        it.copy(
-                            isFetchingEmails = false,
-                            pendingAction = null,
-                            statusMessage = "Gmail sign-in did not return an access token.",
-                            isStatusError = true,
-                        )
+                    if (action == GmailAction.FETCH_EMAILS) {
+                        expectedEmail?.let { batchErrors.add("$it: missing token") }
+                        processNextFetchAccount(activity)
+                    } else {
+                        opState.update {
+                            it.copy(
+                                isFetchingEmails = false,
+                                activeSyncAccount = null,
+                                pendingAction = null,
+                                pendingAccountEmail = null,
+                                statusMessage = "Gmail sign-in did not return an access token.",
+                                isStatusError = true,
+                            )
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -302,67 +457,17 @@ class EmailTrackingViewModel(
                     }
                     else -> err.message ?: "Could not complete Gmail sign-in."
                 }
-                opState.update {
-                    it.copy(
-                        isFetchingEmails = false,
-                        pendingAction = null,
-                        statusMessage = message,
-                        isStatusError = true,
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun executeGmailAction(accessToken: String, action: GmailAction) {
-        when (action) {
-            GmailAction.CONNECT -> {
-                val res = gmailTrackingManager.refreshAccountInfo(accessToken)
-                res.onSuccess { email ->
-                    opState.update {
-                        it.copy(
-                            connectedEmail = email.ifBlank { secureConfigStore.getGmailEmail() },
-                            isFetchingEmails = false,
-                            pendingAction = null,
-                            statusMessage = "Connected Gmail${if (email.isNotBlank()) " as $email" else ""}.",
-                            isStatusError = false,
-                        )
-                    }
-                }.onFailure { err ->
+                if (action == GmailAction.FETCH_EMAILS) {
+                    batchErrors.add("${expectedEmail ?: "account"}: $message")
+                    processNextFetchAccount(activity)
+                } else {
                     opState.update {
                         it.copy(
                             isFetchingEmails = false,
+                            activeSyncAccount = null,
                             pendingAction = null,
-                            statusMessage = err.message ?: "Failed to read Gmail account info.",
-                            isStatusError = true,
-                        )
-                    }
-                }
-            }
-
-            GmailAction.FETCH_EMAILS -> {
-                val res = gmailTrackingManager.fetchEmailsForTrackedRules(accessToken)
-                res.onSuccess { fetchRes ->
-                    opState.update {
-                        it.copy(
-                            connectedEmail = fetchRes.connectedEmail,
-                            lastSyncAt = fetchRes.syncedAt,
-                            isFetchingEmails = false,
-                            pendingAction = null,
-                            statusMessage = if (fetchRes.newlyStoredCount > 0) {
-                                "Fetched ${fetchRes.newlyStoredCount} new email(s) (${fetchRes.totalStoredCount} stored)."
-                            } else {
-                                "Up to date (${fetchRes.totalStoredCount} stored email(s))."
-                            },
-                            isStatusError = false,
-                        )
-                    }
-                }.onFailure { err ->
-                    opState.update {
-                        it.copy(
-                            isFetchingEmails = false,
-                            pendingAction = null,
-                            statusMessage = err.message ?: "Failed to fetch emails from Gmail.",
+                            pendingAccountEmail = null,
+                            statusMessage = message,
                             isStatusError = true,
                         )
                     }
@@ -371,15 +476,73 @@ class EmailTrackingViewModel(
         }
     }
 
-    fun disconnectGmail() {
-        gmailTrackingManager.disconnect()
+    private suspend fun completeConnect(accessToken: String, expectedEmail: String?) {
+        val res = gmailTrackingManager.refreshAccountInfo(accessToken, expectedEmail)
+        res.onSuccess { email ->
+            val updatedAccounts = secureConfigStore.getGmailAccounts()
+            opState.update {
+                it.copy(
+                    signedInAccounts = updatedAccounts,
+                    isFetchingEmails = false,
+                    activeSyncAccount = null,
+                    pendingAction = null,
+                    pendingAccountEmail = null,
+                    statusMessage = if (email.isNotBlank()) {
+                        "Signed in as $email."
+                    } else {
+                        "Connected Gmail account."
+                    },
+                    isStatusError = false,
+                )
+            }
+        }.onFailure { err ->
+            opState.update {
+                it.copy(
+                    isFetchingEmails = false,
+                    activeSyncAccount = null,
+                    pendingAction = null,
+                    pendingAccountEmail = null,
+                    statusMessage = err.message ?: "Failed to read Gmail account info.",
+                    isStatusError = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun executeFetchForAccount(accessToken: String, expectedEmail: String?) {
+        val res = gmailTrackingManager.fetchEmailsForAccount(accessToken, expectedEmail)
+        res.onSuccess { fetchRes ->
+            batchNewCount += fetchRes.newlyStoredCount
+            batchTotalStored = fetchRes.totalStoredCount
+            batchSyncedAccounts.add(fetchRes.connectedEmail)
+        }.onFailure { err ->
+            val label = expectedEmail ?: "account"
+            batchErrors.add("$label: ${err.message ?: "fetch failed"}")
+        }
+    }
+
+    private fun buildFetchBatchMessage(): String {
+        val syncedPart = if (batchSyncedAccounts.isNotEmpty()) {
+            if (batchNewCount > 0) {
+                "Synced ${batchSyncedAccounts.size} account(s): fetched $batchNewCount new email(s) ($batchTotalStored stored)."
+            } else {
+                "Synced ${batchSyncedAccounts.size} account(s): up to date ($batchTotalStored stored)."
+            }
+        } else {
+            "No accounts synced."
+        }
+        return if (batchErrors.isEmpty()) {
+            syncedPart
+        } else {
+            "$syncedPart Failed: ${batchErrors.joinToString("; ")}"
+        }
+    }
+
+    fun reportUiError(message: String) {
         opState.update {
             it.copy(
-                connectedEmail = "",
-                lastSyncAt = 0L,
-                pendingAction = null,
-                statusMessage = "Gmail account disconnected.",
-                isStatusError = false,
+                statusMessage = message,
+                isStatusError = true,
             )
         }
     }

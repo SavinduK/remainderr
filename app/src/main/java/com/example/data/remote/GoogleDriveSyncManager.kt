@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.app.Activity
 import android.content.Context
+import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
@@ -67,6 +68,7 @@ data class DriveSyncSummary(
     val transactionsCount: Int,
     val passwordsCount: Int,
     val examsCount: Int,
+    val academicSummariesCount: Int = 0,
     val syncedAt: Long,
 )
 
@@ -82,6 +84,7 @@ class GoogleDriveSyncManager(
         private const val FILE_TRANSACTIONS = "transactions.json"
         private const val FILE_PASSWORDS = "passwords.json"
         private const val FILE_EXAMS = "exams.json"
+        private const val FILE_ACADEMIC_SUMMARIES = "academic_summaries.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.file"),
@@ -228,6 +231,27 @@ class GoogleDriveSyncManager(
                 ),
             )
 
+            // 6. Exam Section Updates Summaries (notifications remain device-local)
+            val localSummaries = repository.getAcademicSummariesOnce()
+            val remoteSummaries = readFileText(accessToken, folderId, FILE_ACADEMIC_SUMMARIES)
+                ?.let { decodeAcademicSummaries(it) }
+                .orEmpty()
+            val mergedSummaries = mergeById(localSummaries, remoteSummaries) { a, b ->
+                when {
+                    b.createdAt > a.createdAt -> b
+                    a.createdAt > b.createdAt -> a
+                    b.summaryText.length > a.summaryText.length -> b
+                    else -> a
+                }
+            }
+            repository.replaceAcademicSummaries(mergedSummaries)
+            upsertJsonFile(
+                accessToken,
+                folderId,
+                FILE_ACADEMIC_SUMMARIES,
+                json.encodeToString(mergedSummaries),
+            )
+
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
 
@@ -239,6 +263,7 @@ class GoogleDriveSyncManager(
                 transactionsCount = mergedTxs.size,
                 passwordsCount = mergedPasswords.size,
                 examsCount = mergedRegs.size + mergedResults.size,
+                academicSummariesCount = mergedSummaries.size,
                 syncedAt = now,
             )
         }
@@ -262,6 +287,7 @@ class GoogleDriveSyncManager(
             val results = repository.getExamResultsOnce()
             val marks = repository.getExamSubjectMarksOnce()
             val yearConfigs = repository.getExamYearConfigsOnce()
+            val summaries = repository.getAcademicSummariesOnce()
 
             upsertJsonFile(
                 accessToken,
@@ -291,6 +317,7 @@ class GoogleDriveSyncManager(
                     ),
                 ),
             )
+            upsertJsonFile(accessToken, folderId, FILE_ACADEMIC_SUMMARIES, json.encodeToString(summaries))
 
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
@@ -303,6 +330,7 @@ class GoogleDriveSyncManager(
                 transactionsCount = txs.size,
                 passwordsCount = passwords.size,
                 examsCount = regs.size + results.size,
+                academicSummariesCount = summaries.size,
                 syncedAt = now,
             )
         }
@@ -320,8 +348,9 @@ class GoogleDriveSyncManager(
             val txsText = readFileText(accessToken, folderId, FILE_TRANSACTIONS)
             val passwordsText = readFileText(accessToken, folderId, FILE_PASSWORDS)
             val examsText = readFileText(accessToken, folderId, FILE_EXAMS)
+            val summariesText = readFileText(accessToken, folderId, FILE_ACADEMIC_SUMMARIES)
 
-            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null) {
+            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null && summariesText == null) {
                 throw IllegalStateException("No synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
 
@@ -330,6 +359,7 @@ class GoogleDriveSyncManager(
             var txsCount = repository.getTransactionsOnce().size
             var passwordsCount = repository.getPasswordsOnce().size
             var examsCount = repository.getExamRegistrationsOnce().size + repository.getExamResultsOnce().size
+            var summariesCount = repository.getAcademicSummariesOnce().size
 
             notesText?.let {
                 val payload = decodeNotesPayload(it)
@@ -364,6 +394,11 @@ class GoogleDriveSyncManager(
                 )
                 examsCount = payload.registrations.size + payload.results.size
             }
+            summariesText?.let {
+                val summaries = decodeAcademicSummaries(it)
+                repository.replaceAcademicSummaries(summaries)
+                summariesCount = summaries.size
+            }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setLastSyncedAt(now)
@@ -376,6 +411,7 @@ class GoogleDriveSyncManager(
                 transactionsCount = txsCount,
                 passwordsCount = passwordsCount,
                 examsCount = examsCount,
+                academicSummariesCount = summariesCount,
                 syncedAt = now,
             )
         }
@@ -411,6 +447,10 @@ class GoogleDriveSyncManager(
         return runCatching { json.decodeFromString<ExamsSyncPayload>(text) }.getOrDefault(ExamsSyncPayload())
     }
 
+    private fun decodeAcademicSummaries(text: String): List<AcademicSummaryEntity> {
+        return runCatching { json.decodeFromString<List<AcademicSummaryEntity>>(text) }.getOrDefault(emptyList())
+    }
+
     private fun <T : Any> mergeById(
         local: List<T>,
         remote: List<T>,
@@ -437,6 +477,7 @@ class GoogleDriveSyncManager(
         is ExamResultEntity -> item.id
         is ExamSubjectMarkEntity -> item.id
         is ExamYearConfigEntity -> "year_${item.year}"
+        is AcademicSummaryEntity -> item.id
         else -> item.hashCode().toString()
     }
 

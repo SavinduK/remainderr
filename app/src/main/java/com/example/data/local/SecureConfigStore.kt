@@ -5,13 +5,24 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class SignedInGmailAccount(
+    val email: String,
+    val isEnabled: Boolean = true,
+)
 
 class SecureConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("remainderr_secure_prefs", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
         private const val KEY_ALIAS = "remainderr_sync_aes_key"
@@ -27,6 +38,7 @@ class SecureConfigStore(context: Context) {
         private const val PREF_GEMINI_MODEL_ID = "gemini_model_id"
         private const val PREF_LAST_DAILY_GEMINI_SUMMARY_DATE = "last_daily_gemini_summary_date"
         private const val PREF_GMAIL_EMAIL = "enc_gmail_email"
+        private const val PREF_GMAIL_ACCOUNTS = "enc_gmail_accounts"
         private const val PREF_LAST_EMAIL_SYNC_AT = "gmail_last_synced_at"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
     }
@@ -162,6 +174,90 @@ class SecureConfigStore(context: Context) {
         prefs.edit().putString(PREF_LAST_DAILY_GEMINI_SUMMARY_DATE, isoDate.trim()).apply()
     }
 
+    fun getGmailAccounts(): List<SignedInGmailAccount> {
+        val stored = prefs.getString(PREF_GMAIL_ACCOUNTS, null)
+        if (!stored.isNullOrBlank()) {
+            val decrypted = runCatching { decrypt(stored) }.getOrDefault("")
+            if (decrypted.isNotBlank()) {
+                val parsed = runCatching {
+                    json.decodeFromString<List<SignedInGmailAccount>>(decrypted)
+                }.getOrDefault(emptyList())
+                val deduped = parsed
+                    .mapNotNull { acct ->
+                        val clean = acct.email.trim()
+                        if (clean.isBlank()) null else acct.copy(email = clean)
+                    }
+                    .distinctBy { it.email.lowercase(Locale.US) }
+                if (deduped.isNotEmpty()) return deduped
+            }
+        }
+        val legacy = getGmailEmail().trim()
+        if (legacy.isNotBlank()) {
+            val migrated = listOf(SignedInGmailAccount(email = legacy, isEnabled = true))
+            saveGmailAccounts(migrated)
+            return migrated
+        }
+        return emptyList()
+    }
+
+    fun saveGmailAccounts(accounts: List<SignedInGmailAccount>) {
+        val cleaned = accounts
+            .mapNotNull { acct ->
+                val clean = acct.email.trim()
+                if (clean.isBlank()) null else acct.copy(email = clean)
+            }
+            .distinctBy { it.email.lowercase(Locale.US) }
+        if (cleaned.isEmpty()) {
+            prefs.edit()
+                .remove(PREF_GMAIL_ACCOUNTS)
+                .remove(PREF_GMAIL_EMAIL)
+                .apply()
+        } else {
+            val encoded = json.encodeToString(cleaned)
+            prefs.edit()
+                .putString(PREF_GMAIL_ACCOUNTS, encrypt(encoded))
+                .putString(PREF_GMAIL_EMAIL, encrypt(cleaned.first().email))
+                .apply()
+        }
+    }
+
+    fun upsertGmailAccount(email: String, isEnabled: Boolean = true): List<SignedInGmailAccount> {
+        val clean = email.trim()
+        if (clean.isBlank()) return getGmailAccounts()
+        val current = getGmailAccounts().toMutableList()
+        val existingIdx = current.indexOfFirst { it.email.equals(clean, ignoreCase = true) }
+        if (existingIdx >= 0) {
+            current[existingIdx] = current[existingIdx].copy(email = clean, isEnabled = isEnabled)
+        } else {
+            current.add(SignedInGmailAccount(email = clean, isEnabled = isEnabled))
+        }
+        saveGmailAccounts(current)
+        return current
+    }
+
+    fun setGmailAccountEnabled(email: String, isEnabled: Boolean): List<SignedInGmailAccount> {
+        val clean = email.trim()
+        val updated = getGmailAccounts().map { acct ->
+            if (acct.email.equals(clean, ignoreCase = true)) {
+                acct.copy(isEnabled = isEnabled)
+            } else {
+                acct
+            }
+        }
+        saveGmailAccounts(updated)
+        return updated
+    }
+
+    fun removeGmailAccount(email: String): List<SignedInGmailAccount> {
+        val clean = email.trim()
+        val updated = getGmailAccounts().filterNot { it.email.equals(clean, ignoreCase = true) }
+        saveGmailAccounts(updated)
+        if (updated.isEmpty()) {
+            prefs.edit().remove(PREF_LAST_EMAIL_SYNC_AT).apply()
+        }
+        return updated
+    }
+
     fun getGmailEmail(): String {
         val stored = prefs.getString(PREF_GMAIL_EMAIL, null) ?: return ""
         return runCatching { decrypt(stored) }.getOrDefault("")
@@ -171,7 +267,7 @@ class SecureConfigStore(context: Context) {
         if (email.isBlank()) {
             prefs.edit().remove(PREF_GMAIL_EMAIL).apply()
         } else {
-            prefs.edit().putString(PREF_GMAIL_EMAIL, encrypt(email.trim())).apply()
+            upsertGmailAccount(email, isEnabled = true)
         }
     }
 
@@ -187,6 +283,7 @@ class SecureConfigStore(context: Context) {
 
     fun clearGmailAccount() {
         prefs.edit()
+            .remove(PREF_GMAIL_ACCOUNTS)
             .remove(PREF_GMAIL_EMAIL)
             .remove(PREF_LAST_EMAIL_SYNC_AT)
             .apply()

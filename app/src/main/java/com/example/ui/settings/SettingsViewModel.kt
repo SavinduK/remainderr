@@ -256,7 +256,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Sync Complete",
-                            alertMessage = "Synced to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams.",
+                            alertMessage = "Synced to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -274,7 +274,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Upload Complete",
-                            alertMessage = "Uploaded to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams.",
+                            alertMessage = "Uploaded to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -293,7 +293,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Restore Complete",
-                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams.",
+                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
                         )
                     }
                 }.onFailure { err ->

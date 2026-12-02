@@ -20,6 +20,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class ExamResultDetailRoute(val examResultId: String)
 
 @Serializable object SettingsRoute
+@Serializable object AiConfigRoute
 @Serializable object NotificationTrackingRoute
 @Serializable object EmailTrackingRoute
 @Serializable object PasswordsRoute

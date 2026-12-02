@@ -47,6 +47,7 @@ import com.example.ui.navigation.AddDiaryEntryRoute
 import com.example.ui.navigation.AddNoteRoute
 import com.example.ui.navigation.AddTaskRoute
 import com.example.ui.navigation.AddTransactionRoute
+import com.example.ui.navigation.AiConfigRoute
 import com.example.ui.navigation.DiaryRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
 import com.example.ui.navigation.EmailTrackingRoute
@@ -64,6 +65,7 @@ import com.example.ui.notes.NotesScreen
 import com.example.ui.notes.NotesViewModel
 import com.example.ui.passwords.PasswordsScreen
 import com.example.ui.passwords.PasswordsViewModel
+import com.example.ui.settings.AiConfigScreen
 import com.example.ui.settings.EmailTrackingScreen
 import com.example.ui.settings.EmailTrackingViewModel
 import com.example.ui.settings.NotificationTrackingScreen
@@ -208,6 +210,7 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<NotesRoute>() ||
                     destination.hasRoute<ExamsRoute>() ||
                     destination.hasRoute<SettingsRoute>() ||
+                    destination.hasRoute<AiConfigRoute>() ||
                     destination.hasRoute<PasswordsRoute>() ||
                     destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<DiaryRoute>() ||
@@ -220,6 +223,7 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<ExamsRoute>() -> MainTab.EXAMS
                     destination.hasRoute<PasswordsRoute>() -> MainTab.PASSWORDS
                     destination.hasRoute<SettingsRoute>() ||
+                        destination.hasRoute<AiConfigRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
                         destination.hasRoute<NotificationTrackingRoute>() ||
@@ -362,14 +366,7 @@ class MainActivity : ComponentActivity() {
                                         navController.navigate(NotificationTrackingRoute)
                                     },
                                     onOpenGeminiSettings = {
-                                        if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
-                                            navController.navigate(SettingsRoute) {
-                                                popUpTo(navController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                            }
-                                        }
+                                        navController.navigate(AiConfigRoute)
                                     },
                                 )
                             }
@@ -396,10 +393,17 @@ class MainActivity : ComponentActivity() {
                             composable<SettingsRoute> {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
+                                    onOpenAiConfig = { navController.navigate(AiConfigRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
                                     onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
+                                )
+                            }
+
+                            composable<AiConfigRoute> {
+                                AiConfigScreen(
+                                    viewModel = settingsViewModel,
                                 )
                             }
 

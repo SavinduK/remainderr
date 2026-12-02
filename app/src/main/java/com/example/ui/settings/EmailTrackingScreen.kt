@@ -1,11 +1,13 @@
 package com.example.ui.settings
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.gms.common.AccountPicker
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -81,6 +83,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.EmailBatchSummaryEntity
+import com.example.data.local.SignedInGmailAccount
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.ui.theme.RemainderrTheme
@@ -122,6 +125,30 @@ fun EmailTrackingScreen(
         activity?.let { act ->
             viewModel.handleAuthorizationIntentResult(act, result.resultCode, result.data)
         }
+    }
+
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!chosenEmail.isNullOrBlank() && activity != null) {
+                viewModel.connectPickedAccount(activity, chosenEmail)
+            }
+        }
+    }
+
+    val launchGoogleAccountPicker: () -> Unit = {
+        val pickerIntent = AccountPicker.newChooseAccountIntent(
+            AccountPicker.AccountChooserOptions.Builder()
+                .setAllowableAccountsTypes(listOf("com.google"))
+                .setAlwaysShowAccountPicker(true)
+                .build(),
+        )
+        runCatching { accountPickerLauncher.launch(pickerIntent) }
+            .onFailure { err ->
+                viewModel.reportUiError(err.message ?: "Unable to open Google account picker.")
+            }
     }
 
     LaunchedEffect(state.pendingResolution) {
@@ -179,8 +206,14 @@ fun EmailTrackingScreen(
                     )
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
+                val badgeText = if (state.isConnected) {
+                    val activeCount = state.signedInAccounts.count { it.isEnabled }
+                    "$activeCount Account${if (activeCount == 1) "" else "s"} Active"
+                } else {
+                    "Not Connected"
+                }
                 Text(
-                    text = if (state.isConnected) "Gmail Ready" else "Not Connected",
+                    text = badgeText,
                     color = if (state.isConnected) palette.success else palette.subtext,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -231,7 +264,7 @@ fun EmailTrackingScreen(
                 }
             }
 
-            // Gmail Connection & Fetch Card
+            // Signed-In Gmail Accounts & Multi-Account Fetch Card
             item(key = "gmail_connection_card") {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -260,7 +293,7 @@ fun EmailTrackingScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (state.isConnected) state.connectedEmail else "Gmail Account",
+                                    text = "Gmail Accounts (${state.signedInAccounts.size})",
                                     color = palette.title,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
@@ -270,7 +303,7 @@ fun EmailTrackingScreen(
                                 val syncSubtitle = if (state.lastSyncAt > 0L) {
                                     "Last synced ${formatEmailTimestamp(state.lastSyncAt)}"
                                 } else {
-                                    "Read-only Gmail access for tracked emails"
+                                    "Sign in with one or more Gmail accounts"
                                 }
                                 Text(
                                     text = syncSubtitle,
@@ -280,58 +313,86 @@ fun EmailTrackingScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            TextButton(
+                                onClick = launchGoogleAccountPicker,
+                                enabled = !state.isFetchingEmails && !state.isSummarizing && activity != null,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("add_gmail_account_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Add Gmail account",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Add Account",
+                                    color = palette.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (state.isConnected) {
-                                OutlinedButton(
-                                    onClick = { viewModel.disconnectGmail() },
-                                    enabled = !state.isFetchingEmails && !state.isSummarizing,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, palette.delete.copy(alpha = 0.55f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("disconnect_gmail_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                                        contentDescription = "Disconnect Gmail",
-                                        tint = palette.delete,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Logout",
-                                        color = palette.delete,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-
+                        if (state.signedInAccounts.isEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Log in with one or more Google accounts to fetch inbox emails directly and generate 14-day summaries.",
+                                color = palette.subtext,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
                             Button(
-                                onClick = {
-                                    activity?.let { act ->
-                                        val action = if (state.rules.any { it.isEnabled }) {
-                                            GmailAction.FETCH_EMAILS
-                                        } else {
-                                            GmailAction.CONNECT
-                                        }
-                                        viewModel.startGmailAction(act, action)
-                                    }
-                                },
+                                onClick = launchGoogleAccountPicker,
                                 enabled = !state.isFetchingEmails && !state.isSummarizing && activity != null,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                                 contentPadding = PaddingValues(vertical = 10.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("signin_first_gmail_button"),
+                            ) {
+                                Text(
+                                    text = "Sign In with Google",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                state.signedInAccounts.forEach { account ->
+                                    SignedInGmailAccountRow(
+                                        account = account,
+                                        enabled = !state.isFetchingEmails && !state.isSummarizing,
+                                        onToggle = { viewModel.toggleSignedInAccount(account) },
+                                        onRemove = { viewModel.disconnectSignedInAccount(account.email) },
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Button(
+                                onClick = {
+                                    activity?.let { act ->
+                                        viewModel.fetchEmailsAcrossEnabledAccounts(act)
+                                    }
+                                },
+                                enabled = !state.isFetchingEmails &&
+                                    !state.isSummarizing &&
+                                    activity != null &&
+                                    state.signedInAccounts.any { it.isEnabled },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                contentPadding = PaddingValues(vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("fetch_gmail_emails_button"),
                             ) {
@@ -342,11 +403,14 @@ fun EmailTrackingScreen(
                                         strokeWidth = 2.dp,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val syncLabel = state.activeSyncAccount?.let { "Syncing $it..." } ?: "Fetching..."
                                     Text(
-                                        text = "Fetching...",
+                                        text = syncLabel,
                                         color = Color.White,
-                                        fontSize = 14.sp,
+                                        fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 } else {
                                     Icon(
@@ -357,7 +421,7 @@ fun EmailTrackingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (state.isConnected) "Fetch Tracked Emails" else "Connect & Fetch",
+                                        text = "Fetch Emails (${state.signedInAccounts.count { it.isEnabled }} Active)",
                                         color = Color.White,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
@@ -369,7 +433,7 @@ fun EmailTrackingScreen(
                 }
             }
 
-            // Tracked Email Addresses Section
+            // Optional Sender Filters Section
             item(key = "tracked_emails_header") {
                 Row(
                     modifier = Modifier
@@ -378,12 +442,23 @@ fun EmailTrackingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Tracked Email Addresses (${state.rules.size})",
-                        color = palette.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Optional Sender Filters (${state.rules.size})",
+                            color = palette.title,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = if (state.rules.any { it.isEnabled }) {
+                                "Filtering signed-in mailboxes by enabled addresses"
+                            } else {
+                                "Leave empty to fetch inbox mails from signed-in accounts"
+                            },
+                            color = palette.subtext,
+                            fontSize = 11.5.sp,
+                        )
+                    }
                     TextButton(
                         onClick = { showAddEmailDialog = true },
                         modifier = Modifier
@@ -398,7 +473,7 @@ fun EmailTrackingScreen(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Add Email",
+                            text = "Add Filter",
                             color = palette.accent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
@@ -407,23 +482,7 @@ fun EmailTrackingScreen(
                 }
             }
 
-            if (state.rules.isEmpty()) {
-                item(key = "empty_tracked_emails") {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = palette.card),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Add one or more email addresses to fetch and summarize.",
-                            color = palette.subtext,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                }
-            } else {
+            if (state.rules.isNotEmpty()) {
                 items(state.rules, key = { "email_rule_${it.id}" }) { rule ->
                     TrackedEmailRuleCard(
                         rule = rule,
@@ -462,7 +521,7 @@ fun EmailTrackingScreen(
                             }
                             if (!state.isGeminiKeyConfigured) {
                                 Text(
-                                    text = "Set API Key in Settings",
+                                    text = "Set API Key in AI Config",
                                     color = Color(0xFFF59E0B),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -710,6 +769,66 @@ fun EmailTrackingScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun SignedInGmailAccountRow(
+    account: SignedInGmailAccount,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.secondarySurface)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = account.email,
+            color = palette.title,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = account.isEnabled,
+                onCheckedChange = { if (enabled) onToggle() },
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = palette.accent,
+                    uncheckedThumbColor = palette.subtext,
+                    uncheckedTrackColor = palette.card,
+                ),
+                modifier = Modifier.testTag("toggle_gmail_account_${account.email}"),
+            )
+            IconButton(
+                onClick = onRemove,
+                enabled = enabled,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("remove_gmail_account_${account.email}"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = "Sign out ${account.email}",
+                    tint = palette.delete,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 
