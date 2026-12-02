@@ -58,6 +58,7 @@
     <string name="notification_tracking_title">Notification Tracking</string>
     <string name="notification_tracking_tab_groups">Tracked Groups</string>
     <string name="notification_tracking_tab_apps">App Messages</string>
+    <string name="email_tracking_title">Email Tracking</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 
     <!-- Passwords -->

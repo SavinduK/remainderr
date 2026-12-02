@@ -165,3 +165,37 @@ data class AcademicSummaryEntity(
     val isManual: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "tracked_email_rules")
+data class TrackedEmailRuleEntity(
+    @PrimaryKey val id: String,
+    val emailAddress: String,
+    val label: String = "",
+    val isEnabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "tracked_emails")
+data class TrackedEmailMessageEntity(
+    @PrimaryKey val id: String,
+    val ruleEmail: String,
+    val sender: String,
+    val recipient: String,
+    val subject: String,
+    val snippet: String,
+    val bodyText: String,
+    val receivedAt: Long,
+    val fetchedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "email_batch_summaries")
+data class EmailBatchSummaryEntity(
+    @PrimaryKey val id: String,
+    val batchStartMillis: Long,
+    val batchEndMillis: Long,
+    val trackedEmailsLabel: String,
+    val emailCount: Int,
+    val summaryText: String,
+    val modelId: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)

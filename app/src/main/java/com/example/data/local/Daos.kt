@@ -341,3 +341,66 @@ interface AcademicSummaryDao {
     @Query("DELETE FROM academic_summaries")
     suspend fun deleteAll()
 }
+
+@Dao
+interface TrackedEmailRuleDao {
+    @Query("SELECT * FROM tracked_email_rules ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<TrackedEmailRuleEntity>>
+
+    @Query("SELECT * FROM tracked_email_rules ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<TrackedEmailRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(rule: TrackedEmailRuleEntity)
+
+    @Query("UPDATE tracked_email_rules SET isEnabled = :isEnabled WHERE id = :id")
+    suspend fun updateEnabled(id: String, isEnabled: Boolean)
+
+    @Query("DELETE FROM tracked_email_rules WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM tracked_email_rules")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface TrackedEmailMessageDao {
+    @Query("SELECT * FROM tracked_emails ORDER BY receivedAt DESC")
+    fun observeAll(): Flow<List<TrackedEmailMessageEntity>>
+
+    @Query("SELECT * FROM tracked_emails ORDER BY receivedAt DESC")
+    suspend fun getAllOnce(): List<TrackedEmailMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(messages: List<TrackedEmailMessageEntity>)
+
+    @Query("DELETE FROM tracked_emails WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM tracked_emails WHERE ruleEmail = :ruleEmail")
+    suspend fun deleteByRuleEmail(ruleEmail: String)
+
+    @Query("DELETE FROM tracked_emails")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface EmailBatchSummaryDao {
+    @Query("SELECT * FROM email_batch_summaries ORDER BY batchStartMillis ASC, createdAt ASC")
+    fun observeAll(): Flow<List<EmailBatchSummaryEntity>>
+
+    @Query("SELECT * FROM email_batch_summaries ORDER BY batchStartMillis ASC, createdAt ASC")
+    suspend fun getAllOnce(): List<EmailBatchSummaryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(summary: EmailBatchSummaryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(summaries: List<EmailBatchSummaryEntity>)
+
+    @Query("DELETE FROM email_batch_summaries WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM email_batch_summaries")
+    suspend fun deleteAll()
+}

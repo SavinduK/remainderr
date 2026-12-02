@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -94,6 +95,7 @@ fun SettingsScreen(
     onOpenTransactions: () -> Unit,
     onOpenDiary: () -> Unit,
     onOpenNotificationTracking: () -> Unit,
+    onOpenEmailTracking: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -345,6 +347,15 @@ fun SettingsScreen(
                 subtitle = "Track group & app messages locally",
                 testTag = "nav_notification_tracking",
                 onClick = onOpenNotificationTracking,
+            )
+
+            // Email Tracking Navigation Card
+            SettingsNavigationCard(
+                icon = Icons.Filled.Email,
+                title = stringResource(R.string.email_tracking_title),
+                subtitle = "Fetch Gmail & summarize 14-day batches",
+                testTag = "nav_email_tracking",
+                onClick = onOpenEmailTracking,
             )
 
             // Gemini AI Summary Settings Card
@@ -656,7 +667,7 @@ private fun GeminiSettingsCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Gemini 2.5 Mini Models",
+                    text = "Gemini Models (2.5 & 3.5)",
                     color = palette.title,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -677,14 +688,14 @@ private fun GeminiSettingsCard(
                     } else {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh 2.5 models",
+                            contentDescription = "Refresh Gemini models",
                             tint = palette.accent,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Refresh 2.5",
+                        text = "Refresh",
                         color = palette.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,

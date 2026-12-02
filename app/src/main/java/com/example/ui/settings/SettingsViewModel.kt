@@ -384,7 +384,7 @@ class SettingsViewModel(
     fun refreshGeminiMiniModels() {
         val key = _uiState.value.geminiApiKeyInput.trim().ifBlank { secureConfigStore.getGeminiApiKey() }
         if (key.isBlank()) {
-            _uiState.update { it.copy(geminiStatusMessage = "Save a Gemini API key first to fetch live 2.5 models.") }
+            _uiState.update { it.copy(geminiStatusMessage = "Save a Gemini API key first to fetch live 2.5 & 3.5 models.") }
             return
         }
         _uiState.update { it.copy(isLoadingGeminiModels = true, geminiStatusMessage = null) }
@@ -392,23 +392,17 @@ class SettingsViewModel(
             val result = GeminiNotificationSummarizer.fetchAvailableMiniModels25(key)
             result.onSuccess { models ->
                 _uiState.update { state ->
-                    val currentModel = state.selectedGeminiModelId
-                    val resolvedList = if (models.any { it.id == currentModel }) {
-                        models
-                    } else {
-                        models
-                    }
                     state.copy(
                         isLoadingGeminiModels = false,
-                        availableGeminiModels = resolvedList,
-                        geminiStatusMessage = "Loaded ${resolvedList.size} Gemini 2.5 mini model(s).",
+                        availableGeminiModels = models,
+                        geminiStatusMessage = "Loaded ${models.size} Gemini model(s).",
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isLoadingGeminiModels = false,
-                        geminiStatusMessage = err.message ?: "Could not fetch Gemini 2.5 models.",
+                        geminiStatusMessage = err.message ?: "Could not fetch Gemini models.",
                     )
                 }
             }

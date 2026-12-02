@@ -26,6 +26,8 @@ class SecureConfigStore(context: Context) {
         private const val PREF_GEMINI_API_KEY = "enc_gemini_api_key"
         private const val PREF_GEMINI_MODEL_ID = "gemini_model_id"
         private const val PREF_LAST_DAILY_GEMINI_SUMMARY_DATE = "last_daily_gemini_summary_date"
+        private const val PREF_GMAIL_EMAIL = "enc_gmail_email"
+        private const val PREF_LAST_EMAIL_SYNC_AT = "gmail_last_synced_at"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
     }
 
@@ -158,5 +160,35 @@ class SecureConfigStore(context: Context) {
 
     fun setLastDailyGeminiSummaryDate(isoDate: String) {
         prefs.edit().putString(PREF_LAST_DAILY_GEMINI_SUMMARY_DATE, isoDate.trim()).apply()
+    }
+
+    fun getGmailEmail(): String {
+        val stored = prefs.getString(PREF_GMAIL_EMAIL, null) ?: return ""
+        return runCatching { decrypt(stored) }.getOrDefault("")
+    }
+
+    fun setGmailEmail(email: String) {
+        if (email.isBlank()) {
+            prefs.edit().remove(PREF_GMAIL_EMAIL).apply()
+        } else {
+            prefs.edit().putString(PREF_GMAIL_EMAIL, encrypt(email.trim())).apply()
+        }
+    }
+
+    fun getLastEmailSyncAt(): Long = prefs.getLong(PREF_LAST_EMAIL_SYNC_AT, 0L)
+
+    fun setLastEmailSyncAt(epochMillis: Long) {
+        if (epochMillis <= 0L) {
+            prefs.edit().remove(PREF_LAST_EMAIL_SYNC_AT).apply()
+        } else {
+            prefs.edit().putLong(PREF_LAST_EMAIL_SYNC_AT, epochMillis).apply()
+        }
+    }
+
+    fun clearGmailAccount() {
+        prefs.edit()
+            .remove(PREF_GMAIL_EMAIL)
+            .remove(PREF_LAST_EMAIL_SYNC_AT)
+            .apply()
     }
 }

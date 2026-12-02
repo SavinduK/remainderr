@@ -49,6 +49,7 @@ import com.example.ui.navigation.AddTaskRoute
 import com.example.ui.navigation.AddTransactionRoute
 import com.example.ui.navigation.DiaryRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
+import com.example.ui.navigation.EmailTrackingRoute
 import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
 import com.example.ui.navigation.ExamsRoute
@@ -63,6 +64,8 @@ import com.example.ui.notes.NotesScreen
 import com.example.ui.notes.NotesViewModel
 import com.example.ui.passwords.PasswordsScreen
 import com.example.ui.passwords.PasswordsViewModel
+import com.example.ui.settings.EmailTrackingScreen
+import com.example.ui.settings.EmailTrackingViewModel
 import com.example.ui.settings.NotificationTrackingScreen
 import com.example.ui.settings.NotificationTrackingViewModel
 import com.example.ui.settings.SettingsScreen
@@ -121,6 +124,13 @@ class MainActivity : ComponentActivity() {
                     factory = NotificationTrackingViewModel.Factory(
                         container.repository,
                         container.secureConfigStore,
+                    ),
+                )
+                val emailTrackingViewModel: EmailTrackingViewModel = viewModel(
+                    factory = EmailTrackingViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                        container.gmailTrackingManager,
                     ),
                 )
 
@@ -201,7 +211,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<PasswordsRoute>() ||
                     destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<DiaryRoute>() ||
-                    destination.hasRoute<NotificationTrackingRoute>()
+                    destination.hasRoute<NotificationTrackingRoute>() ||
+                    destination.hasRoute<EmailTrackingRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
@@ -211,7 +222,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<SettingsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
-                        destination.hasRoute<NotificationTrackingRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<NotificationTrackingRoute>() ||
+                        destination.hasRoute<EmailTrackingRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
@@ -387,12 +399,19 @@ class MainActivity : ComponentActivity() {
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
+                                    onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
                                 )
                             }
 
                             composable<NotificationTrackingRoute> {
                                 NotificationTrackingScreen(
                                     viewModel = notificationTrackingViewModel,
+                                )
+                            }
+
+                            composable<EmailTrackingRoute> {
+                                EmailTrackingScreen(
+                                    viewModel = emailTrackingViewModel,
                                 )
                             }
 

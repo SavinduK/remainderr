@@ -21,4 +21,5 @@ import kotlinx.serialization.Serializable
 
 @Serializable object SettingsRoute
 @Serializable object NotificationTrackingRoute
+@Serializable object EmailTrackingRoute
 @Serializable object PasswordsRoute

@@ -23,8 +23,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackedUpdateRuleEntity::class,
         AcademicUpdateEntity::class,
         AcademicSummaryEntity::class,
+        TrackedEmailRuleEntity::class,
+        TrackedEmailMessageEntity::class,
+        EmailBatchSummaryEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -42,6 +45,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun trackedUpdateRuleDao(): TrackedUpdateRuleDao
     abstract fun academicUpdateDao(): AcademicUpdateDao
     abstract fun academicSummaryDao(): AcademicSummaryDao
+    abstract fun trackedEmailRuleDao(): TrackedEmailRuleDao
+    abstract fun trackedEmailMessageDao(): TrackedEmailMessageDao
+    abstract fun emailBatchSummaryDao(): EmailBatchSummaryDao
 
     companion object {
         @Volatile
@@ -192,6 +198,54 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tracked_email_rules` (
+                        `id` TEXT NOT NULL,
+                        `emailAddress` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tracked_emails` (
+                        `id` TEXT NOT NULL,
+                        `ruleEmail` TEXT NOT NULL,
+                        `sender` TEXT NOT NULL,
+                        `recipient` TEXT NOT NULL,
+                        `subject` TEXT NOT NULL,
+                        `snippet` TEXT NOT NULL,
+                        `bodyText` TEXT NOT NULL,
+                        `receivedAt` INTEGER NOT NULL,
+                        `fetchedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `email_batch_summaries` (
+                        `id` TEXT NOT NULL,
+                        `batchStartMillis` INTEGER NOT NULL,
+                        `batchEndMillis` INTEGER NOT NULL,
+                        `trackedEmailsLabel` TEXT NOT NULL,
+                        `emailCount` INTEGER NOT NULL,
+                        `summaryText` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -206,6 +260,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
+                        MIGRATION_7_8,
                     )
                     .build()
                     .also { INSTANCE = it }

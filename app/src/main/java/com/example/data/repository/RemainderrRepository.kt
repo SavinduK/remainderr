@@ -9,6 +9,7 @@ import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
@@ -17,6 +18,8 @@ import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.TaskEntity
+import com.example.data.local.TrackedEmailMessageEntity
+import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
 import com.example.widget.RemainderrWidget
@@ -398,5 +401,61 @@ class RemainderrRepository(
 
     suspend fun clearAllAcademicSummaries() {
         db.academicSummaryDao().deleteAll()
+    }
+
+    // --- EMAIL TRACKING & 14-DAY SUMMARIES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
+    val trackedEmailRules: Flow<List<TrackedEmailRuleEntity>> = db.trackedEmailRuleDao().observeAll()
+    val trackedEmails: Flow<List<TrackedEmailMessageEntity>> = db.trackedEmailMessageDao().observeAll()
+    val emailBatchSummaries: Flow<List<EmailBatchSummaryEntity>> = db.emailBatchSummaryDao().observeAll()
+
+    suspend fun getTrackedEmailRulesOnce(): List<TrackedEmailRuleEntity> =
+        db.trackedEmailRuleDao().getAllOnce()
+
+    suspend fun saveTrackedEmailRule(rule: TrackedEmailRuleEntity) {
+        db.trackedEmailRuleDao().insert(rule)
+    }
+
+    suspend fun toggleTrackedEmailRule(id: String, currentEnabled: Boolean) {
+        db.trackedEmailRuleDao().updateEnabled(id, !currentEnabled)
+    }
+
+    suspend fun deleteTrackedEmailRule(id: String) {
+        db.trackedEmailRuleDao().deleteById(id)
+    }
+
+    suspend fun getTrackedEmailsOnce(): List<TrackedEmailMessageEntity> =
+        db.trackedEmailMessageDao().getAllOnce()
+
+    suspend fun saveTrackedEmails(messages: List<TrackedEmailMessageEntity>) {
+        if (messages.isEmpty()) return
+        db.trackedEmailMessageDao().insertAll(messages)
+    }
+
+    suspend fun deleteTrackedEmail(id: String) {
+        db.trackedEmailMessageDao().deleteById(id)
+    }
+
+    suspend fun clearAllTrackedEmails() {
+        db.trackedEmailMessageDao().deleteAll()
+    }
+
+    suspend fun getEmailBatchSummariesOnce(): List<EmailBatchSummaryEntity> =
+        db.emailBatchSummaryDao().getAllOnce()
+
+    suspend fun saveEmailBatchSummary(summary: EmailBatchSummaryEntity) {
+        db.emailBatchSummaryDao().insert(summary)
+    }
+
+    suspend fun saveEmailBatchSummaries(summaries: List<EmailBatchSummaryEntity>) {
+        if (summaries.isEmpty()) return
+        db.emailBatchSummaryDao().insertAll(summaries)
+    }
+
+    suspend fun deleteEmailBatchSummary(id: String) {
+        db.emailBatchSummaryDao().deleteById(id)
+    }
+
+    suspend fun clearAllEmailBatchSummaries() {
+        db.emailBatchSummaryDao().deleteAll()
     }
 }

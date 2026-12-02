@@ -96,7 +96,6 @@ fun ExamsScreen(
     var editingStream by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var deleteStreamTarget by remember { mutableStateOf<ExamStreamEntity?>(null) }
     var totalExamsDialogOpen by remember { mutableStateOf(false) }
-    var addSummaryEntryDialogOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -119,39 +118,39 @@ fun ExamsScreen(
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
             )
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .clickable {
-                        when (state.activeTab) {
-                            ExamsTab.REGISTRATION -> {
-                                editingRegistration = null
-                                registrationSheetOpen = true
-                            }
-                            ExamsTab.RESULTS -> {
-                                editingStream = null
-                                streamDialogOpen = true
-                            }
-                            ExamsTab.UPDATES -> {
-                                addSummaryEntryDialogOpen = true
+            if (state.activeTab != ExamsTab.UPDATES) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .clickable {
+                            when (state.activeTab) {
+                                ExamsTab.REGISTRATION -> {
+                                    editingRegistration = null
+                                    registrationSheetOpen = true
+                                }
+                                ExamsTab.RESULTS -> {
+                                    editingStream = null
+                                    streamDialogOpen = true
+                                }
+                                ExamsTab.UPDATES -> Unit
                             }
                         }
-                    }
-                    .testTag("exams_add_button"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = when (state.activeTab) {
-                        ExamsTab.REGISTRATION -> "Add exam"
-                        ExamsTab.RESULTS -> "Add stream"
-                        ExamsTab.UPDATES -> "Add summary entry"
-                    },
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
+                        .testTag("exams_add_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = when (state.activeTab) {
+                            ExamsTab.REGISTRATION -> "Add exam"
+                            ExamsTab.RESULTS -> "Add stream"
+                            ExamsTab.UPDATES -> ""
+                        },
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 
@@ -249,10 +248,7 @@ fun ExamsScreen(
                         onOpenNotificationTracking = onOpenNotificationTracking,
                         onOpenGeminiSettings = onOpenGeminiSettings,
                         onSummarizeDayWithGemini = { viewModel.generateGeminiDaySummaryNow() },
-                        onAddEntryClick = { addSummaryEntryDialogOpen = true },
                         onDeleteSummary = { viewModel.deleteAcademicSummary(it.id) },
-                        onDeleteUpdate = { viewModel.deleteAcademicUpdate(it.id) },
-                        onClearAllUpdates = { viewModel.clearTrackedGroupUpdates() },
                         onDismissFeedback = { viewModel.dismissUpdatesFeedback() },
                     )
                 }
@@ -295,22 +291,6 @@ fun ExamsScreen(
             currentTotal = state.deansAwardSummary.totalExamsTarget,
             onDismiss = { totalExamsDialogOpen = false },
             onSave = { total -> viewModel.saveTotalExamsForYear(state.selectedYear, total) },
-        )
-    }
-
-    if (addSummaryEntryDialogOpen) {
-        val suggestedGroups = remember(state.trackedGroupRules, state.trackedGroupUpdates) {
-            (state.trackedGroupRules.map { it.groupName } + state.trackedGroupUpdates.map { it.groupName })
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinct()
-        }
-        AddSummaryEntryDialog(
-            suggestedGroups = suggestedGroups,
-            onDismiss = { addSummaryEntryDialogOpen = false },
-            onSave = { groupLabel, summaryText ->
-                viewModel.addManualSummaryEntry(groupLabel, summaryText)
-            },
         )
     }
 

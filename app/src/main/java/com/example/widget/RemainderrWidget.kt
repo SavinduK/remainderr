@@ -70,8 +70,23 @@ class RemainderrWidget : GlanceAppWidget() {
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
 
+            val topPinnedTask = allTasks
+                .filter { it.isPinned }
+                .sortedWith(
+                    compareBy<TaskEntity>(
+                        { it.completed },
+                        { parseTaskLocalDate(it.date, zone) ?: LocalDate.MAX },
+                        { parseTaskLocalTime(it.startTime, zone) ?: parseTaskLocalTime(it.endTime, zone) ?: LocalTime.MAX },
+                        { it.title.lowercase(Locale.US) },
+                    ),
+                )
+                .firstOrNull()
+
             val visibleTasks = allTasks
-                .filter { it.isPinned || parseTaskLocalDate(it.date, zone) == today }
+                .filter { task ->
+                    task.id != topPinnedTask?.id &&
+                        (task.isPinned || parseTaskLocalDate(task.date, zone) == today)
+                }
                 .sortedWith(
                     compareBy<TaskEntity>(
                         { it.completed },
@@ -85,6 +100,7 @@ class RemainderrWidget : GlanceAppWidget() {
 
             WidgetContent(
                 today = today,
+                topPinnedTask = topPinnedTask,
                 tasks = visibleTasks,
                 examSummary = examSummary,
                 zone = zone,
@@ -138,6 +154,7 @@ class RemainderrWidget : GlanceAppWidget() {
     @Composable
     private fun WidgetContent(
         today: LocalDate,
+        topPinnedTask: TaskEntity?,
         tasks: List<TaskEntity>,
         examSummary: WidgetExamSummary,
         zone: ZoneId,
@@ -158,7 +175,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .clickable(actionStartActivity<MainActivity>())
-                    .padding(bottom = 10.dp),
+                    .padding(bottom = if (topPinnedTask != null) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -205,7 +222,82 @@ class RemainderrWidget : GlanceAppWidget() {
                 }
             }
 
+            if (topPinnedTask != null) {
+                val pinnedDateLabel = parseTaskLocalDate(topPinnedTask.date, zone)
+                    ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+                    ?.uppercase(Locale.ENGLISH)
+                    ?: topPinnedTask.date.take(10)
+                val pinnedTimeLabel = formatTaskTimeOnly(topPinnedTask.startTime, topPinnedTask.endTime, zone)
+
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                ) {
+                    Row(
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .cornerRadius(24.dp)
+                            .background(Color(0x423A86FF))
+                            .clickable(actionStartActivity<MainActivity>())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(14.dp)
+                                .background(Color(0x753A86FF))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = pinnedDateLabel,
+                                style = TextStyle(
+                                    color = ColorProvider(Color(0xFFEAF2FF)),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+
+                        Spacer(modifier = GlanceModifier.width(8.dp))
+
+                        Text(
+                            text = topPinnedTask.title,
+                            style = TextStyle(
+                                color = ColorProvider(
+                                    if (topPinnedTask.completed) Color(0x99FFFFFF) else Color.White,
+                                ),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            modifier = GlanceModifier.defaultWeight(),
+                            maxLines = 1,
+                        )
+
+                        if (pinnedTimeLabel != null) {
+                            Spacer(modifier = GlanceModifier.width(8.dp))
+                            Text(
+                                text = pinnedTimeLabel,
+                                style = TextStyle(
+                                    color = ColorProvider(Color(0xCCDAE6FF)),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.End,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (tasks.isEmpty()) {
+                val emptyText = if (topPinnedTask != null && parseTaskLocalDate(topPinnedTask.date, zone) == today) {
+                    "No other tasks today"
+                } else {
+                    "No tasks today"
+                }
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
@@ -213,7 +305,7 @@ class RemainderrWidget : GlanceAppWidget() {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "No tasks today",
+                        text = emptyText,
                         style = TextStyle(
                             color = ColorProvider(Color(0xB8FFFFFF)),
                             fontSize = 13.sp,
@@ -283,6 +375,17 @@ class RemainderrWidget : GlanceAppWidget() {
         endIso: String?,
         zone: ZoneId,
     ): String {
+        return formatTaskTimeOnly(startIso, endIso, zone)
+            ?: parseTaskLocalDate(dateIso, zone)
+                ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+            ?: ""
+    }
+
+    private fun formatTaskTimeOnly(
+        startIso: String?,
+        endIso: String?,
+        zone: ZoneId,
+    ): String? {
         val start = parseTaskLocalTime(startIso, zone)
         val end = parseTaskLocalTime(endIso, zone)
         val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
@@ -299,9 +402,7 @@ class RemainderrWidget : GlanceAppWidget() {
             }
             start != null -> start.format(timeFmt)
             end != null -> end.format(timeFmt)
-            else -> parseTaskLocalDate(dateIso, zone)
-                ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
-                ?: ""
+            else -> null
         }
     }
 }

@@ -40,6 +40,16 @@ data class ExamResultWithMarks(
         get() = calculateSubjectMeanPercentage(subjects)
 }
 
+data class StreamSubjectSummaryModel(
+    val subjectName: String,
+    val termCount: Int,
+    val averagePercentage: Double,
+    val completedWeightPercent: Double,
+    val remainingWeightPercent: Double,
+    val passRequirement: TargetRequirement,
+    val distinctionRequirement: TargetRequirement,
+)
+
 data class StreamSummaryModel(
     val stream: ExamStreamEntity,
     val exams: List<ExamResultWithMarks>,
@@ -273,6 +283,33 @@ object ExamCalculations {
             TargetRequirement.NotAchievable
         } else {
             TargetRequirement.Needed(neededPct)
+        }
+    }
+
+    fun calculateStreamSubjectSummaries(exams: List<ExamResultWithMarks>): List<StreamSubjectSummaryModel> {
+        val grouped = exams
+            .flatMap { it.subjects }
+            .filter { it.name.isNotBlank() }
+            .groupBy { it.name.trim().lowercase(Locale.US) }
+
+        return grouped.values.map { subjects ->
+            val displayName = subjects.first().name.trim()
+            val totalWeight = subjects.sumOf { it.outOfFinal.coerceAtLeast(0.0) }
+            val avgPct = if (totalWeight > 0.0) {
+                subjects.sumOf { subjectPercentage(it) * it.outOfFinal.coerceAtLeast(0.0) } / totalWeight
+            } else {
+                subjects.map { subjectPercentage(it) }.average()
+            }
+            val remainingWeight = (100.0 - totalWeight).coerceAtLeast(0.0)
+            StreamSubjectSummaryModel(
+                subjectName = displayName,
+                termCount = subjects.size,
+                averagePercentage = avgPct,
+                completedWeightPercent = totalWeight,
+                remainingWeightPercent = remainingWeight,
+                passRequirement = calculateSubjectTargetRequirement(subjects, 50.0),
+                distinctionRequirement = calculateSubjectTargetRequirement(subjects, 70.0),
+            )
         }
     }
 

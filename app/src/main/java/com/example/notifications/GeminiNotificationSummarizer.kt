@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.TrackedEmailMessageEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,6 +24,16 @@ data class GeminiModelOption(
 object GeminiNotificationSummarizer {
 
     val defaultMiniModels25: List<GeminiModelOption> = listOf(
+        GeminiModelOption(
+            id = "gemini-3.5-flash-lite",
+            displayName = "Gemini 3.5 Flash-Lite",
+            description = "Fastest 3.5 model for daily & email batch summaries",
+        ),
+        GeminiModelOption(
+            id = "gemini-3.5-flash",
+            displayName = "Gemini 3.5 Flash",
+            description = "Balanced 3.5 model with deeper reasoning",
+        ),
         GeminiModelOption(
             id = "gemini-2.5-flash-lite",
             displayName = "Gemini 2.5 Flash-Lite",
@@ -65,9 +76,10 @@ object GeminiNotificationSummarizer {
                     val discovered = mutableListOf<GeminiModelOption>()
                     for (i in 0 until modelsArray.length()) {
                         val obj = modelsArray.optJSONObject(i) ?: continue
-                        val fullName = obj.optString("name") // e.g. "models/gemini-2.5-flash-lite"
+                        val fullName = obj.optString("name") // e.g. "models/gemini-3.5-flash-lite"
                         val id = fullName.removePrefix("models/").trim()
-                        if (!id.contains("2.5")) continue
+                        val isSupportedGeneration = id.contains("3.5") || id.contains("3.6") || id.contains("2.5")
+                        if (!isSupportedGeneration) continue
                         val isMiniTier = id.contains("flash", ignoreCase = true) ||
                             id.contains("lite", ignoreCase = true) ||
                             id.contains("mini", ignoreCase = true)
@@ -81,7 +93,7 @@ object GeminiNotificationSummarizer {
 
                         val displayName = obj.optString("displayName").ifBlank { id }
                         val desc = obj.optString("description")
-                            .ifBlank { "Gemini 2.5 mini/flash model" }
+                            .ifBlank { "Gemini flash/lite model" }
                             .take(90)
                         discovered.add(GeminiModelOption(id = id, displayName = displayName, description = desc))
                     }
@@ -120,18 +132,62 @@ object GeminiNotificationSummarizer {
 
         val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
         val promptText = buildPrompt(periodLabel, updates, zone)
+        return generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 700,
+        )
+    }
 
+    suspend fun summarizeEmailBatch(
+        apiKey: String,
+        modelId: String,
+        batchWindowLabel: String,
+        trackedEmailsLabel: String,
+        emails: List<TrackedEmailMessageEntity>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Result<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Gemini API key is not configured in Settings."))
+        }
+        if (emails.isEmpty()) {
+            return Result.failure(IllegalStateException("No emails in this 14-day batch to summarize."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val promptText = buildEmailBatchPrompt(
+            batchWindowLabel = batchWindowLabel,
+            trackedEmailsLabel = trackedEmailsLabel,
+            emails = emails,
+            zone = zone,
+        )
+        return generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 1000,
+        )
+    }
+
+    private suspend fun generatePlainTextSummary(
+        apiKey: String,
+        modelId: String,
+        promptText: String,
+        maxOutputTokens: Int,
+    ): Result<String> {
         return withContext(Dispatchers.IO) {
             try {
                 withTimeout(50_000L) {
-                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$resolvedModel:generateContent"
+                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
                     val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         connectTimeout = 20_000
                         readTimeout = 45_000
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                        setRequestProperty("x-goog-api-key", cleanKey)
+                        setRequestProperty("x-goog-api-key", apiKey)
                     }
 
                     val payload = JSONObject().apply {
@@ -151,7 +207,7 @@ object GeminiNotificationSummarizer {
                             "generationConfig",
                             JSONObject().apply {
                                 put("temperature", 0.25)
-                                put("maxOutputTokens", 700)
+                                put("maxOutputTokens", maxOutputTokens)
                             },
                         )
                     }
@@ -226,6 +282,36 @@ object GeminiNotificationSummarizer {
 
             Tracked group notifications (${sorted.size}):
             $digestLines
+        """.trimIndent()
+    }
+
+    private fun buildEmailBatchPrompt(
+        batchWindowLabel: String,
+        trackedEmailsLabel: String,
+        emails: List<TrackedEmailMessageEntity>,
+        zone: ZoneId,
+    ): String {
+        val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
+        val sorted = emails.sortedBy { it.receivedAt }.takeLast(80)
+
+        val emailLines = sorted.joinToString("\n\n") { mail ->
+            val timeStr = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).format(timeFmt)
+            val subject = mail.subject.ifBlank { "(No Subject)" }.replace(Regex("""\s+"""), " ").trim().take(140)
+            val content = mail.bodyText.ifBlank { mail.snippet }
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(420)
+            "[$timeStr] Tracked: ${mail.ruleEmail} | From: ${mail.sender} | Subject: $subject\nBody: $content"
+        }
+
+        return """
+            You are summarizing a 14-day email batch ($batchWindowLabel) for tracked email(s): $trackedEmailsLabel.
+            Produce a clear, well-structured chronological summary of the important updates, deadlines, action items, receipts, or announcements across these emails.
+            Group related threads cleanly and use short bullet points (•).
+            Omit email signatures, boilerplate footers, and repetitive clutter. Plain text only (no markdown # headers).
+
+            Emails in this 14-day window (${sorted.size}):
+            $emailLines
         """.trimIndent()
     }
 

@@ -265,39 +265,50 @@ fun ExamResultDetailScreen(
                 items(examItem.subjects, key = { it.id }) { subject ->
                     val subPct = ExamCalculations.subjectPercentage(subject)
                     val subColor = ExamCalculations.toneColor(ExamCalculations.averageTone(subPct), palette)
+                    val subPassReq = ExamCalculations.calculateSubjectTargetRequirement(listOf(subject), 50.0)
+                    val subDistReq = ExamCalculations.calculateSubjectTargetRequirement(listOf(subject), 70.0)
 
                     AccentBarCard(
                         accentColor = subColor,
                         tintAlpha = 0.04f,
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = subject.name,
+                                        color = palette.title,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                                 Text(
-                                    text = subject.name,
-                                    color = palette.title,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
-                                    color = palette.subtext,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = ExamCalculations.formatPercent(subPct),
+                                    color = subColor,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(start = 12.dp),
                                 )
                             }
-                            Text(
-                                text = ExamCalculations.formatPercent(subPct),
-                                color = subColor,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(start = 12.dp),
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SubjectNextTermsTargets(
+                                passRequirement = subPassReq,
+                                distinctionRequirement = subDistReq,
                             )
                         }
                     }

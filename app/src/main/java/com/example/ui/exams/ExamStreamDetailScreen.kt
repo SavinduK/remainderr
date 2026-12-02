@@ -154,6 +154,9 @@ fun ExamStreamDetailScreen(
         } else {
             palette.accent
         }
+        val streamSubjectSummaries = remember(summary.exams) {
+            ExamCalculations.calculateStreamSubjectSummaries(summary.exams)
+        }
 
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -241,6 +244,69 @@ fun ExamStreamDetailScreen(
                     Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Add exam", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (summary.exams.size >= 2 && streamSubjectSummaries.isNotEmpty()) {
+                item(key = "stream_subjects_across_terms_header") {
+                    Text(
+                        text = "Subjects Across Terms (${streamSubjectSummaries.size})",
+                        color = palette.subtext,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                    )
+                }
+
+                items(streamSubjectSummaries, key = { "stream_subj_${it.subjectName.lowercase()}" }) { subj ->
+                    val subjColor = ExamCalculations.toneColor(
+                        ExamCalculations.averageTone(subj.averagePercentage),
+                        palette,
+                    )
+                    AccentBarCard(
+                        accentColor = subjColor,
+                        tintAlpha = 0.04f,
+                        modifier = Modifier.testTag("stream_subject_summary_${subj.subjectName}"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = subj.subjectName,
+                                        color = palette.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${subj.termCount} ${if (subj.termCount == 1) "term" else "terms"} • ${ExamCalculations.formatMark(subj.completedWeightPercent)}% assessed",
+                                        color = palette.subtext,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Text(
+                                    text = ExamCalculations.formatPercent(subj.averagePercentage),
+                                    color = subjColor,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SubjectNextTermsTargets(
+                                passRequirement = subj.passRequirement,
+                                distinctionRequirement = subj.distinctionRequirement,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -384,7 +450,7 @@ fun ExamStreamDetailScreen(
                                 )
 
                                 Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.padding(end = 10.dp),
                                 ) {
                                     examItem.subjects.forEach { subject ->
@@ -393,35 +459,46 @@ fun ExamStreamDetailScreen(
                                             ExamCalculations.averageTone(subPct),
                                             palette,
                                         )
-                                        Row(
+                                        val subPassReq = ExamCalculations.calculateSubjectTargetRequirement(listOf(subject), 50.0)
+                                        val subDistReq = ExamCalculations.calculateSubjectTargetRequirement(listOf(subject), 70.0)
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(palette.secondarySurface)
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        text = subject.name,
+                                                        color = palette.title,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
+                                                        color = palette.subtext,
+                                                        fontSize = 11.sp,
+                                                    )
+                                                }
                                                 Text(
-                                                    text = subject.name,
-                                                    color = palette.title,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "${ExamCalculations.formatMark(subject.marksObtained)} / ${ExamCalculations.formatMark(subject.outOfThisTerm)} • ${ExamCalculations.formatMark(subject.outOfFinal)}% weight",
-                                                    color = palette.subtext,
-                                                    fontSize = 11.sp,
+                                                    text = ExamCalculations.formatPercent(subPct),
+                                                    color = subColor,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
                                                 )
                                             }
-                                            Text(
-                                                text = ExamCalculations.formatPercent(subPct),
-                                                color = subColor,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.ExtraBold,
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            SubjectNextTermsTargets(
+                                                passRequirement = subPassReq,
+                                                distinctionRequirement = subDistReq,
                                             )
                                         }
                                     }
@@ -545,6 +622,82 @@ private fun TargetRow(
             text = ExamCalculations.formatTargetRequirement(requirement),
             color = valueColor,
             fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+        )
+    }
+}
+
+@Composable
+fun SubjectNextTermsTargets(
+    passRequirement: TargetRequirement,
+    distinctionRequirement: TargetRequirement,
+) {
+    val palette = RemainderrTheme.palette
+    val passColor = when (passRequirement) {
+        TargetRequirement.Achieved -> palette.taskGreen
+        TargetRequirement.NotAchievable -> palette.taskRed
+        is TargetRequirement.Needed -> palette.accent
+    }
+    val distColor = when (distinctionRequirement) {
+        TargetRequirement.Achieved -> palette.taskGreen
+        TargetRequirement.NotAchievable -> palette.taskRed
+        is TargetRequirement.Needed -> Color(0xFFF59E0B)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "Expected avg in next terms",
+            color = palette.subtext,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SubjectTargetPill(
+                title = "Pass (50%)",
+                value = ExamCalculations.formatTargetRequirement(passRequirement),
+                color = passColor,
+                modifier = Modifier.weight(1f),
+            )
+            SubjectTargetPill(
+                title = "70%",
+                value = ExamCalculations.formatTargetRequirement(distinctionRequirement),
+                color = distColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubjectTargetPill(
+    title: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val palette = RemainderrTheme.palette
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(palette.card)
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = palette.subtext,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = value,
+            color = color,
+            fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
         )
     }
