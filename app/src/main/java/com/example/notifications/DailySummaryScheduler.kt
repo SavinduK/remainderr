@@ -178,6 +178,9 @@ object DailySummaryCoordinator {
                 if (!forceManual) {
                     config.setLastDailyGeminiSummaryDate(today.toString())
                 }
+                runCatching {
+                    ExamRegistrationDetector.scanSummary(appContext, entity)
+                }
                 DailySummaryOutcome.Created(entity)
             },
             onFailure = { err ->

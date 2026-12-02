@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -33,6 +34,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.notifications.DailySummaryScheduler
+import com.example.notifications.ScheduledAiCoordinator
+import com.example.notifications.ScheduledAiScheduler
 import com.example.ui.components.MainTab
 import com.example.ui.components.RemainderrBottomBar
 import com.example.ui.diary.AddDiaryEntryScreen
@@ -57,6 +60,7 @@ import com.example.ui.navigation.ExamsRoute
 import com.example.ui.navigation.NotesRoute
 import com.example.ui.navigation.NotificationTrackingRoute
 import com.example.ui.navigation.PasswordsRoute
+import com.example.ui.navigation.ScheduledAiRequestsRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.TasksRoute
 import com.example.ui.navigation.TransactionsRoute
@@ -70,6 +74,8 @@ import com.example.ui.settings.EmailTrackingScreen
 import com.example.ui.settings.EmailTrackingViewModel
 import com.example.ui.settings.NotificationTrackingScreen
 import com.example.ui.settings.NotificationTrackingViewModel
+import com.example.ui.settings.ScheduledAiRequestsScreen
+import com.example.ui.settings.ScheduledAiRequestsViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.tasks.AddTaskScreen
@@ -103,7 +109,10 @@ class MainActivity : ComponentActivity() {
                     factory = TransactionsViewModel.Factory(container.repository),
                 )
                 val notesViewModel: NotesViewModel = viewModel(
-                    factory = NotesViewModel.Factory(container.repository),
+                    factory = NotesViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                    ),
                 )
                 val settingsViewModel: SettingsViewModel = viewModel(
                     factory = SettingsViewModel.Factory(
@@ -133,6 +142,13 @@ class MainActivity : ComponentActivity() {
                         container.repository,
                         container.secureConfigStore,
                         container.gmailTrackingManager,
+                    ),
+                )
+                val scheduledAiRequestsViewModel: ScheduledAiRequestsViewModel = viewModel(
+                    factory = ScheduledAiRequestsViewModel.Factory(
+                        applicationContext,
+                        container.repository,
+                        container.secureConfigStore,
                     ),
                 )
 
@@ -186,7 +202,11 @@ class MainActivity : ComponentActivity() {
                             Lifecycle.Event.ON_START -> {
                                 registerWifiMonitor()
                                 DailySummaryScheduler.scheduleNext6Am(this@MainActivity)
+                                ScheduledAiScheduler.scheduleDailyCheck(this@MainActivity)
                                 lifecycleScope.launch { container.repository.refreshWidget() }
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    runCatching { ScheduledAiCoordinator.runDueRequestsIfNeeded(applicationContext) }
+                                }
                                 examsViewModel.ensureDailyGeminiSummary()
                             }
                             Lifecycle.Event.ON_STOP -> unregisterWifiMonitor()
@@ -215,7 +235,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<DiaryRoute>() ||
                     destination.hasRoute<NotificationTrackingRoute>() ||
-                    destination.hasRoute<EmailTrackingRoute>()
+                    destination.hasRoute<EmailTrackingRoute>() ||
+                    destination.hasRoute<ScheduledAiRequestsRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
@@ -227,7 +248,8 @@ class MainActivity : ComponentActivity() {
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
                         destination.hasRoute<NotificationTrackingRoute>() ||
-                        destination.hasRoute<EmailTrackingRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<EmailTrackingRoute>() ||
+                        destination.hasRoute<ScheduledAiRequestsRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
@@ -394,6 +416,7 @@ class MainActivity : ComponentActivity() {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onOpenAiConfig = { navController.navigate(AiConfigRoute) },
+                                    onOpenScheduledAi = { navController.navigate(ScheduledAiRequestsRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
@@ -416,6 +439,12 @@ class MainActivity : ComponentActivity() {
                             composable<EmailTrackingRoute> {
                                 EmailTrackingScreen(
                                     viewModel = emailTrackingViewModel,
+                                )
+                            }
+
+                            composable<ScheduledAiRequestsRoute> {
+                                ScheduledAiRequestsScreen(
+                                    viewModel = scheduledAiRequestsViewModel,
                                 )
                             }
 

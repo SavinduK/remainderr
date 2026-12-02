@@ -23,4 +23,5 @@ import kotlinx.serialization.Serializable
 @Serializable object AiConfigRoute
 @Serializable object NotificationTrackingRoute
 @Serializable object EmailTrackingRoute
+@Serializable object ScheduledAiRequestsRoute
 @Serializable object PasswordsRoute

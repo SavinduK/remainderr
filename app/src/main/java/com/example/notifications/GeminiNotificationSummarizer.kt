@@ -21,6 +21,15 @@ data class GeminiModelOption(
     val description: String,
 )
 
+data class ExtractedExamRegistration(
+    val examName: String,
+    val stream: String = "",
+    val examDate: String = "",
+    val deadlineDate: String = "",
+    val details: String = "",
+    val sourceGroup: String = "",
+)
+
 object GeminiNotificationSummarizer {
 
     val defaultMiniModels25: List<GeminiModelOption> = listOf(
@@ -167,8 +176,138 @@ object GeminiNotificationSummarizer {
             apiKey = cleanKey,
             modelId = resolvedModel,
             promptText = promptText,
-            maxOutputTokens = 1000,
+            maxOutputTokens = 420,
         )
+    }
+
+    suspend fun extractExamRegistrationDetails(
+        apiKey: String,
+        modelId: String,
+        summaryText: String,
+        groupLabel: String,
+        referenceDate: String,
+    ): Result<List<ExtractedExamRegistration>> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Gemini API key is not configured."))
+        }
+        if (summaryText.isBlank()) {
+            return Result.success(emptyList())
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val promptText = """
+            Analyze the following WhatsApp academic update summary (today is $referenceDate, source group(s): $groupLabel).
+            Extract ONLY genuine exam registration notices, registration deadlines, exam application openings, or scheduled exam registration details mentioned in the text.
+            If NO exam registration details appear, return [].
+            Return STRICT valid JSON array ONLY (no markdown fences, no commentary). Each object must have:
+            - "examName": string (required concise exam title)
+            - "stream": string (subject/department/stream if mentioned, otherwise "")
+            - "examDate": string (ISO yyyy-MM-dd if a specific exam date is given, otherwise "")
+            - "deadlineDate": string (ISO yyyy-MM-dd or short date text if a registration deadline is given, otherwise "")
+            - "details": string (1 short sentence of registration instructions/link/venue, max 120 chars)
+            - "sourceGroup": string (source group if mentioned, otherwise "$groupLabel")
+
+            Summary text:
+            ${summaryText.take(2500)}
+        """.trimIndent()
+
+        val rawResult = generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 550,
+            temperature = 0.1,
+        )
+        return rawResult.map { rawText ->
+            parseExtractedExamRegistrations(rawText, fallbackGroup = groupLabel)
+        }
+    }
+
+    suspend fun runScheduledSearch(
+        apiKey: String,
+        modelId: String,
+        queryPrompt: String,
+        frequencyLabel: String,
+        currentDate: String,
+    ): Result<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Save a Gemini API key in AI Config first."))
+        }
+        val cleanQuery = queryPrompt.trim()
+        if (cleanQuery.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a search request prompt."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val promptText = """
+            Today's date is $currentDate ($frequencyLabel scheduled update).
+            Research and answer this request concisely:
+            "$cleanQuery"
+
+            Output rules:
+            - Write a very short, crisp executive summary readable in 20 to 30 seconds (around 70 to 110 words max).
+            - Use 4 to 5 concise bullet points starting with "• ".
+            - Focus strictly on the newest, practical updates and releases relevant to the request.
+            - Plain text only (no markdown # headers, no bold ** markers, no filler intro/outro).
+        """.trimIndent()
+
+        val withSearch = generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 360,
+            temperature = 0.25,
+            enableGoogleSearchTool = true,
+        )
+        if (withSearch.isSuccess) return withSearch
+
+        // Fallback without search tool if the selected model variant rejects google_search tool payload
+        return generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 360,
+            temperature = 0.25,
+            enableGoogleSearchTool = false,
+        )
+    }
+
+    private fun parseExtractedExamRegistrations(
+        rawText: String,
+        fallbackGroup: String,
+    ): List<ExtractedExamRegistration> {
+        val cleaned = rawText
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val startIdx = cleaned.indexOf('[')
+        val endIdx = cleaned.lastIndexOf(']')
+        if (startIdx < 0 || endIdx <= startIdx) return emptyList()
+        val jsonSlice = cleaned.substring(startIdx, endIdx + 1)
+        return runCatching {
+            val array = JSONArray(jsonSlice)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val name = obj.optString("examName").trim()
+                    if (name.isBlank()) continue
+                    add(
+                        ExtractedExamRegistration(
+                            examName = name.take(120),
+                            stream = obj.optString("stream").trim().take(60),
+                            examDate = obj.optString("examDate").trim().take(24),
+                            deadlineDate = obj.optString("deadlineDate").trim().take(40),
+                            details = obj.optString("details").trim().take(160),
+                            sourceGroup = obj.optString("sourceGroup").trim().ifBlank { fallbackGroup }.take(60),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun generatePlainTextSummary(
@@ -176,6 +315,8 @@ object GeminiNotificationSummarizer {
         modelId: String,
         promptText: String,
         maxOutputTokens: Int,
+        temperature: Double = 0.25,
+        enableGoogleSearchTool: Boolean = false,
     ): Result<String> {
         return withContext(Dispatchers.IO) {
             try {
@@ -203,10 +344,18 @@ object GeminiNotificationSummarizer {
                                 },
                             ),
                         )
+                        if (enableGoogleSearchTool) {
+                            put(
+                                "tools",
+                                JSONArray().put(
+                                    JSONObject().put("google_search", JSONObject()),
+                                ),
+                            )
+                        }
                         put(
                             "generationConfig",
                             JSONObject().apply {
-                                put("temperature", 0.25)
+                                put("temperature", temperature)
                                 put("maxOutputTokens", maxOutputTokens)
                             },
                         )
@@ -277,7 +426,7 @@ object GeminiNotificationSummarizer {
         return """
             You are summarizing a student's academic group notifications for $periodLabel.
             Produce a concise, well-organized daily summary grouped by topic or tracked group.
-            Highlight exam dates, deadlines, schedule changes, required actions, and important announcements using short bullet points (•).
+            Highlight exam dates, deadlines, registration details, schedule changes, and required actions using short bullet points (•).
             Omit casual chatter or duplicate points. Keep it clear and scannable in plain text (no markdown # headers).
 
             Tracked group notifications (${sorted.size}):
@@ -292,25 +441,27 @@ object GeminiNotificationSummarizer {
         zone: ZoneId,
     ): String {
         val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
-        val sorted = emails.sortedBy { it.receivedAt }.takeLast(80)
+        val sortedLatestFirst = emails.sortedByDescending { it.receivedAt }.take(80)
 
-        val emailLines = sorted.joinToString("\n\n") { mail ->
+        val emailLines = sortedLatestFirst.joinToString("\n\n") { mail ->
             val timeStr = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).format(timeFmt)
             val subject = mail.subject.ifBlank { "(No Subject)" }.replace(Regex("""\s+"""), " ").trim().take(140)
             val content = mail.bodyText.ifBlank { mail.snippet }
                 .replace(Regex("""\s+"""), " ")
                 .trim()
-                .take(420)
+                .take(360)
             "[$timeStr] Tracked: ${mail.ruleEmail} | From: ${mail.sender} | Subject: $subject\nBody: $content"
         }
 
         return """
-            You are summarizing a 14-day email batch ($batchWindowLabel) for tracked email(s): $trackedEmailsLabel.
-            Produce a clear, well-structured chronological summary of the important updates, deadlines, action items, receipts, or announcements across these emails.
-            Group related threads cleanly and use short bullet points (•).
-            Omit email signatures, boilerplate footers, and repetitive clutter. Plain text only (no markdown # headers).
+            Summarize these new emails from $batchWindowLabel ($trackedEmailsLabel) into a very short brief readable in 15–20 seconds (~60–95 words total).
+            Rules:
+            - Order strictly with LATEST updates first.
+            - Write at most 4 to 5 concise bullet points (•) covering only key deadlines, actions, approvals, receipts, or urgent notices.
+            - Include the short date/time at the start of each bullet where helpful.
+            - Omit greetings, signatures, marketing clutter, and filler. Plain text only (no markdown # headers or ** markers).
 
-            Emails in this 14-day window (${sorted.size}):
+            New emails (${sortedLatestFirst.size}, newest first):
             $emailLines
         """.trimIndent()
     }

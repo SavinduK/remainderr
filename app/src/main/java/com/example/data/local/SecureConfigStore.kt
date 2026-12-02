@@ -10,6 +10,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,6 +27,11 @@ class SecureConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("remainderr_secure_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val _hideCompletedNotesFlow = MutableStateFlow(
+        prefs.getBoolean(PREF_HIDE_COMPLETED_NOTES, false),
+    )
+    val hideCompletedNotesFlow: StateFlow<Boolean> = _hideCompletedNotesFlow.asStateFlow()
+
     companion object {
         private const val KEY_ALIAS = "remainderr_sync_aes_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -31,6 +39,7 @@ class SecureConfigStore(context: Context) {
         private const val PREF_DRIVE_EMAIL = "enc_drive_email"
         private const val PREF_DRIVE_FOLDER_ID = "enc_drive_folder_id"
         private const val PREF_LAST_SYNCED_AT = "drive_last_synced_at"
+        private const val PREF_DRIVE_UPLOADED_HASHES = "drive_uploaded_hashes"
         private const val PREF_AUTO_CLEAR_NOTIFS_MONTHLY = "auto_clear_notifications_monthly"
         private const val PREF_LAST_NOTIFS_AUTO_CLEARED_AT = "last_notifications_auto_cleared_at"
         private const val PREF_LAST_SUMMARY_WINDOW_END = "last_academic_summary_window_end"
@@ -40,7 +49,12 @@ class SecureConfigStore(context: Context) {
         private const val PREF_GMAIL_EMAIL = "enc_gmail_email"
         private const val PREF_GMAIL_ACCOUNTS = "enc_gmail_accounts"
         private const val PREF_LAST_EMAIL_SYNC_AT = "gmail_last_synced_at"
+        private const val PREF_HIDE_COMPLETED_NOTES = "hide_completed_notes"
+        private const val PREF_SCANNED_EXAM_SUMMARY_IDS = "scanned_exam_summary_ids"
+        private const val PREF_SCHEDULED_AI_RUN_TIMESTAMPS = "scheduled_ai_run_timestamps"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
+        const val MAX_SCHEDULED_AI_REQUESTS = 5
+        const val MAX_SCHEDULED_AI_RUNS_PER_WEEK = 8
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -114,11 +128,21 @@ class SecureConfigStore(context: Context) {
         }
     }
 
+    fun getDriveUploadedHashes(): Map<String, String> {
+        val raw = prefs.getString(PREF_DRIVE_UPLOADED_HASHES, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    fun setDriveUploadedHashes(hashes: Map<String, String>) {
+        prefs.edit().putString(PREF_DRIVE_UPLOADED_HASHES, json.encodeToString(hashes)).apply()
+    }
+
     fun clearDriveSyncMetadata() {
         prefs.edit()
             .remove(PREF_DRIVE_EMAIL)
             .remove(PREF_DRIVE_FOLDER_ID)
             .remove(PREF_LAST_SYNCED_AT)
+            .remove(PREF_DRIVE_UPLOADED_HASHES)
             .apply()
     }
 
@@ -287,5 +311,38 @@ class SecureConfigStore(context: Context) {
             .remove(PREF_GMAIL_EMAIL)
             .remove(PREF_LAST_EMAIL_SYNC_AT)
             .apply()
+    }
+
+    fun isHideCompletedNotes(): Boolean = prefs.getBoolean(PREF_HIDE_COMPLETED_NOTES, false)
+
+    fun setHideCompletedNotes(hide: Boolean) {
+        prefs.edit().putBoolean(PREF_HIDE_COMPLETED_NOTES, hide).apply()
+        _hideCompletedNotesFlow.value = hide
+    }
+
+    fun getScannedExamSummaryIds(): Set<String> {
+        val raw = prefs.getString(PREF_SCANNED_EXAM_SUMMARY_IDS, null) ?: return emptySet()
+        return runCatching { json.decodeFromString<Set<String>>(raw) }.getOrDefault(emptySet())
+    }
+
+    fun markExamSummaryScanned(summaryId: String) {
+        val current = getScannedExamSummaryIds().toMutableSet()
+        if (current.add(summaryId)) {
+            val trimmed = if (current.size > 200) current.toList().takeLast(200).toSet() else current
+            prefs.edit().putString(PREF_SCANNED_EXAM_SUMMARY_IDS, json.encodeToString(trimmed)).apply()
+        }
+    }
+
+    fun getScheduledAiRunTimestampsLast7Days(nowMillis: Long = System.currentTimeMillis()): List<Long> {
+        val weekAgo = nowMillis - 7L * 24L * 60L * 60L * 1000L
+        val raw = prefs.getString(PREF_SCHEDULED_AI_RUN_TIMESTAMPS, null) ?: return emptyList()
+        val parsed = runCatching { json.decodeFromString<List<Long>>(raw) }.getOrDefault(emptyList())
+        return parsed.filter { it in weekAgo..nowMillis }
+    }
+
+    fun recordScheduledAiRunTimestamp(nowMillis: Long = System.currentTimeMillis()) {
+        val recent = getScheduledAiRunTimestampsLast7Days(nowMillis).toMutableList()
+        recent.add(nowMillis)
+        prefs.edit().putString(PREF_SCHEDULED_AI_RUN_TIMESTAMPS, json.encodeToString(recent)).apply()
     }
 }

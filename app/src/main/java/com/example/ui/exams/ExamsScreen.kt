@@ -30,9 +30,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
@@ -46,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -71,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.DetectedExamRegistrationEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.ui.theme.RemainderrTheme
@@ -89,6 +93,7 @@ fun ExamsScreen(
 
     var registrationSheetOpen by remember { mutableStateOf(false) }
     var editingRegistration by remember { mutableStateOf<ExamRegistrationEntity?>(null) }
+    var pendingDetectedRegistration by remember { mutableStateOf<DetectedExamRegistrationEntity?>(null) }
     var deleteRegistrationTarget by remember { mutableStateOf<ExamRegistrationEntity?>(null) }
     var fullScreenReceiptPath by remember { mutableStateOf<String?>(null) }
 
@@ -128,6 +133,7 @@ fun ExamsScreen(
                             when (state.activeTab) {
                                 ExamsTab.REGISTRATION -> {
                                     editingRegistration = null
+                                    pendingDetectedRegistration = null
                                     registrationSheetOpen = true
                                 }
                                 ExamsTab.RESULTS -> {
@@ -211,16 +217,32 @@ fun ExamsScreen(
                         state = state,
                         onAddClick = {
                             editingRegistration = null
+                            pendingDetectedRegistration = null
                             registrationSheetOpen = true
                         },
                         onEditClick = { reg ->
                             editingRegistration = reg
+                            pendingDetectedRegistration = null
                             registrationSheetOpen = true
                         },
                         onDeleteClick = { reg -> deleteRegistrationTarget = reg },
                         onToggleRegistered = { reg -> viewModel.toggleRegistered(reg) },
                         onToggleCompleted = { reg -> viewModel.toggleCompleted(reg) },
                         onOpenReceipt = { path -> fullScreenReceiptPath = path },
+                        onAddDetectedRegistration = { detected ->
+                            editingRegistration = null
+                            pendingDetectedRegistration = detected
+                            registrationSheetOpen = true
+                        },
+                        onDismissDetectedRegistration = { detected ->
+                            viewModel.dismissDetectedRegistration(detected.id)
+                        },
+                        onScanDetectedRegistrations = {
+                            viewModel.scanSummariesForRegistrationsNow()
+                        },
+                        onDismissFeedback = {
+                            viewModel.dismissUpdatesFeedback()
+                        },
                     )
                 }
 
@@ -259,9 +281,13 @@ fun ExamsScreen(
     if (registrationSheetOpen) {
         AddEditRegistrationSheet(
             editingItem = editingRegistration,
+            prefillDetected = pendingDetectedRegistration,
             streamSuggestions = state.streamSuggestions,
             onImportReceiptUri = { uri -> viewModel.importReceiptFromUri(uri) },
-            onDismiss = { registrationSheetOpen = false },
+            onDismiss = {
+                registrationSheetOpen = false
+                pendingDetectedRegistration = null
+            },
             onSave = { existingId, stream, examName, examDate, isRegistered, isCompleted, receiptPath, prevPath ->
                 viewModel.saveExamRegistration(
                     existingId = existingId,
@@ -273,6 +299,10 @@ fun ExamsScreen(
                     receiptPath = receiptPath,
                     previousReceiptPath = prevPath,
                 )
+                pendingDetectedRegistration?.let { detected ->
+                    viewModel.markDetectedRegistrationAdded(detected.id)
+                }
+                pendingDetectedRegistration = null
             },
         )
     }
@@ -371,8 +401,15 @@ private fun RegistrationTabContent(
     onToggleRegistered: (ExamRegistrationEntity) -> Unit,
     onToggleCompleted: (ExamRegistrationEntity) -> Unit,
     onOpenReceipt: (String) -> Unit,
+    onAddDetectedRegistration: (DetectedExamRegistrationEntity) -> Unit,
+    onDismissDetectedRegistration: (DetectedExamRegistrationEntity) -> Unit,
+    onScanDetectedRegistrations: () -> Unit,
+    onDismissFeedback: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
+    val hasAiSummaries = remember(state.academicSummaries) {
+        state.academicSummaries.any { it.id.startsWith("daily_gemini_") || it.id.startsWith("gemini_") }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -602,6 +639,107 @@ private fun RegistrationTabContent(
             }
         }
 
+        if (state.updatesFeedbackMessage != null && (hasAiSummaries || state.detectedRegistrations.isNotEmpty())) {
+            item(key = "registration_scan_feedback") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.accent.copy(alpha = 0.12f))
+                        .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = state.updatesFeedbackMessage,
+                        color = palette.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    IconButton(
+                        onClick = onDismissFeedback,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss message",
+                            tint = palette.subtext,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.detectedRegistrations.isNotEmpty() || (hasAiSummaries && state.isGeminiKeyConfigured)) {
+            item(key = "detected_whatsapp_regs_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Detected from WhatsApp",
+                        color = palette.subtext,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasAiSummaries && state.isGeminiKeyConfigured) {
+                        OutlinedButton(
+                            onClick = onScanDetectedRegistrations,
+                            enabled = !state.isScanningRegistrations,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("scan_whatsapp_registrations_button"),
+                        ) {
+                            if (state.isScanningRegistrations) {
+                                CircularProgressIndicator(
+                                    color = palette.accent,
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = if (state.isScanningRegistrations) "Scanning..." else "Scan Summaries",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.detectedRegistrations.isNotEmpty()) {
+            items(state.detectedRegistrations, key = { it.id }) { detected ->
+                DetectedExamRegistrationCard(
+                    item = detected,
+                    onAddToExams = { onAddDetectedRegistration(detected) },
+                    onDismiss = { onDismissDetectedRegistration(detected) },
+                )
+            }
+        }
+
         if (state.otherRegistrations.isNotEmpty()) {
             item(key = "other_exams_header") {
                 Text(
@@ -627,6 +765,124 @@ private fun RegistrationTabContent(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetectedExamRegistrationCard(
+    item: DetectedExamRegistrationEntity,
+    onAddToExams: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    AccentBarCard(
+        accentColor = palette.accent,
+        tintAlpha = 0.05f,
+        modifier = Modifier.testTag("detected_reg_card_${item.id}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (item.stream.isNotBlank()) {
+                        StatusPill(text = item.stream, color = palette.accent)
+                    }
+                    if (item.sourceGroup.isNotBlank()) {
+                        StatusPill(text = item.sourceGroup, color = palette.subtext)
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dismiss_detected_reg_${item.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Dismiss detected registration",
+                        tint = palette.subtext,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = item.examName,
+                color = palette.title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            val dateParts = buildList {
+                if (item.examDate.isNotBlank()) add("Exam: ${ExamCalculations.formatDate(item.examDate)}")
+                if (item.deadlineDate.isNotBlank()) add("Deadline: ${ExamCalculations.formatDate(item.deadlineDate)}")
+            }
+            if (dateParts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = dateParts.joinToString(" • "),
+                    color = palette.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (item.details.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = item.details,
+                    color = palette.text,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onAddToExams,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("add_detected_reg_${item.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Add to Exams",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
     }
 }
 

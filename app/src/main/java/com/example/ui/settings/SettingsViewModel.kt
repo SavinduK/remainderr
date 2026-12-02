@@ -42,6 +42,7 @@ data class SettingsUiState(
     val availableGeminiModels: List<GeminiModelOption> = GeminiNotificationSummarizer.defaultMiniModels25,
     val isLoadingGeminiModels: Boolean = false,
     val geminiStatusMessage: String? = null,
+    val hideCompletedNotes: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -72,6 +73,7 @@ class SettingsViewModel(
                 geminiApiKeyInput = savedGeminiKey,
                 isGeminiKeySaved = savedGeminiKey.isNotBlank(),
                 selectedGeminiModelId = savedModelId,
+                hideCompletedNotes = secureConfigStore.isHideCompletedNotes(),
             )
         }
     }
@@ -249,6 +251,18 @@ class SettingsViewModel(
                 val res = googleDriveSyncManager.syncAll(accessToken)
                 res.onSuccess { summary ->
                     repository.refreshWidget()
+                    val diffDetail = buildString {
+                        if (summary.uploadedFilesCount > 0) {
+                            append("Uploaded ${summary.uploadedFilesCount} changed file(s)")
+                            if (summary.skippedFilesCount > 0) {
+                                append("; ${summary.skippedFilesCount} already up to date.")
+                            } else {
+                                append(".")
+                            }
+                        } else {
+                            append("All ${summary.skippedFilesCount} file(s) already up to date (0 uploaded).")
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             connectedEmail = summary.email,
@@ -256,7 +270,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Sync Complete",
-                            alertMessage = "Synced to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
+                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -267,6 +281,11 @@ class SettingsViewModel(
             DriveAction.UPLOAD -> {
                 val res = googleDriveSyncManager.uploadAll(accessToken)
                 res.onSuccess { summary ->
+                    val diffDetail = if (summary.uploadedFilesCount > 0) {
+                        "Uploaded ${summary.uploadedFilesCount} new/updated file(s); ${summary.skippedFilesCount} already up to date."
+                    } else {
+                        "All ${summary.skippedFilesCount} file(s) already up to date (0 uploaded)."
+                    }
                     _uiState.update {
                         it.copy(
                             connectedEmail = summary.email,
@@ -274,7 +293,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Upload Complete",
-                            alertMessage = "Uploaded to \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
+                            alertMessage = diffDetail,
                         )
                     }
                 }.onFailure { err ->
@@ -337,6 +356,11 @@ class SettingsViewModel(
 
     fun dismissAlert() {
         _uiState.update { it.copy(alertTitle = null, alertMessage = null) }
+    }
+
+    fun setHideCompletedNotes(hide: Boolean) {
+        secureConfigStore.setHideCompletedNotes(hide)
+        _uiState.update { it.copy(hideCompletedNotes = hide) }
     }
 
     fun onGeminiApiKeyChanged(value: String) {

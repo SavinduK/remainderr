@@ -60,6 +60,7 @@
     <string name="notification_tracking_tab_apps">App Messages</string>
     <string name="email_tracking_title">Email Tracking</string>
     <string name="ai_config_title">AI Config</string>
+    <string name="scheduled_ai_title">Scheduled AI</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 
     <!-- Passwords -->

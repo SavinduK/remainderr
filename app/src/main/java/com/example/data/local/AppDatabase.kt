@@ -26,8 +26,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackedEmailRuleEntity::class,
         TrackedEmailMessageEntity::class,
         EmailBatchSummaryEntity::class,
+        DetectedExamRegistrationEntity::class,
+        ScheduledAiRequestEntity::class,
+        ScheduledAiResultEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,6 +51,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun trackedEmailRuleDao(): TrackedEmailRuleDao
     abstract fun trackedEmailMessageDao(): TrackedEmailMessageDao
     abstract fun emailBatchSummaryDao(): EmailBatchSummaryDao
+    abstract fun detectedExamRegistrationDao(): DetectedExamRegistrationDao
+    abstract fun scheduledAiRequestDao(): ScheduledAiRequestDao
+    abstract fun scheduledAiResultDao(): ScheduledAiResultDao
 
     companion object {
         @Volatile
@@ -246,6 +252,58 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tracked_emails` ADD COLUMN `isSummarized` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `detected_exam_registrations` (
+                        `id` TEXT NOT NULL,
+                        `examName` TEXT NOT NULL,
+                        `stream` TEXT NOT NULL,
+                        `examDate` TEXT NOT NULL,
+                        `deadlineDate` TEXT NOT NULL,
+                        `details` TEXT NOT NULL,
+                        `sourceGroup` TEXT NOT NULL,
+                        `sourceSummaryId` TEXT NOT NULL,
+                        `isAddedToExams` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scheduled_ai_requests` (
+                        `id` TEXT NOT NULL,
+                        `queryPrompt` TEXT NOT NULL,
+                        `frequency` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `lastRunAt` INTEGER NOT NULL,
+                        `nextRunAt` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scheduled_ai_results` (
+                        `id` TEXT NOT NULL,
+                        `requestId` TEXT NOT NULL,
+                        `queryPrompt` TEXT NOT NULL,
+                        `frequency` TEXT NOT NULL,
+                        `weekLabel` TEXT NOT NULL,
+                        `summaryText` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -261,6 +319,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
+                        MIGRATION_8_9,
                     )
                     .build()
                     .also { INSTANCE = it }

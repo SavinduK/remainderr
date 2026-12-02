@@ -83,6 +83,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.DetectedExamRegistrationEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.launch
@@ -95,6 +96,7 @@ import java.util.Locale
 @Composable
 fun AddEditRegistrationSheet(
     editingItem: ExamRegistrationEntity?,
+    prefillDetected: DetectedExamRegistrationEntity? = null,
     streamSuggestions: List<String>,
     onImportReceiptUri: suspend (Uri) -> String?,
     onDismiss: () -> Unit,
@@ -114,16 +116,24 @@ fun AddEditRegistrationSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var stream by remember(editingItem) { mutableStateOf(editingItem?.stream.orEmpty()) }
-    var examName by remember(editingItem) { mutableStateOf(editingItem?.examName.orEmpty()) }
-    var examDate by remember(editingItem) {
+    var stream by remember(editingItem, prefillDetected) {
+        mutableStateOf(editingItem?.stream ?: prefillDetected?.stream.orEmpty())
+    }
+    var examName by remember(editingItem, prefillDetected) {
+        mutableStateOf(editingItem?.examName ?: prefillDetected?.examName.orEmpty())
+    }
+    var examDate by remember(editingItem, prefillDetected) {
         mutableStateOf(
-            editingItem?.let { ExamCalculations.parseDate(it.examDate) } ?: LocalDate.now().plusDays(14),
+            editingItem?.let { ExamCalculations.parseDate(it.examDate) }
+                ?: prefillDetected?.let {
+                    ExamCalculations.parseDate(it.examDate) ?: ExamCalculations.parseDate(it.deadlineDate)
+                }
+                ?: LocalDate.now().plusDays(14),
         )
     }
-    var isRegistered by remember(editingItem) { mutableStateOf(editingItem?.isRegistered ?: false) }
-    var isCompleted by remember(editingItem) { mutableStateOf(editingItem?.isCompleted ?: false) }
-    var receiptPath by remember(editingItem) { mutableStateOf(editingItem?.receiptPath) }
+    var isRegistered by remember(editingItem, prefillDetected) { mutableStateOf(editingItem?.isRegistered ?: false) }
+    var isCompleted by remember(editingItem, prefillDetected) { mutableStateOf(editingItem?.isCompleted ?: false) }
+    var receiptPath by remember(editingItem, prefillDetected) { mutableStateOf(editingItem?.receiptPath) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var sourceChooserVisible by remember { mutableStateOf(false) }
     var fullScreenViewerPath by remember { mutableStateOf<String?>(null) }

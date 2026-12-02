@@ -62,6 +62,9 @@ data class EmailTrackingUiState(
 ) {
     val isConnected: Boolean
         get() = signedInAccounts.isNotEmpty()
+
+    val unsummarizedCount: Int
+        get() = emails.count { !it.isSummarized }
 }
 
 class EmailTrackingViewModel(
@@ -562,7 +565,7 @@ class EmailTrackingViewModel(
                 opState.update {
                     it.copy(
                         isSummarizing = false,
-                        statusMessage = "Generated ${summaryRes.batchesGenerated} 14-day summary batch(es) from ${summaryRes.totalEmailsProcessed} email(s) using ${summaryRes.modelId}.",
+                        statusMessage = "Summarized ${summaryRes.totalEmailsProcessed} new email(s) across ${summaryRes.batchesGenerated} batch(es). Existing summaries preserved.",
                         isStatusError = false,
                     )
                 }

@@ -22,10 +22,12 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +61,7 @@ fun AddNoteScreen(
     val palette = RemainderrTheme.palette
 
     var content by remember { mutableStateOf("") }
+    var isCompleted by remember { mutableStateOf(false) }
     var isPreviewMode by remember { mutableStateOf(false) }
 
     val undoStack = remember { mutableStateListOf<String>() }
@@ -68,6 +71,7 @@ fun AddNoteScreen(
         if (noteId != null) {
             val existing = viewModel.getNoteById(noteId)
             if (existing != null) {
+                isCompleted = existing.isCompleted
                 content = when {
                     existing.title.isNotBlank() && existing.title != "Untitled Note" && existing.content.isNotBlank() ->
                         "${existing.title}\n${existing.content}"
@@ -104,7 +108,7 @@ fun AddNoteScreen(
     }
 
     val saveAndBack = {
-        viewModel.saveNote(noteId, content, onBack)
+        viewModel.saveNote(noteId, content, isCompleted = isCompleted, onDone = onBack)
     }
 
     BackHandler { saveAndBack() }
@@ -139,6 +143,19 @@ fun AddNoteScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { isCompleted = !isCompleted },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("note_toggle_completed_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isCompleted) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                        contentDescription = if (isCompleted) "Mark active" else "Mark completed",
+                        tint = if (isCompleted) palette.taskGreen else palette.subtext,
+                    )
+                }
+
                 IconButton(
                     onClick = { isPreviewMode = !isPreviewMode },
                     modifier = Modifier

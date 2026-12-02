@@ -95,6 +95,9 @@ interface NoteDao {
     @Query("UPDATE notes SET category = :category WHERE id = :id")
     suspend fun updateCategory(id: String, category: String?)
 
+    @Query("UPDATE notes SET isCompleted = :completed WHERE id = :id")
+    suspend fun updateCompleted(id: String, completed: Boolean)
+
     @Query("UPDATE notes SET category = NULL WHERE category = :category")
     suspend fun clearCategoryFromNotes(category: String)
 
@@ -374,6 +377,12 @@ interface TrackedEmailMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(messages: List<TrackedEmailMessageEntity>)
 
+    @Query("UPDATE tracked_emails SET isSummarized = 1 WHERE id IN (:ids)")
+    suspend fun markSummarized(ids: List<String>)
+
+    @Query("UPDATE tracked_emails SET isSummarized = 0")
+    suspend fun resetAllSummarized()
+
     @Query("DELETE FROM tracked_emails WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -386,10 +395,10 @@ interface TrackedEmailMessageDao {
 
 @Dao
 interface EmailBatchSummaryDao {
-    @Query("SELECT * FROM email_batch_summaries ORDER BY batchStartMillis ASC, createdAt ASC")
+    @Query("SELECT * FROM email_batch_summaries ORDER BY batchEndMillis DESC, createdAt DESC")
     fun observeAll(): Flow<List<EmailBatchSummaryEntity>>
 
-    @Query("SELECT * FROM email_batch_summaries ORDER BY batchStartMillis ASC, createdAt ASC")
+    @Query("SELECT * FROM email_batch_summaries ORDER BY batchEndMillis DESC, createdAt DESC")
     suspend fun getAllOnce(): List<EmailBatchSummaryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -402,5 +411,68 @@ interface EmailBatchSummaryDao {
     suspend fun deleteById(id: String)
 
     @Query("DELETE FROM email_batch_summaries")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface DetectedExamRegistrationDao {
+    @Query("SELECT * FROM detected_exam_registrations ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<DetectedExamRegistrationEntity>>
+
+    @Query("SELECT * FROM detected_exam_registrations ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<DetectedExamRegistrationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<DetectedExamRegistrationEntity>)
+
+    @Query("UPDATE detected_exam_registrations SET isAddedToExams = :added WHERE id = :id")
+    suspend fun markAdded(id: String, added: Boolean = true)
+
+    @Query("DELETE FROM detected_exam_registrations WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM detected_exam_registrations")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ScheduledAiRequestDao {
+    @Query("SELECT * FROM scheduled_ai_requests ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ScheduledAiRequestEntity>>
+
+    @Query("SELECT * FROM scheduled_ai_requests ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<ScheduledAiRequestEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(request: ScheduledAiRequestEntity)
+
+    @Query("UPDATE scheduled_ai_requests SET isEnabled = :isEnabled WHERE id = :id")
+    suspend fun updateEnabled(id: String, isEnabled: Boolean)
+
+    @Query("UPDATE scheduled_ai_requests SET lastRunAt = :lastRunAt, nextRunAt = :nextRunAt WHERE id = :id")
+    suspend fun updateRunSchedule(id: String, lastRunAt: Long, nextRunAt: Long)
+
+    @Query("DELETE FROM scheduled_ai_requests WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface ScheduledAiResultDao {
+    @Query("SELECT * FROM scheduled_ai_results ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ScheduledAiResultEntity>>
+
+    @Query("SELECT * FROM scheduled_ai_results ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<ScheduledAiResultEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(result: ScheduledAiResultEntity)
+
+    @Query("DELETE FROM scheduled_ai_results WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM scheduled_ai_results WHERE requestId = :requestId")
+    suspend fun deleteByRequestId(requestId: String)
+
+    @Query("DELETE FROM scheduled_ai_results")
     suspend fun deleteAll()
 }

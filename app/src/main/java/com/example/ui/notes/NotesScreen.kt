@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -383,10 +385,10 @@ fun NotesScreen(
                 )
                 Spacer(modifier = Modifier.height(15.dp))
                 Text(
-                    text = if (state.activeTab == NotesTab.CATEGORIES) {
-                        "No notes in \"${state.selectedCategory}\""
-                    } else {
-                        stringResource(R.string.no_notes_found)
+                    text = when {
+                        state.activeTab == NotesTab.CATEGORIES -> "No notes in \"${state.selectedCategory}\""
+                        state.hideCompletedNotes && state.allNotes.any { it.isCompleted } -> "All notes are completed (hidden from All Notes)"
+                        else -> stringResource(R.string.no_notes_found)
                     },
                     color = palette.subtext,
                     fontSize = 16.sp,
@@ -408,6 +410,7 @@ fun NotesScreen(
                         note = note,
                         categoryColor = noteCategoryColor,
                         onEdit = { onEditNoteClick(note.id) },
+                        onToggleCompleted = { viewModel.toggleNoteCompleted(note.id, note.isCompleted) },
                         onPickCategory = {
                             isCategoryEditMode = false
                             categoryModalNote = note
@@ -588,6 +591,7 @@ private fun NoteListCard(
     note: NoteEntity,
     categoryColor: Color?,
     onEdit: () -> Unit,
+    onToggleCompleted: () -> Unit,
     onPickCategory: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -610,7 +614,7 @@ private fun NoteListCard(
         colors = CardDefaults.cardColors(containerColor = palette.card),
         border = BorderStroke(
             width = if (categoryColor != null) 1.5.dp else 1.dp,
-            color = categoryColor?.copy(alpha = 0.55f) ?: palette.border,
+            color = categoryColor?.copy(alpha = if (note.isCompleted) 0.30f else 0.55f) ?: palette.border,
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -627,7 +631,7 @@ private fun NoteListCard(
                     modifier = Modifier
                         .width(6.dp)
                         .fillMaxHeight()
-                        .background(categoryColor),
+                        .background(if (note.isCompleted) categoryColor.copy(alpha = 0.5f) else categoryColor),
                 )
             }
             Row(
@@ -637,28 +641,54 @@ private fun NoteListCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
-                val renderedMarkdown = remember(displayBody, palette.title, categoryColor, palette.accent) {
-                    parseMarkdownAnnotatedString(
-                        markdown = displayBody,
-                        textColor = palette.title,
-                        accentColor = categoryColor ?: palette.accent,
-                    )
-                }
-                Text(
-                    text = renderedMarkdown,
-                    color = palette.title,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = 6.dp, end = 8.dp),
-                )
+                ) {
+                    if (note.isCompleted) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "Completed",
+                                tint = palette.taskGreen,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Completed",
+                                color = palette.taskGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    val baseTextColor = if (note.isCompleted) palette.subtext else palette.title
+                    val renderedMarkdown = remember(displayBody, baseTextColor, categoryColor, palette.accent) {
+                        parseMarkdownAnnotatedString(
+                            markdown = displayBody,
+                            textColor = baseTextColor,
+                            accentColor = categoryColor ?: palette.accent,
+                        )
+                    }
+                    Text(
+                        text = renderedMarkdown,
+                        color = baseTextColor,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 NoteCardMenuButton(
+                    isCompleted = note.isCompleted,
                     menuExpanded = menuExpanded,
                     onOpenMenu = { menuExpanded = true },
                     onDismissMenu = { menuExpanded = false },
+                    onToggleCompleted = onToggleCompleted,
                     onPickCategory = onPickCategory,
                     onCopy = onCopy,
                     onDelete = onDelete,
@@ -670,9 +700,11 @@ private fun NoteListCard(
 
 @Composable
 private fun NoteCardMenuButton(
+    isCompleted: Boolean,
     menuExpanded: Boolean,
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
+    onToggleCompleted: () -> Unit,
     onPickCategory: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -695,6 +727,23 @@ private fun NoteCardMenuButton(
             onDismissRequest = onDismissMenu,
             containerColor = palette.card,
         ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (isCompleted) "Mark Active" else "Mark Completed",
+                        color = palette.title,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isCompleted) Icons.Filled.RadioButtonUnchecked else Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = if (isCompleted) palette.subtext else palette.taskGreen,
+                    )
+                },
+                onClick = { onDismissMenu(); onToggleCompleted() },
+            )
             DropdownMenuItem(
                 text = { Text("Category", color = palette.title, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Filled.LocalOffer, contentDescription = null, tint = palette.title) },

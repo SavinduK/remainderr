@@ -9,6 +9,7 @@ import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.DetectedExamRegistrationEntity
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
@@ -17,6 +18,8 @@ import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
+import com.example.data.local.ScheduledAiRequestEntity
+import com.example.data.local.ScheduledAiResultEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
@@ -147,6 +150,10 @@ class RemainderrRepository(
 
     suspend fun setNoteCategory(noteId: String, category: String) {
         db.noteDao().updateCategory(noteId, category)
+    }
+
+    suspend fun toggleNoteCompleted(noteId: String, currentCompleted: Boolean) {
+        db.noteDao().updateCompleted(noteId, !currentCompleted)
     }
 
     suspend fun deleteNote(id: String) {
@@ -438,6 +445,13 @@ class RemainderrRepository(
         db.trackedEmailMessageDao().insertAll(messages)
     }
 
+    suspend fun markTrackedEmailsSummarized(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.chunked(200).forEach { chunk ->
+            db.trackedEmailMessageDao().markSummarized(chunk)
+        }
+    }
+
     suspend fun deleteTrackedEmail(id: String) {
         db.trackedEmailMessageDao().deleteById(id)
     }
@@ -463,6 +477,72 @@ class RemainderrRepository(
     }
 
     suspend fun clearAllEmailBatchSummaries() {
-        db.emailBatchSummaryDao().deleteAll()
+        db.withTransaction {
+            db.emailBatchSummaryDao().deleteAll()
+            db.trackedEmailMessageDao().resetAllSummarized()
+        }
+    }
+
+    // --- DETECTED EXAM REGISTRATIONS FROM WHATSAPP (DEVICE-LOCAL) ---
+    val detectedExamRegistrations: Flow<List<DetectedExamRegistrationEntity>> =
+        db.detectedExamRegistrationDao().observeAll()
+
+    suspend fun getDetectedExamRegistrationsOnce(): List<DetectedExamRegistrationEntity> =
+        db.detectedExamRegistrationDao().getAllOnce()
+
+    suspend fun saveDetectedExamRegistrations(items: List<DetectedExamRegistrationEntity>) {
+        if (items.isEmpty()) return
+        db.detectedExamRegistrationDao().insertAll(items)
+    }
+
+    suspend fun markDetectedExamRegistrationAdded(id: String, added: Boolean = true) {
+        db.detectedExamRegistrationDao().markAdded(id, added)
+    }
+
+    suspend fun deleteDetectedExamRegistration(id: String) {
+        db.detectedExamRegistrationDao().deleteById(id)
+    }
+
+    // --- SCHEDULED AI REQUESTS & RESULTS (DEVICE-LOCAL) ---
+    val scheduledAiRequests: Flow<List<ScheduledAiRequestEntity>> =
+        db.scheduledAiRequestDao().observeAll()
+    val scheduledAiResults: Flow<List<ScheduledAiResultEntity>> =
+        db.scheduledAiResultDao().observeAll()
+
+    suspend fun getScheduledAiRequestsOnce(): List<ScheduledAiRequestEntity> =
+        db.scheduledAiRequestDao().getAllOnce()
+
+    suspend fun saveScheduledAiRequest(request: ScheduledAiRequestEntity) {
+        db.scheduledAiRequestDao().insert(request)
+    }
+
+    suspend fun toggleScheduledAiRequestEnabled(id: String, currentEnabled: Boolean) {
+        db.scheduledAiRequestDao().updateEnabled(id, !currentEnabled)
+    }
+
+    suspend fun updateScheduledAiRequestRun(id: String, lastRunAt: Long, nextRunAt: Long) {
+        db.scheduledAiRequestDao().updateRunSchedule(id, lastRunAt, nextRunAt)
+    }
+
+    suspend fun deleteScheduledAiRequest(id: String) {
+        db.withTransaction {
+            db.scheduledAiRequestDao().deleteById(id)
+            db.scheduledAiResultDao().deleteByRequestId(id)
+        }
+    }
+
+    suspend fun getScheduledAiResultsOnce(): List<ScheduledAiResultEntity> =
+        db.scheduledAiResultDao().getAllOnce()
+
+    suspend fun saveScheduledAiResult(result: ScheduledAiResultEntity) {
+        db.scheduledAiResultDao().insert(result)
+    }
+
+    suspend fun deleteScheduledAiResult(id: String) {
+        db.scheduledAiResultDao().deleteById(id)
+    }
+
+    suspend fun clearAllScheduledAiResults() {
+        db.scheduledAiResultDao().deleteAll()
     }
 }

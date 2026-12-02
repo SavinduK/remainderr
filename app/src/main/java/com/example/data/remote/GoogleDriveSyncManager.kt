@@ -34,6 +34,7 @@ import kotlinx.serialization.json.put
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -69,7 +70,20 @@ data class DriveSyncSummary(
     val passwordsCount: Int,
     val examsCount: Int,
     val academicSummariesCount: Int = 0,
+    val uploadedFilesCount: Int = 0,
+    val skippedFilesCount: Int = 0,
     val syncedAt: Long,
+)
+
+private data class RemoteDriveFile(
+    val id: String,
+    val name: String,
+    val md5Checksum: String?,
+)
+
+private data class RemoteFileContent(
+    val file: RemoteDriveFile,
+    val text: String,
 )
 
 class GoogleDriveSyncManager(
@@ -132,60 +146,129 @@ class GoogleDriveSyncManager(
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
             val folderId = ensureSyncFolder(accessToken)
+            val remoteFiles = listSyncFolderFiles(accessToken, folderId)
+            val cachedHashes = secureConfigStore.getDriveUploadedHashes()
+            val updatedHashes = cachedHashes.toMutableMap()
+            var uploadedFiles = 0
+            var skippedFiles = 0
+
+            fun isRemoteUnchanged(fileName: String, remoteFile: RemoteDriveFile?): Boolean {
+                val remoteMd5 = remoteFile?.md5Checksum?.takeIf { it.isNotBlank() } ?: return false
+                return cachedHashes[fileName]?.equals(remoteMd5, ignoreCase = true) == true
+            }
+
+            fun uploadIfNeeded(
+                fileName: String,
+                remoteFile: RemoteDriveFile?,
+                payload: String,
+                remoteText: String?,
+            ) {
+                val payloadMd5 = md5Hex(payload)
+                val remoteMd5 = remoteFile?.md5Checksum
+                val matchesRemote = remoteFile != null && (
+                    remoteMd5?.equals(payloadMd5, ignoreCase = true) == true ||
+                        (remoteMd5.isNullOrBlank() && remoteText == payload)
+                    )
+                if (matchesRemote) {
+                    updatedHashes[fileName] = remoteMd5?.ifBlank { payloadMd5 } ?: payloadMd5
+                    skippedFiles++
+                } else {
+                    val savedMd5 = upsertJsonFile(accessToken, folderId, fileName, payload, remoteFile?.id)
+                    updatedHashes[fileName] = savedMd5 ?: payloadMd5
+                    uploadedFiles++
+                }
+            }
 
             // 1. Notes + Categories
             val localNotes = repository.getNotesOnce()
             val localCategories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
-            val remoteNotesPayload = readFileText(accessToken, folderId, FILE_NOTES)?.let { decodeNotesPayload(it) }
-            val mergedNotes = mergeById(localNotes, remoteNotesPayload?.notes.orEmpty()) { a, b ->
-                val aTime = runCatching { Instant.parse(a.createdAt).toEpochMilli() }.getOrDefault(0L)
-                val bTime = runCatching { Instant.parse(b.createdAt).toEpochMilli() }.getOrDefault(0L)
-                if (bTime > aTime) b else a
+            val localNotesJson = json.encodeToString(NotesSyncPayload(notes = localNotes, categories = localCategories))
+            val remoteNotesFile = remoteFiles[FILE_NOTES]
+            val mergedNotes: List<NoteEntity>
+            if (isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
+                remoteNotesFile?.md5Checksum?.equals(md5Hex(localNotesJson), ignoreCase = true) == true
+            ) {
+                mergedNotes = localNotes
+                updatedHashes[FILE_NOTES] = remoteNotesFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteNotesText = remoteNotesFile?.let { readFileTextById(accessToken, it.id) }
+                val remoteNotesPayload = remoteNotesText?.let { decodeNotesPayload(it) }
+                mergedNotes = mergeById(localNotes, remoteNotesPayload?.notes.orEmpty()) { a, b ->
+                    val aTime = runCatching { Instant.parse(a.createdAt).toEpochMilli() }.getOrDefault(0L)
+                    val bTime = runCatching { Instant.parse(b.createdAt).toEpochMilli() }.getOrDefault(0L)
+                    if (bTime > aTime) b else a
+                }
+                val mergedCategories = (localCategories + remoteNotesPayload?.categories.orEmpty()).distinct()
+                    .ifEmpty { RemainderrRepository.defaultNoteCategories }
+                repository.replaceNotesAndCategories(mergedNotes, mergedCategories)
+                val mergedNotesJson = json.encodeToString(NotesSyncPayload(notes = mergedNotes, categories = mergedCategories))
+                uploadIfNeeded(FILE_NOTES, remoteNotesFile, mergedNotesJson, remoteNotesText)
             }
-            val mergedCategories = (localCategories + remoteNotesPayload?.categories.orEmpty()).distinct()
-                .ifEmpty { RemainderrRepository.defaultNoteCategories }
-            repository.replaceNotesAndCategories(mergedNotes, mergedCategories)
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_NOTES,
-                json.encodeToString(NotesSyncPayload(notes = mergedNotes, categories = mergedCategories)),
-            )
 
             // 2. Tasks (only pinned tasks sync to Google Drive)
             val localTasks = repository.getTasksOnce()
             val localPinnedTasks = localTasks.filter { it.isPinned }
             val localUnpinnedTasks = localTasks.filter { !it.isPinned }
-            val remotePinnedTasks = readFileText(accessToken, folderId, FILE_TASKS)
-                ?.let { decodeTasks(it) }
-                .orEmpty()
-                .filter { it.isPinned }
-            val mergedPinnedTasks = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
-            val mergedPinnedIds = mergedPinnedTasks.map { it.id }.toSet()
-            val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + mergedPinnedTasks
-            repository.replaceTasks(combinedTasks)
-            upsertJsonFile(accessToken, folderId, FILE_TASKS, json.encodeToString(mergedPinnedTasks))
+            val localTasksJson = json.encodeToString(localPinnedTasks)
+            val remoteTasksFile = remoteFiles[FILE_TASKS]
+            val mergedPinnedTasks: List<TaskEntity>
+            if (isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
+                remoteTasksFile?.md5Checksum?.equals(md5Hex(localTasksJson), ignoreCase = true) == true
+            ) {
+                mergedPinnedTasks = localPinnedTasks
+                updatedHashes[FILE_TASKS] = remoteTasksFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteTasksText = remoteTasksFile?.let { readFileTextById(accessToken, it.id) }
+                val remotePinnedTasks = remoteTasksText?.let { decodeTasks(it) }.orEmpty().filter { it.isPinned }
+                mergedPinnedTasks = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
+                val mergedPinnedIds = mergedPinnedTasks.map { it.id }.toSet()
+                val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + mergedPinnedTasks
+                repository.replaceTasks(combinedTasks)
+                uploadIfNeeded(FILE_TASKS, remoteTasksFile, json.encodeToString(mergedPinnedTasks), remoteTasksText)
+            }
 
             // 3. Transactions (+ Credit Cards)
             val localTxs = repository.getTransactionsOnce()
             val localCards = repository.getCreditCardsOnce()
-            val remoteTxPayload = readFileText(accessToken, folderId, FILE_TRANSACTIONS)?.let { decodeTransactionsPayload(it) }
-            val mergedTxs = mergeById(localTxs, remoteTxPayload?.transactions.orEmpty()) { a, b -> b }
-            val mergedCards = mergeById(localCards, remoteTxPayload?.creditCards.orEmpty()) { a, b -> b }
-            repository.replaceTransactionsAndCards(mergedTxs, mergedCards)
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_TRANSACTIONS,
-                json.encodeToString(TransactionsSyncPayload(transactions = mergedTxs, creditCards = mergedCards)),
-            )
+            val localTxJson = json.encodeToString(TransactionsSyncPayload(transactions = localTxs, creditCards = localCards))
+            val remoteTxFile = remoteFiles[FILE_TRANSACTIONS]
+            val mergedTxs: List<TransactionEntity>
+            if (isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
+                remoteTxFile?.md5Checksum?.equals(md5Hex(localTxJson), ignoreCase = true) == true
+            ) {
+                mergedTxs = localTxs
+                updatedHashes[FILE_TRANSACTIONS] = remoteTxFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteTxText = remoteTxFile?.let { readFileTextById(accessToken, it.id) }
+                val remoteTxPayload = remoteTxText?.let { decodeTransactionsPayload(it) }
+                mergedTxs = mergeById(localTxs, remoteTxPayload?.transactions.orEmpty()) { _, b -> b }
+                val mergedCards = mergeById(localCards, remoteTxPayload?.creditCards.orEmpty()) { _, b -> b }
+                repository.replaceTransactionsAndCards(mergedTxs, mergedCards)
+                val mergedTxJson = json.encodeToString(TransactionsSyncPayload(transactions = mergedTxs, creditCards = mergedCards))
+                uploadIfNeeded(FILE_TRANSACTIONS, remoteTxFile, mergedTxJson, remoteTxText)
+            }
 
             // 4. Passwords
             val localPasswords = repository.getPasswordsOnce()
-            val remotePasswords = readFileText(accessToken, folderId, FILE_PASSWORDS)?.let { decodePasswords(it) }.orEmpty()
-            val mergedPasswords = mergeById(localPasswords, remotePasswords) { a, b -> b }
-            repository.replacePasswords(mergedPasswords)
-            upsertJsonFile(accessToken, folderId, FILE_PASSWORDS, json.encodeToString(mergedPasswords))
+            val localPasswordsJson = json.encodeToString(localPasswords)
+            val remotePasswordsFile = remoteFiles[FILE_PASSWORDS]
+            val mergedPasswords: List<PasswordEntity>
+            if (isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
+                remotePasswordsFile?.md5Checksum?.equals(md5Hex(localPasswordsJson), ignoreCase = true) == true
+            ) {
+                mergedPasswords = localPasswords
+                updatedHashes[FILE_PASSWORDS] = remotePasswordsFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remotePasswordsText = remotePasswordsFile?.let { readFileTextById(accessToken, it.id) }
+                val remotePasswords = remotePasswordsText?.let { decodePasswords(it) }.orEmpty()
+                mergedPasswords = mergeById(localPasswords, remotePasswords) { _, b -> b }
+                repository.replacePasswords(mergedPasswords)
+                uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, json.encodeToString(mergedPasswords), remotePasswordsText)
+            }
 
             // 5. Exams (registrations, streams, results, subject marks, year configs)
             val localRegs = repository.getExamRegistrationsOnce()
@@ -193,34 +276,51 @@ class GoogleDriveSyncManager(
             val localResults = repository.getExamResultsOnce()
             val localMarks = repository.getExamSubjectMarksOnce()
             val localYearConfigs = repository.getExamYearConfigsOnce()
-            val remoteExams = readFileText(accessToken, folderId, FILE_EXAMS)?.let { decodeExamsPayload(it) }
-            val mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
-                val chosen = if (b.updatedAt > a.updatedAt) b else a
-                if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
-                    chosen.copy(receiptPath = a.receiptPath)
-                } else {
-                    chosen
+            val localExamsJson = json.encodeToString(
+                ExamsSyncPayload(
+                    registrations = localRegs,
+                    streams = localStreams,
+                    results = localResults,
+                    subjectMarks = localMarks,
+                    yearConfigs = localYearConfigs,
+                ),
+            )
+            val remoteExamsFile = remoteFiles[FILE_EXAMS]
+            val mergedRegs: List<ExamRegistrationEntity>
+            val mergedResults: List<ExamResultEntity>
+            if (isRemoteUnchanged(FILE_EXAMS, remoteExamsFile) &&
+                remoteExamsFile?.md5Checksum?.equals(md5Hex(localExamsJson), ignoreCase = true) == true
+            ) {
+                mergedRegs = localRegs
+                mergedResults = localResults
+                updatedHashes[FILE_EXAMS] = remoteExamsFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteExamsText = remoteExamsFile?.let { readFileTextById(accessToken, it.id) }
+                val remoteExams = remoteExamsText?.let { decodeExamsPayload(it) }
+                mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
+                    val chosen = if (b.updatedAt > a.updatedAt) b else a
+                    if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
+                        chosen.copy(receiptPath = a.receiptPath)
+                    } else {
+                        chosen
+                    }
                 }
-            }
-            val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
-                if (b.updatedAt > a.updatedAt) b else a
-            }
-            val mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
-                if (b.updatedAt > a.updatedAt) b else a
-            }
-            val validResultIds = mergedResults.map { it.id }.toSet()
-            val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
-                if (b.updatedAt > a.updatedAt) b else a
-            }.filter { it.examResultId in validResultIds }
-            val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
-                if (b.updatedAt > a.updatedAt) b else a
-            }
-            repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_EXAMS,
-                json.encodeToString(
+                val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
+                    if (b.updatedAt > a.updatedAt) b else a
+                }
+                mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
+                    if (b.updatedAt > a.updatedAt) b else a
+                }
+                val validResultIds = mergedResults.map { it.id }.toSet()
+                val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
+                    if (b.updatedAt > a.updatedAt) b else a
+                }.filter { it.examResultId in validResultIds }
+                val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
+                    if (b.updatedAt > a.updatedAt) b else a
+                }
+                repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
+                val mergedExamsJson = json.encodeToString(
                     ExamsSyncPayload(
                         registrations = mergedRegs,
                         streams = mergedStreams,
@@ -228,31 +328,43 @@ class GoogleDriveSyncManager(
                         subjectMarks = mergedMarks,
                         yearConfigs = mergedYearConfigs,
                     ),
-                ),
-            )
+                )
+                uploadIfNeeded(FILE_EXAMS, remoteExamsFile, mergedExamsJson, remoteExamsText)
+            }
 
             // 6. Exam Section Updates Summaries (notifications remain device-local)
             val localSummaries = repository.getAcademicSummariesOnce()
-            val remoteSummaries = readFileText(accessToken, folderId, FILE_ACADEMIC_SUMMARIES)
-                ?.let { decodeAcademicSummaries(it) }
-                .orEmpty()
-            val mergedSummaries = mergeById(localSummaries, remoteSummaries) { a, b ->
-                when {
-                    b.createdAt > a.createdAt -> b
-                    a.createdAt > b.createdAt -> a
-                    b.summaryText.length > a.summaryText.length -> b
-                    else -> a
+            val localSummariesJson = json.encodeToString(localSummaries)
+            val remoteSummariesFile = remoteFiles[FILE_ACADEMIC_SUMMARIES]
+            val mergedSummaries: List<AcademicSummaryEntity>
+            if (isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
+                remoteSummariesFile?.md5Checksum?.equals(md5Hex(localSummariesJson), ignoreCase = true) == true
+            ) {
+                mergedSummaries = localSummaries
+                updatedHashes[FILE_ACADEMIC_SUMMARIES] = remoteSummariesFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteSummariesText = remoteSummariesFile?.let { readFileTextById(accessToken, it.id) }
+                val remoteSummaries = remoteSummariesText?.let { decodeAcademicSummaries(it) }.orEmpty()
+                mergedSummaries = mergeById(localSummaries, remoteSummaries) { a, b ->
+                    when {
+                        b.createdAt > a.createdAt -> b
+                        a.createdAt > b.createdAt -> a
+                        b.summaryText.length > a.summaryText.length -> b
+                        else -> a
+                    }
                 }
+                repository.replaceAcademicSummaries(mergedSummaries)
+                uploadIfNeeded(
+                    FILE_ACADEMIC_SUMMARIES,
+                    remoteSummariesFile,
+                    json.encodeToString(mergedSummaries),
+                    remoteSummariesText,
+                )
             }
-            repository.replaceAcademicSummaries(mergedSummaries)
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_ACADEMIC_SUMMARIES,
-                json.encodeToString(mergedSummaries),
-            )
 
             val now = System.currentTimeMillis()
+            secureConfigStore.setDriveUploadedHashes(updatedHashes)
             secureConfigStore.setLastSyncedAt(now)
 
             DriveSyncSummary(
@@ -264,6 +376,8 @@ class GoogleDriveSyncManager(
                 passwordsCount = mergedPasswords.size,
                 examsCount = mergedRegs.size + mergedResults.size,
                 academicSummariesCount = mergedSummaries.size,
+                uploadedFilesCount = uploadedFiles,
+                skippedFilesCount = skippedFiles,
                 syncedAt = now,
             )
         }
@@ -275,6 +389,11 @@ class GoogleDriveSyncManager(
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
             val folderId = ensureSyncFolder(accessToken)
+            val remoteFiles = listSyncFolderFiles(accessToken, folderId)
+            val cachedHashes = secureConfigStore.getDriveUploadedHashes()
+            val updatedHashes = cachedHashes.toMutableMap()
+            var uploadedFiles = 0
+            var skippedFiles = 0
 
             val notes = repository.getNotesOnce()
             val categories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
@@ -289,25 +408,12 @@ class GoogleDriveSyncManager(
             val yearConfigs = repository.getExamYearConfigsOnce()
             val summaries = repository.getAcademicSummariesOnce()
 
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_NOTES,
-                json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)),
-            )
-            upsertJsonFile(accessToken, folderId, FILE_TASKS, json.encodeToString(tasks))
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_TRANSACTIONS,
-                json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)),
-            )
-            upsertJsonFile(accessToken, folderId, FILE_PASSWORDS, json.encodeToString(passwords))
-            upsertJsonFile(
-                accessToken,
-                folderId,
-                FILE_EXAMS,
-                json.encodeToString(
+            val payloads = listOf(
+                FILE_NOTES to json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)),
+                FILE_TASKS to json.encodeToString(tasks),
+                FILE_TRANSACTIONS to json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)),
+                FILE_PASSWORDS to json.encodeToString(passwords),
+                FILE_EXAMS to json.encodeToString(
                     ExamsSyncPayload(
                         registrations = regs,
                         streams = streams,
@@ -316,10 +422,29 @@ class GoogleDriveSyncManager(
                         yearConfigs = yearConfigs,
                     ),
                 ),
+                FILE_ACADEMIC_SUMMARIES to json.encodeToString(summaries),
             )
-            upsertJsonFile(accessToken, folderId, FILE_ACADEMIC_SUMMARIES, json.encodeToString(summaries))
+
+            for ((fileName, payload) in payloads) {
+                val payloadMd5 = md5Hex(payload)
+                val remoteFile = remoteFiles[fileName]
+                val remoteMd5 = remoteFile?.md5Checksum
+                val alreadyUploaded = remoteFile != null && (
+                    remoteMd5?.equals(payloadMd5, ignoreCase = true) == true ||
+                        (remoteMd5.isNullOrBlank() && cachedHashes[fileName] == payloadMd5)
+                    )
+                if (alreadyUploaded) {
+                    updatedHashes[fileName] = remoteMd5?.ifBlank { payloadMd5 } ?: payloadMd5
+                    skippedFiles++
+                } else {
+                    val savedMd5 = upsertJsonFile(accessToken, folderId, fileName, payload, remoteFile?.id)
+                    updatedHashes[fileName] = savedMd5 ?: payloadMd5
+                    uploadedFiles++
+                }
+            }
 
             val now = System.currentTimeMillis()
+            secureConfigStore.setDriveUploadedHashes(updatedHashes)
             secureConfigStore.setLastSyncedAt(now)
 
             DriveSyncSummary(
@@ -331,6 +456,8 @@ class GoogleDriveSyncManager(
                 passwordsCount = passwords.size,
                 examsCount = regs.size + results.size,
                 academicSummariesCount = summaries.size,
+                uploadedFilesCount = uploadedFiles,
+                skippedFilesCount = skippedFiles,
                 syncedAt = now,
             )
         }
@@ -342,13 +469,39 @@ class GoogleDriveSyncManager(
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
             val folderId = ensureSyncFolder(accessToken)
+            val remoteFiles = listSyncFolderFiles(accessToken, folderId)
+            val updatedHashes = mutableMapOf<String, String>()
 
-            val notesText = readFileText(accessToken, folderId, FILE_NOTES)
-            val tasksText = readFileText(accessToken, folderId, FILE_TASKS)
-            val txsText = readFileText(accessToken, folderId, FILE_TRANSACTIONS)
-            val passwordsText = readFileText(accessToken, folderId, FILE_PASSWORDS)
-            val examsText = readFileText(accessToken, folderId, FILE_EXAMS)
-            val summariesText = readFileText(accessToken, folderId, FILE_ACADEMIC_SUMMARIES)
+            val notesText = remoteFiles[FILE_NOTES]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_NOTES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
+            val tasksText = remoteFiles[FILE_TASKS]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_TASKS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
+            val txsText = remoteFiles[FILE_TRANSACTIONS]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_TRANSACTIONS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
+            val passwordsText = remoteFiles[FILE_PASSWORDS]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_PASSWORDS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
+            val examsText = remoteFiles[FILE_EXAMS]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_EXAMS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
+            val summariesText = remoteFiles[FILE_ACADEMIC_SUMMARIES]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_ACADEMIC_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
 
             if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null && summariesText == null) {
                 throw IllegalStateException("No synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
@@ -401,6 +554,7 @@ class GoogleDriveSyncManager(
             }
 
             val now = System.currentTimeMillis()
+            secureConfigStore.setDriveUploadedHashes(updatedHashes)
             secureConfigStore.setLastSyncedAt(now)
 
             DriveSyncSummary(
@@ -542,10 +696,33 @@ class GoogleDriveSyncManager(
         }.getOrDefault(false)
     }
 
+    private fun listSyncFolderFiles(accessToken: String, folderId: String): Map<String, RemoteDriveFile> {
+        val query = "'$folderId' in parents and trashed = false"
+        val url = URL(
+            "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name,md5Checksum)&pageSize=100",
+        )
+        val resp = executeGet(url, accessToken)
+        val files = runCatching {
+            json.parseToJsonElement(resp).jsonObject["files"]?.jsonArray
+        }.getOrNull() ?: return emptyMap()
+
+        val result = linkedMapOf<String, RemoteDriveFile>()
+        for (elem in files) {
+            val obj = elem.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: continue
+            val md5 = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull
+            if (!result.containsKey(name)) {
+                result[name] = RemoteDriveFile(id = id, name = name, md5Checksum = md5)
+            }
+        }
+        return result
+    }
+
     private fun findFileId(accessToken: String, folderId: String, fileName: String): String? {
         val query = "'$folderId' in parents and name = '$fileName' and trashed = false"
         val url = URL(
-            "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name)",
+            "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name,md5Checksum)",
         )
         val resp = executeGet(url, accessToken)
         return runCatching {
@@ -554,17 +731,25 @@ class GoogleDriveSyncManager(
         }.getOrNull()
     }
 
-    private fun readFileText(accessToken: String, folderId: String, fileName: String): String? {
-        val fileId = findFileId(accessToken, folderId, fileName) ?: return null
+    private fun readFileTextById(accessToken: String, fileId: String): String {
         val url = URL("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
         return executeGet(url, accessToken)
     }
 
-    private fun upsertJsonFile(accessToken: String, folderId: String, fileName: String, content: String) {
-        val existingId = findFileId(accessToken, folderId, fileName)
+    private fun upsertJsonFile(
+        accessToken: String,
+        folderId: String,
+        fileName: String,
+        content: String,
+        knownExistingId: String? = null,
+    ): String? {
+        val existingId = knownExistingId ?: findFileId(accessToken, folderId, fileName)
         if (existingId != null) {
-            val url = URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media")
-            executeJsonRequest(url, "PATCH", accessToken, content)
+            val url = URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media&fields=id,md5Checksum")
+            val resp = executeJsonRequest(url, "PATCH", accessToken, content)
+            return runCatching {
+                json.parseToJsonElement(resp).jsonObject["md5Checksum"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
         } else {
             val boundary = "remainderr_${UUID.randomUUID()}"
             val metadata = buildJsonObject {
@@ -585,7 +770,7 @@ class GoogleDriveSyncManager(
                 append("--").append(boundary).append("--")
             }
 
-            val url = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+            val url = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,md5Checksum")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 20_000
@@ -602,7 +787,15 @@ class GoogleDriveSyncManager(
             if (code !in 200..299) {
                 throw IllegalStateException("Google Drive upload failed ($code): ${extractDriveError(resp)}")
             }
+            return runCatching {
+                json.parseToJsonElement(resp).jsonObject["md5Checksum"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
         }
+    }
+
+    private fun md5Hex(content: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(content.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun executeGet(url: URL, accessToken: String): String {

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.DetectedExamRegistrationEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
@@ -17,6 +18,7 @@ import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.repository.RemainderrRepository
 import com.example.notifications.DailySummaryCoordinator
 import com.example.notifications.DailySummaryOutcome
+import com.example.notifications.ExamRegistrationDetector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +65,8 @@ data class ExamsUiState(
     val trackedGroupRules: List<TrackedUpdateRuleEntity> = emptyList(),
     val trackedGroupUpdates: List<AcademicUpdateEntity> = emptyList(),
     val academicSummaries: List<AcademicSummaryEntity> = emptyList(),
+    val detectedRegistrations: List<DetectedExamRegistrationEntity> = emptyList(),
+    val isScanningRegistrations: Boolean = false,
     val updatesFeedbackMessage: String? = null,
     val isGeneratingGeminiSummary: Boolean = false,
     val isGeminiKeyConfigured: Boolean = false,
@@ -79,6 +83,7 @@ class ExamsViewModel(
     private val selectedYear = MutableStateFlow(LocalDate.now().year)
     private val updatesFeedbackMessage = MutableStateFlow<String?>(null)
     private val isGeneratingGeminiSummary = MutableStateFlow(false)
+    private val isScanningRegistrations = MutableStateFlow(false)
     private val geminiConfigRefreshTrigger = MutableStateFlow(0)
 
     private val updatesFlow = combine(
@@ -86,19 +91,28 @@ class ExamsViewModel(
             repository.trackedUpdateRules,
             repository.trackedGroupUpdates,
             repository.academicSummaries,
-        ) { rules, groupUpdates, summaries ->
-            Triple(rules, groupUpdates, summaries)
+            repository.detectedExamRegistrations,
+        ) { rules, groupUpdates, summaries, detectedRegs ->
+            UpdatesSources(
+                rules = rules,
+                groupUpdates = groupUpdates,
+                summaries = summaries,
+                detectedRegistrations = detectedRegs.filter { !it.isAddedToExams },
+            )
         },
         updatesFeedbackMessage,
         isGeneratingGeminiSummary,
+        isScanningRegistrations,
         geminiConfigRefreshTrigger,
-    ) { (rules, groupUpdates, summaries), feedback, generating, _ ->
+    ) { sources, feedback, generating, scanning, _ ->
         UpdatesBundle(
-            groupRules = rules.filter { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP },
-            groupUpdates = groupUpdates,
-            summaries = summaries,
+            groupRules = sources.rules.filter { it.ruleType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP },
+            groupUpdates = sources.groupUpdates,
+            summaries = sources.summaries,
+            detectedRegistrations = sources.detectedRegistrations,
             feedback = feedback,
             isGenerating = generating,
+            isScanning = scanning,
         )
     }
 
@@ -191,6 +205,8 @@ class ExamsViewModel(
             trackedGroupRules = updatesBundle.groupRules,
             trackedGroupUpdates = updatesBundle.groupUpdates,
             academicSummaries = updatesBundle.summaries,
+            detectedRegistrations = updatesBundle.detectedRegistrations,
+            isScanningRegistrations = updatesBundle.isScanning,
             updatesFeedbackMessage = updatesBundle.feedback,
             isGeneratingGeminiSummary = updatesBundle.isGenerating,
             isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
@@ -211,7 +227,7 @@ class ExamsViewModel(
 
     fun setTab(tab: ExamsTab) {
         activeTab.value = tab
-        if (tab == ExamsTab.UPDATES) {
+        if (tab == ExamsTab.UPDATES || tab == ExamsTab.REGISTRATION) {
             ensureDailyGeminiSummary()
         }
     }
@@ -362,7 +378,45 @@ class ExamsViewModel(
                 context = appContext,
                 forceManual = false,
             )
+            runCatching {
+                ExamRegistrationDetector.scanUnscannedSummaries(appContext)
+            }
             geminiConfigRefreshTrigger.value += 1
+        }
+    }
+
+    fun scanSummariesForRegistrationsNow() {
+        if (isScanningRegistrations.value) return
+        geminiConfigRefreshTrigger.value += 1
+        viewModelScope.launch {
+            if (secureConfigStore.getGeminiApiKey().isBlank()) {
+                updatesFeedbackMessage.value = "Configure your Gemini API key in AI Config to scan WhatsApp summaries."
+                return@launch
+            }
+            isScanningRegistrations.value = true
+            try {
+                val found = ExamRegistrationDetector.scanUnscannedSummaries(appContext)
+                updatesFeedbackMessage.value = if (found > 0) {
+                    "Found $found exam registration update(s) from WhatsApp summaries."
+                } else {
+                    "No new exam registration notices found in recent summaries."
+                }
+            } finally {
+                isScanningRegistrations.value = false
+                geminiConfigRefreshTrigger.value += 1
+            }
+        }
+    }
+
+    fun markDetectedRegistrationAdded(id: String) {
+        viewModelScope.launch {
+            repository.markDetectedExamRegistrationAdded(id, added = true)
+        }
+    }
+
+    fun dismissDetectedRegistration(id: String) {
+        viewModelScope.launch {
+            repository.deleteDetectedExamRegistration(id)
         }
     }
 
@@ -444,12 +498,21 @@ class ExamsViewModel(
         updatesFeedbackMessage.value = null
     }
 
+    private data class UpdatesSources(
+        val rules: List<TrackedUpdateRuleEntity>,
+        val groupUpdates: List<AcademicUpdateEntity>,
+        val summaries: List<AcademicSummaryEntity>,
+        val detectedRegistrations: List<DetectedExamRegistrationEntity>,
+    )
+
     private data class UpdatesBundle(
         val groupRules: List<TrackedUpdateRuleEntity>,
         val groupUpdates: List<AcademicUpdateEntity>,
         val summaries: List<AcademicSummaryEntity>,
+        val detectedRegistrations: List<DetectedExamRegistrationEntity>,
         val feedback: String?,
         val isGenerating: Boolean,
+        val isScanning: Boolean,
     )
 
     class Factory(

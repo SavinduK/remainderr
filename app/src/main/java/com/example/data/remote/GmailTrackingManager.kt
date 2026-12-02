@@ -48,6 +48,7 @@ data class EmailFetchResult(
 data class EmailBatchSummarizeResult(
     val batchesGenerated: Int,
     val totalEmailsProcessed: Int,
+    val skippedAlreadySummarized: Int = 0,
     val modelId: String,
 )
 
@@ -253,24 +254,29 @@ class GmailTrackingManager(
                 }
             }.sortedBy { it.receivedAt }
 
-            if (matchingEmails.isEmpty()) {
+            val unsummarizedEmails = matchingEmails.filter { !it.isSummarized }
+            val alreadySummarizedCount = matchingEmails.size - unsummarizedEmails.size
+
+            if (unsummarizedEmails.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("No stored emails for the enabled account(s). Fetch emails first."),
+                    IllegalStateException("All ${matchingEmails.size} matching email(s) are already summarized. Fetch new mails to add new summaries."),
                 )
             }
 
-            val anchorDate = Instant.ofEpochMilli(matchingEmails.first().receivedAt)
+            val anchorDate = Instant.ofEpochMilli(unsummarizedEmails.first().receivedAt)
                 .atZone(zone)
                 .toLocalDate()
 
-            val groupedByBatch = matchingEmails.groupBy { mail ->
+            val groupedByBatch = unsummarizedEmails.groupBy { mail ->
                 val mailDate = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()
                 val days = ChronoUnit.DAYS.between(anchorDate, mailDate).coerceAtLeast(0L)
                 days / BATCH_DAYS
-            }.toSortedMap()
+            }.toSortedMap(compareByDescending { it })
 
             val dateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
             val generatedSummaries = mutableListOf<EmailBatchSummaryEntity>()
+            val processedEmailIds = mutableListOf<String>()
+            val batchTimestamp = System.currentTimeMillis()
 
             for ((bucketIndex, batchEmails) in groupedByBatch) {
                 val windowStartDate = anchorDate.plusDays(bucketIndex * BATCH_DAYS)
@@ -301,12 +307,13 @@ class GmailTrackingManager(
 
                 val batchStartMillis = windowStartDate.atStartOfDay(zone).toInstant().toEpochMilli()
                 val batchEndMillis = windowEndDate.plusDays(1L).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+                val newestMailInBatch = batchEmails.maxOfOrNull { it.receivedAt } ?: batchEndMillis
 
                 generatedSummaries.add(
                     EmailBatchSummaryEntity(
-                        id = "batch_${windowStartDate}_${windowEndDate}",
+                        id = "batch_${windowStartDate}_${windowEndDate}_${batchTimestamp}_$bucketIndex",
                         batchStartMillis = batchStartMillis,
-                        batchEndMillis = batchEndMillis,
+                        batchEndMillis = maxOf(newestMailInBatch, batchStartMillis),
                         trackedEmailsLabel = trackedEmailsLabel,
                         emailCount = batchEmails.size,
                         summaryText = summaryText,
@@ -314,15 +321,18 @@ class GmailTrackingManager(
                         createdAt = System.currentTimeMillis(),
                     ),
                 )
+                processedEmailIds.addAll(batchEmails.map { it.id })
             }
 
-            repository.clearAllEmailBatchSummaries()
+            // Append new summaries without deleting older saved summaries, and mark processed emails
             repository.saveEmailBatchSummaries(generatedSummaries)
+            repository.markTrackedEmailsSummarized(processedEmailIds)
 
             Result.success(
                 EmailBatchSummarizeResult(
                     batchesGenerated = generatedSummaries.size,
-                    totalEmailsProcessed = matchingEmails.size,
+                    totalEmailsProcessed = processedEmailIds.size,
+                    skippedAlreadySummarized = alreadySummarizedCount,
                     modelId = modelId,
                 ),
             )

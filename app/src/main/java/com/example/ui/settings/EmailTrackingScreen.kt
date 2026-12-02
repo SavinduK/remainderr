@@ -7,7 +7,6 @@ import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import com.google.android.gms.common.AccountPicker
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,23 +34,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +89,7 @@ import com.example.data.local.SignedInGmailAccount
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.ui.theme.RemainderrTheme
+import com.google.android.gms.common.AccountPicker
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -98,6 +101,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmailTrackingScreen(
     viewModel: EmailTrackingViewModel,
@@ -157,6 +161,7 @@ fun EmailTrackingScreen(
         authLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
     }
 
+    var settingsPanelOpen by rememberSaveable { mutableStateOf(false) }
     var showAddEmailDialog by remember { mutableStateOf(false) }
     var isEmailDataExpanded by rememberSaveable { mutableStateOf(false) }
     var selectedRuleFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -179,44 +184,35 @@ fun EmailTrackingScreen(
             .background(palette.background)
             .statusBarsPadding(),
     ) {
-        // Header
+        // Minimal Header matching NotificationTrackingScreen
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(top = 16.dp, bottom = 12.dp),
+                .padding(start = 22.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.email_tracking_title),
                 color = palette.title,
-                fontSize = 26.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Box(
+            IconButton(
+                onClick = { settingsPanelOpen = true },
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        (if (state.isConnected) palette.success else palette.subtext).copy(alpha = 0.14f),
-                    )
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .size(48.dp)
+                    .testTag("email_tracker_settings_button"),
             ) {
-                val badgeText = if (state.isConnected) {
-                    val activeCount = state.signedInAccounts.count { it.isEnabled }
-                    "$activeCount Account${if (activeCount == 1) "" else "s"} Active"
-                } else {
-                    "Not Connected"
-                }
-                Text(
-                    text = badgeText,
-                    color = if (state.isConnected) palette.success else palette.subtext,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Email tracking settings",
+                    tint = if (!state.isConnected) palette.subtext else palette.accent,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -226,7 +222,7 @@ fun EmailTrackingScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.weight(1f),
         ) {
-            // Status Banner
+            // Optional Status Banner
             state.statusMessage?.let { msg ->
                 item(key = "email_status_banner") {
                     val accentColor = if (state.isStatusError) palette.taskRed else palette.accent
@@ -264,310 +260,109 @@ fun EmailTrackingScreen(
                 }
             }
 
-            // Signed-In Gmail Accounts & Multi-Account Fetch Card
-            item(key = "gmail_connection_card") {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.card),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(palette.accent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Email,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Gmail Accounts (${state.signedInAccounts.size})",
-                                    color = palette.title,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val syncSubtitle = if (state.lastSyncAt > 0L) {
-                                    "Last synced ${formatEmailTimestamp(state.lastSyncAt)}"
-                                } else {
-                                    "Sign in with one or more Gmail accounts"
+            // Minimal Action Row (Fetch & Summarize New)
+            if (state.isConnected) {
+                item(key = "email_quick_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                activity?.let { act ->
+                                    viewModel.fetchEmailsAcrossEnabledAccounts(act)
                                 }
-                                Text(
-                                    text = syncSubtitle,
-                                    color = palette.subtext,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            },
+                            enabled = !state.isFetchingEmails &&
+                                !state.isSummarizing &&
+                                activity != null &&
+                                state.signedInAccounts.any { it.isEnabled },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("fetch_gmail_emails_button"),
+                        ) {
+                            if (state.isFetchingEmails) {
+                                CircularProgressIndicator(
+                                    color = palette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
                                 )
-                            }
-                            TextButton(
-                                onClick = launchGoogleAccountPicker,
-                                enabled = !state.isFetchingEmails && !state.isSummarizing && activity != null,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("add_gmail_account_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = "Add Gmail account",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Add Account",
+                                    text = "Fetching...",
                                     color = palette.accent,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
                                 )
-                            }
-                        }
-
-                        if (state.signedInAccounts.isEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Log in with one or more Google accounts to fetch inbox emails directly and generate 14-day summaries.",
-                                color = palette.subtext,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = launchGoogleAccountPicker,
-                                enabled = !state.isFetchingEmails && !state.isSummarizing && activity != null,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                                contentPadding = PaddingValues(vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("signin_first_gmail_button"),
-                            ) {
-                                Text(
-                                    text = "Sign In with Google",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                state.signedInAccounts.forEach { account ->
-                                    SignedInGmailAccountRow(
-                                        account = account,
-                                        enabled = !state.isFetchingEmails && !state.isSummarizing,
-                                        onToggle = { viewModel.toggleSignedInAccount(account) },
-                                        onRemove = { viewModel.disconnectSignedInAccount(account.email) },
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            Button(
-                                onClick = {
-                                    activity?.let { act ->
-                                        viewModel.fetchEmailsAcrossEnabledAccounts(act)
-                                    }
-                                },
-                                enabled = !state.isFetchingEmails &&
-                                    !state.isSummarizing &&
-                                    activity != null &&
-                                    state.signedInAccounts.any { it.isEnabled },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                                contentPadding = PaddingValues(vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("fetch_gmail_emails_button"),
-                            ) {
-                                if (state.isFetchingEmails) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    val syncLabel = state.activeSyncAccount?.let { "Syncing $it..." } ?: "Fetching..."
-                                    Text(
-                                        text = syncLabel,
-                                        color = Color.White,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Fetch Emails (${state.signedInAccounts.count { it.isEnabled }} Active)",
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Optional Sender Filters Section
-            item(key = "tracked_emails_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "Optional Sender Filters (${state.rules.size})",
-                            color = palette.title,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            text = if (state.rules.any { it.isEnabled }) {
-                                "Filtering signed-in mailboxes by enabled addresses"
                             } else {
-                                "Leave empty to fetch inbox mails from signed-in accounts"
-                            },
-                            color = palette.subtext,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    TextButton(
-                        onClick = { showAddEmailDialog = true },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("add_tracked_email_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Add Filter",
-                            color = palette.accent,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-
-            if (state.rules.isNotEmpty()) {
-                items(state.rules, key = { "email_rule_${it.id}" }) { rule ->
-                    TrackedEmailRuleCard(
-                        rule = rule,
-                        onToggle = { viewModel.toggleTrackedEmail(rule) },
-                        onDelete = { viewModel.deleteTrackedEmailRule(rule.id) },
-                    )
-                }
-            }
-
-            // 14-Day Gemini Batch Summarize Action Card
-            item(key = "summarize_action_card") {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.card),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "14-Day Batch Summary",
-                                    color = palette.title,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(17.dp),
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Model: ${state.activeGeminiModelId}",
-                                    color = palette.subtext,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            if (!state.isGeminiKeyConfigured) {
-                                Text(
-                                    text = "Set API Key in AI Config",
-                                    color = Color(0xFFF59E0B),
-                                    fontSize = 11.sp,
+                                    text = "Fetch",
+                                    color = palette.accent,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
                                 )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(12.dp))
 
                         Button(
                             onClick = { viewModel.summarize14DayBatches() },
-                            enabled = !state.isSummarizing && !state.isFetchingEmails && state.emails.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
+                            enabled = !state.isSummarizing &&
+                                !state.isFetchingEmails &&
+                                state.unsummarizedCount > 0,
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            contentPadding = PaddingValues(vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1.25f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("summarize_emails_button"),
                         ) {
                             if (state.isSummarizing) {
                                 CircularProgressIndicator(
                                     color = Color.White,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Summarizing 14-Day Batches...",
+                                    text = "Summarizing...",
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.AutoAwesome,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val label = if (state.unsummarizedCount > 0) {
+                                    "Summarize (${state.unsummarizedCount} New)"
+                                } else {
+                                    "Up to Date"
+                                }
                                 Text(
-                                    text = "Summarize Emails (14-Day Batches)",
+                                    text = label,
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -575,47 +370,38 @@ fun EmailTrackingScreen(
                 }
             }
 
-            // Chronological Summaries Header
-            item(key = "chronological_summaries_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
+            // Summaries List (Latest Updates First)
+            if (state.summaries.isEmpty() && !state.isConnected) {
+                item(key = "empty_email_setup") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp, horizontal = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(
-                            text = "14-Day Summaries (${state.summaries.size})",
-                            color = palette.title,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            text = "Chronological order",
+                            text = "No Gmail accounts configured",
                             color = palette.subtext,
-                            fontSize = 11.sp,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
                         )
-                    }
-                    if (state.summaries.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
                         TextButton(
-                            onClick = { viewModel.clearAllSummaries() },
+                            onClick = { settingsPanelOpen = true },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
-                                .testTag("clear_email_summaries_button"),
+                                .testTag("open_email_settings_button"),
                         ) {
                             Text(
-                                text = "Clear",
-                                color = palette.delete,
-                                fontSize = 13.sp,
+                                text = "Configure",
+                                color = palette.accent,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                 }
-            }
-
-            if (state.summaries.isEmpty()) {
+            } else if (state.summaries.isEmpty()) {
                 item(key = "empty_email_summaries") {
                     Card(
                         shape = RoundedCornerShape(14.dp),
@@ -624,7 +410,7 @@ fun EmailTrackingScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "No 14-day summaries generated yet. Fetch emails and tap Summarize.",
+                            text = "No summaries yet. Tap Fetch, then Summarize.",
                             color = palette.subtext,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(16.dp),
@@ -632,6 +418,29 @@ fun EmailTrackingScreen(
                     }
                 }
             } else {
+                item(key = "summaries_section_label") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Summaries (${state.summaries.size})",
+                            color = palette.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "Latest first",
+                            color = palette.subtext,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
                 items(state.summaries, key = { "email_summary_${it.id}" }) { summary ->
                     EmailBatchSummaryCard(
                         summary = summary,
@@ -641,104 +450,72 @@ fun EmailTrackingScreen(
             }
 
             // Collapsed Stored Email Data Section
-            item(key = "collapsed_email_data_toggle") {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.card),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .clickable { isEmailDataExpanded = !isEmailDataExpanded }
-                        .testTag("toggle_email_data_section"),
-                ) {
-                    Row(
+            if (state.emails.isNotEmpty()) {
+                item(key = "collapsed_email_data_toggle") {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = palette.card),
+                        border = BorderStroke(1.dp, palette.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable { isEmailDataExpanded = !isEmailDataExpanded }
+                            .testTag("toggle_email_data_section"),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Stored Email Data (${state.emails.size})",
-                                color = palette.title,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = if (isEmailDataExpanded) "Tap to collapse" else "Collapsed • Tap to inspect emails",
-                                color = palette.subtext,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        Icon(
-                            imageVector = if (isEmailDataExpanded) {
-                                Icons.Filled.KeyboardArrowUp
-                            } else {
-                                Icons.Filled.KeyboardArrowDown
-                            },
-                            contentDescription = if (isEmailDataExpanded) "Collapse email data" else "Expand email data",
-                            tint = palette.subtext,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
-
-            if (isEmailDataExpanded) {
-                if (availableRuleEmails.size > 1 && state.emails.isNotEmpty()) {
-                    item(key = "email_data_filter_chips") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            EmailFilterChip(
-                                label = "All",
-                                selected = selectedRuleFilter == null,
-                                onClick = { selectedRuleFilter = null },
-                            )
-                            availableRuleEmails.forEach { addr ->
-                                val selected = selectedRuleFilter.equals(addr, ignoreCase = true)
-                                EmailFilterChip(
-                                    label = addr,
-                                    selected = selected,
-                                    onClick = { selectedRuleFilter = if (selected) null else addr },
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Stored Email Data (${state.emails.size})",
+                                    color = palette.title,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (isEmailDataExpanded) "Tap to collapse" else "Collapsed • Tap to inspect",
+                                    color = palette.subtext,
+                                    fontSize = 12.sp,
                                 )
                             }
+                            Icon(
+                                imageVector = if (isEmailDataExpanded) {
+                                    Icons.Filled.KeyboardArrowUp
+                                } else {
+                                    Icons.Filled.KeyboardArrowDown
+                                },
+                                contentDescription = if (isEmailDataExpanded) "Collapse email data" else "Expand email data",
+                                tint = palette.subtext,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
                 }
 
-                if (filteredEmails.isEmpty()) {
-                    item(key = "empty_stored_email_data") {
-                        Text(
-                            text = "No stored email messages.",
-                            color = palette.subtext,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                        )
-                    }
-                } else {
-                    if (state.emails.isNotEmpty()) {
-                        item(key = "clear_stored_emails_row") {
+                if (isEmailDataExpanded) {
+                    if (availableRuleEmails.size > 1) {
+                        item(key = "email_data_filter_chips") {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                TextButton(
-                                    onClick = { viewModel.clearAllStoredEmails() },
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("clear_stored_emails_button"),
-                                ) {
-                                    Text(
-                                        text = "Clear Stored Emails",
-                                        color = palette.delete,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
+                                EmailFilterChip(
+                                    label = "All",
+                                    selected = selectedRuleFilter == null,
+                                    onClick = { selectedRuleFilter = null },
+                                )
+                                availableRuleEmails.forEach { addr ->
+                                    val selected = selectedRuleFilter.equals(addr, ignoreCase = true)
+                                    EmailFilterChip(
+                                        label = addr,
+                                        selected = selected,
+                                        onClick = { selectedRuleFilter = if (selected) null else addr },
                                     )
                                 }
                             }
@@ -760,6 +537,31 @@ fun EmailTrackingScreen(
         }
     }
 
+    if (settingsPanelOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { settingsPanelOpen = false },
+            sheetState = sheetState,
+            containerColor = palette.card,
+            modifier = Modifier.testTag("email_tracker_settings_panel"),
+        ) {
+            EmailTrackerSettingsPanelContent(
+                state = state,
+                hasActivity = activity != null,
+                onDismissStatus = { viewModel.dismissStatus() },
+                onAddAccountClick = launchGoogleAccountPicker,
+                onToggleAccount = { viewModel.toggleSignedInAccount(it) },
+                onRemoveAccount = { viewModel.disconnectSignedInAccount(it.email) },
+                onAddFilterClick = { showAddEmailDialog = true },
+                onToggleRule = { viewModel.toggleTrackedEmail(it) },
+                onDeleteRule = { viewModel.deleteTrackedEmailRule(it.id) },
+                onClearSummaries = { viewModel.clearAllSummaries() },
+                onClearStoredEmails = { viewModel.clearAllStoredEmails() },
+                onClose = { settingsPanelOpen = false },
+            )
+        }
+    }
+
     if (showAddEmailDialog) {
         AddTrackedEmailDialog(
             onDismiss = { showAddEmailDialog = false },
@@ -769,6 +571,274 @@ fun EmailTrackingScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun EmailTrackerSettingsPanelContent(
+    state: EmailTrackingUiState,
+    hasActivity: Boolean,
+    onDismissStatus: () -> Unit,
+    onAddAccountClick: () -> Unit,
+    onToggleAccount: (SignedInGmailAccount) -> Unit,
+    onRemoveAccount: (SignedInGmailAccount) -> Unit,
+    onAddFilterClick: () -> Unit,
+    onToggleRule: (TrackedEmailRuleEntity) -> Unit,
+    onDeleteRule: (TrackedEmailRuleEntity) -> Unit,
+    onClearSummaries: () -> Unit,
+    onClearStoredEmails: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.88f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Settings",
+                color = palette.title,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_done),
+                    color = palette.accent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        HorizontalDivider(color = palette.border)
+
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (state.statusMessage != null) {
+                item(key = "panel_email_status") {
+                    AnimatedVisibility(visible = state.statusMessage != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.background)
+                                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = state.statusMessage.orEmpty(),
+                                color = palette.title,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                            IconButton(
+                                onClick = onDismissStatus,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = palette.subtext,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Gmail Accounts Section
+            item(key = "panel_gmail_accounts_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Gmail Accounts (${state.signedInAccounts.size})",
+                        color = palette.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    TextButton(
+                        onClick = onAddAccountClick,
+                        enabled = !state.isFetchingEmails && !state.isSummarizing && hasActivity,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("add_gmail_account_button"),
+                    ) {
+                        Text(
+                            text = "Add Account",
+                            color = palette.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            if (state.signedInAccounts.isEmpty()) {
+                item(key = "panel_empty_accounts") {
+                    Text(
+                        text = "None",
+                        color = palette.subtext,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            } else {
+                items(state.signedInAccounts, key = { "panel_acct_${it.email}" }) { account ->
+                    SignedInGmailAccountRow(
+                        account = account,
+                        enabled = !state.isFetchingEmails && !state.isSummarizing,
+                        onToggle = { onToggleAccount(account) },
+                        onRemove = { onRemoveAccount(account) },
+                    )
+                }
+            }
+
+            // Sender Filters Section
+            item(key = "panel_sender_filters_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Sender Filters (${state.rules.size})",
+                        color = palette.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    TextButton(
+                        onClick = onAddFilterClick,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("add_tracked_email_button"),
+                    ) {
+                        Text(
+                            text = "Add Filter",
+                            color = palette.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            if (state.rules.isEmpty()) {
+                item(key = "panel_empty_filters") {
+                    Text(
+                        text = "None (fetching inbox mails from active accounts)",
+                        color = palette.subtext,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            } else {
+                items(state.rules, key = { "panel_rule_${it.id}" }) { rule ->
+                    TrackedEmailRuleCard(
+                        rule = rule,
+                        onToggle = { onToggleRule(rule) },
+                        onDelete = { onDeleteRule(rule) },
+                    )
+                }
+            }
+
+            // Model & Clear Actions
+            item(key = "panel_email_maintenance") {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = palette.background),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Model",
+                                color = palette.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = state.activeGeminiModelId,
+                                color = palette.subtext,
+                                fontSize = 12.5.sp,
+                            )
+                        }
+
+                        if (state.summaries.isNotEmpty()) {
+                            HorizontalDivider(color = palette.border)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(onClick = onClearSummaries)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("clear_email_summaries_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Clear summaries (${state.summaries.size})",
+                                    color = palette.delete,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        if (state.emails.isNotEmpty()) {
+                            HorizontalDivider(color = palette.border)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(onClick = onClearStoredEmails)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("clear_stored_emails_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Clear stored emails (${state.emails.size})",
+                                    color = palette.delete,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
     }
 }
 
@@ -784,9 +854,9 @@ private fun SignedInGmailAccountRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(palette.secondarySurface)
+            .background(palette.background)
             .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 14.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -810,7 +880,7 @@ private fun SignedInGmailAccountRow(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = palette.accent,
                     uncheckedThumbColor = palette.subtext,
-                    uncheckedTrackColor = palette.card,
+                    uncheckedTrackColor = palette.secondarySurface,
                 ),
                 modifier = Modifier.testTag("toggle_gmail_account_${account.email}"),
             )
@@ -841,7 +911,7 @@ private fun TrackedEmailRuleCard(
     val palette = RemainderrTheme.palette
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = palette.card),
+        colors = CardDefaults.cardColors(containerColor = palette.background),
         border = BorderStroke(1.dp, palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -927,7 +997,7 @@ private fun EmailBatchSummaryCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 14.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -938,7 +1008,7 @@ private fun EmailBatchSummaryCard(
                     Text(
                         text = windowLabel,
                         color = palette.accent,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
@@ -1109,7 +1179,7 @@ private fun AddTrackedEmailDialog(
         containerColor = palette.card,
         title = {
             Text(
-                text = "Track Email Address",
+                text = "Add Sender Filter",
                 color = palette.title,
                 fontWeight = FontWeight.Bold,
             )

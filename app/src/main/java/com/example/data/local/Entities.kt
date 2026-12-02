@@ -187,6 +187,7 @@ data class TrackedEmailMessageEntity(
     val bodyText: String,
     val receivedAt: Long,
     val fetchedAt: Long = System.currentTimeMillis(),
+    val isSummarized: Boolean = false,
 )
 
 @Entity(tableName = "email_batch_summaries")
@@ -196,6 +197,48 @@ data class EmailBatchSummaryEntity(
     val batchEndMillis: Long,
     val trackedEmailsLabel: String,
     val emailCount: Int,
+    val summaryText: String,
+    val modelId: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "detected_exam_registrations")
+data class DetectedExamRegistrationEntity(
+    @PrimaryKey val id: String,
+    val examName: String,
+    val stream: String = "",
+    val examDate: String = "",
+    val deadlineDate: String = "",
+    val details: String = "",
+    val sourceGroup: String = "",
+    val sourceSummaryId: String = "",
+    val isAddedToExams: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "scheduled_ai_requests")
+data class ScheduledAiRequestEntity(
+    @PrimaryKey val id: String,
+    val queryPrompt: String,
+    val frequency: String = FREQ_WEEKLY,
+    val isEnabled: Boolean = true,
+    val lastRunAt: Long = 0L,
+    val nextRunAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val FREQ_WEEKLY = "WEEKLY"
+        const val FREQ_MONTHLY = "MONTHLY"
+    }
+}
+
+@Entity(tableName = "scheduled_ai_results")
+data class ScheduledAiResultEntity(
+    @PrimaryKey val id: String,
+    val requestId: String,
+    val queryPrompt: String,
+    val frequency: String = ScheduledAiRequestEntity.FREQ_WEEKLY,
+    val weekLabel: String,
     val summaryText: String,
     val modelId: String,
     val createdAt: Long = System.currentTimeMillis(),
