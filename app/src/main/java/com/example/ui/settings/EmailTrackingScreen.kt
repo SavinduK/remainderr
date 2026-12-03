@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,7 +54,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -184,7 +185,7 @@ fun EmailTrackingScreen(
             .background(palette.background)
             .statusBarsPadding(),
     ) {
-        // Minimal Header matching NotificationTrackingScreen
+        // Minimal Header matching Scheduled AI / NotificationTrackingScreen
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,24 +203,102 @@ fun EmailTrackingScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
-                onClick = { settingsPanelOpen = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("email_tracker_settings_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = "Email tracking settings",
-                    tint = if (!state.isConnected) palette.subtext else palette.accent,
-                    modifier = Modifier.size(22.dp),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val fetchEnabled = state.isConnected &&
+                    !state.isFetchingEmails &&
+                    !state.isSummarizing &&
+                    activity != null &&
+                    state.signedInAccounts.any { it.isEnabled }
+                IconButton(
+                    onClick = {
+                        activity?.let { act ->
+                            viewModel.fetchEmailsAcrossEnabledAccounts(act)
+                        }
+                    },
+                    enabled = fetchEnabled,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("fetch_gmail_emails_button"),
+                ) {
+                    if (state.isFetchingEmails) {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Fetch emails",
+                            tint = if (fetchEnabled) palette.accent else palette.accent.copy(alpha = 0.4f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                val summarizeEnabled = state.isConnected &&
+                    !state.isSummarizing &&
+                    !state.isFetchingEmails &&
+                    state.unsummarizedCount > 0
+                IconButton(
+                    onClick = { viewModel.summarize14DayBatches() },
+                    enabled = summarizeEnabled,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("summarize_emails_button"),
+                ) {
+                    if (state.isSummarizing) {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        BadgedBox(
+                            badge = {
+                                if (state.unsummarizedCount > 0) {
+                                    Badge(
+                                        containerColor = palette.accent,
+                                        contentColor = Color.White,
+                                    ) {
+                                        Text(
+                                            text = if (state.unsummarizedCount > 99) "99+" else state.unsummarizedCount.toString(),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Summarize new emails",
+                                tint = if (summarizeEnabled) palette.accent else palette.accent.copy(alpha = 0.4f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { settingsPanelOpen = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("email_tracker_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = "Email tracking settings",
+                        tint = if (!state.isConnected) palette.subtext else palette.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.weight(1f),
         ) {
             // Optional Status Banner
@@ -255,116 +334,6 @@ fun EmailTrackingScreen(
                                 tint = palette.subtext,
                                 modifier = Modifier.size(18.dp),
                             )
-                        }
-                    }
-                }
-            }
-
-            // Minimal Action Row (Fetch & Summarize New)
-            if (state.isConnected) {
-                item(key = "email_quick_actions") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                activity?.let { act ->
-                                    viewModel.fetchEmailsAcrossEnabledAccounts(act)
-                                }
-                            },
-                            enabled = !state.isFetchingEmails &&
-                                !state.isSummarizing &&
-                                activity != null &&
-                                state.signedInAccounts.any { it.isEnabled },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("fetch_gmail_emails_button"),
-                        ) {
-                            if (state.isFetchingEmails) {
-                                CircularProgressIndicator(
-                                    color = palette.accent,
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Fetching...",
-                                    color = palette.accent,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Fetch",
-                                    color = palette.accent,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = { viewModel.summarize14DayBatches() },
-                            enabled = !state.isSummarizing &&
-                                !state.isFetchingEmails &&
-                                state.unsummarizedCount > 0,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1.25f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("summarize_emails_button"),
-                        ) {
-                            if (state.isSummarizing) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Summarizing...",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                val label = if (state.unsummarizedCount > 0) {
-                                    "Summarize (${state.unsummarizedCount} New)"
-                                } else {
-                                    "Up to Date"
-                                }
-                                Text(
-                                    text = label,
-                                    color = Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
                         }
                     }
                 }
@@ -418,29 +387,6 @@ fun EmailTrackingScreen(
                     }
                 }
             } else {
-                item(key = "summaries_section_label") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Summaries (${state.summaries.size})",
-                            color = palette.title,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            text = "Latest first",
-                            color = palette.subtext,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-
                 items(state.summaries, key = { "email_summary_${it.id}" }) { summary ->
                     EmailBatchSummaryCard(
                         summary = summary,
@@ -982,14 +928,21 @@ private fun EmailBatchSummaryCard(
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    val windowLabel = remember(summary.batchStartMillis, summary.batchEndMillis) {
-        formatBatchWindow(summary.batchStartMillis, summary.batchEndMillis)
+    val parsed = remember(summary.summaryText) {
+        val rawLines = summary.summaryText.lines().dropWhile { it.isBlank() }
+        val titleLine = rawLines.getOrNull(0)?.trim().orEmpty()
+        val subtitleLine = rawLines.getOrNull(1)?.trim().orEmpty()
+        val bodyLines = rawLines.drop(2).dropWhile { it.isBlank() }
+        Triple(titleLine, subtitleLine, bodyLines)
     }
+    val titleLine = parsed.first
+    val subtitleLine = parsed.second
+    val bodyLines = parsed.third
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = palette.card),
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(1.dp, palette.border.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("email_batch_summary_card_${summary.id}"),
@@ -997,27 +950,43 @@ private fun EmailBatchSummaryCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 14.dp),
+                .padding(20.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = windowLabel,
-                        color = palette.accent,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                    Text(
-                        text = "${summary.emailCount} email(s) • ${summary.trackedEmailsLabel}",
-                        color = palette.subtext,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accent.copy(alpha = 0.16f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Summary",
+                            color = palette.accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (subtitleLine.isNotEmpty()) {
+                        Text(
+                            text = subtitleLine,
+                            color = palette.subtext,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onDelete,
@@ -1032,15 +1001,52 @@ private fun EmailBatchSummaryCard(
                 }
             }
 
-            HorizontalDivider(color = palette.border, modifier = Modifier.padding(end = 10.dp, bottom = 10.dp))
+            if (titleLine.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = titleLine,
+                    color = palette.title,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 22.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
-            Text(
-                text = summary.summaryText,
-                color = palette.title,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(end = 10.dp),
-            )
+            if (bodyLines.isNotEmpty()) {
+                val nonEmptyLines = remember(bodyLines) { bodyLines.filter { it.isNotBlank() } }
+                nonEmptyLines.forEachIndexed { index, rawLine ->
+                    val line = rawLine.trim()
+                    val isBullet = line.startsWith("•") ||
+                        line.startsWith("- ") ||
+                        line.startsWith("* ") ||
+                        line.startsWith("– ")
+                    val isMarkdownHeading = line.startsWith("#")
+                    val normalizedHeading = line.trimStart('#').trim()
+                    val isAllCapsHeading = !isBullet &&
+                        normalizedHeading.any { it.isLetter() } &&
+                        normalizedHeading == normalizedHeading.uppercase(Locale.US)
+                    val isColonHeading = !isBullet &&
+                        normalizedHeading.endsWith(":") &&
+                        normalizedHeading.length <= 60
+                    val isHeading = isMarkdownHeading || isAllCapsHeading || isColonHeading
+
+                    val topSpace = when {
+                        isHeading -> if (index == 0) 10.dp else 14.dp
+                        isBullet -> 10.dp
+                        else -> if (index == 0) 8.dp else 6.dp
+                    }
+                    Spacer(modifier = Modifier.height(topSpace))
+                    Text(
+                        text = if (isMarkdownHeading) normalizedHeading else line,
+                        color = if (isHeading) palette.title.copy(alpha = 0.92f) else palette.text,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (isHeading) FontWeight.Bold else FontWeight.Normal,
+                        lineHeight = 20.sp,
+                    )
+                }
+            }
         }
     }
 }
@@ -1263,12 +1269,4 @@ private fun formatEmailTimestamp(epochMillis: Long): String {
     val zone = ZoneId.systemDefault()
     val dateTime = Instant.ofEpochMilli(epochMillis).atZone(zone)
     return dateTime.format(DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US))
-}
-
-private fun formatBatchWindow(startMillis: Long, endMillis: Long): String {
-    val zone = ZoneId.systemDefault()
-    val fmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
-    val start = Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate().format(fmt)
-    val end = Instant.ofEpochMilli(endMillis).atZone(zone).toLocalDate().format(fmt)
-    return "$start – $end"
 }

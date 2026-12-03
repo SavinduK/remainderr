@@ -1,6 +1,8 @@
 package com.example.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,8 +29,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +47,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +91,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,7 +122,6 @@ fun NotificationTrackingScreen(
     var settingsPanelOpen by rememberSaveable { mutableStateOf(false) }
     var addGroupDialogOpen by remember { mutableStateOf(false) }
     var addAppDialogOpen by remember { mutableStateOf(false) }
-    var confirmClearSourceType by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedGroupFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAppFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -313,12 +324,7 @@ fun NotificationTrackingScreen(
                 onAddAppClick = { addAppDialogOpen = true },
                 onToggleRule = { viewModel.toggleRule(it) },
                 onDeleteRule = { viewModel.deleteRule(it.id) },
-                onClearGroupMessages = {
-                    confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_GROUP
-                },
-                onClearAppMessages = {
-                    confirmClearSourceType = TrackedUpdateRuleEntity.RULE_TYPE_APP
-                },
+                onRestoreRule = { viewModel.restoreRule(it) },
                 onClose = { settingsPanelOpen = false },
             )
         }
@@ -345,44 +351,6 @@ fun NotificationTrackingScreen(
             },
         )
     }
-
-    confirmClearSourceType?.let { sourceType ->
-        val isGroup = sourceType == TrackedUpdateRuleEntity.RULE_TYPE_GROUP
-        val count = if (isGroup) state.groupUpdates.size else state.appUpdates.size
-        AlertDialog(
-            onDismissRequest = { confirmClearSourceType = null },
-            containerColor = palette.card,
-            title = {
-                Text(
-                    text = if (isGroup) "Clear group messages?" else "Clear app messages?",
-                    color = palette.title,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Text(
-                    text = "Remove $count saved message(s)?",
-                    color = palette.subtext,
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClearSourceType = null }) {
-                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmClearSourceType = null
-                        viewModel.clearSectionUpdates(sourceType)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.delete),
-                ) {
-                    Text("Clear", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
-    }
 }
 
 @Composable
@@ -397,274 +365,282 @@ private fun NotificationTrackerSettingsPanelContent(
     onAddAppClick: () -> Unit,
     onToggleRule: (TrackedUpdateRuleEntity) -> Unit,
     onDeleteRule: (TrackedUpdateRuleEntity) -> Unit,
-    onClearGroupMessages: () -> Unit,
-    onClearAppMessages: () -> Unit,
+    onRestoreRule: (TrackedUpdateRuleEntity) -> Unit,
     onClose: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    var isGroupsEditMode by rememberSaveable { mutableStateOf(false) }
+    var isAppsEditMode by rememberSaveable { mutableStateOf(false) }
 
-    Column(
+    val handleDeleteWithUndo: (TrackedUpdateRuleEntity) -> Unit = { rule ->
+        onDeleteRule(rule)
+        val itemLabel = rule.groupName.ifBlank { rule.appName }
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = "Removed $itemLabel",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onRestoreRule(rule)
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight(0.88f),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Settings",
-                color = palette.title,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            TextButton(
-                onClick = onClose,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.action_done),
-                    color = palette.accent,
-                    fontWeight = FontWeight.Bold,
+                    text = "Settings",
+                    color = palette.title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
                 )
+                TextButton(
+                    onClick = onClose,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_done),
+                        color = palette.accent,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
-        }
 
-        HorizontalDivider(color = palette.border)
+            HorizontalDivider(color = palette.border)
 
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            if (state.statusMessage != null) {
-                item(key = "panel_status_feedback") {
-                    AnimatedVisibility(visible = state.statusMessage != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.background)
-                                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = state.statusMessage.orEmpty(),
-                                color = palette.title,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            )
-                            IconButton(
-                                onClick = onDismissStatus,
-                                modifier = Modifier.size(48.dp),
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (state.statusMessage != null) {
+                    item(key = "panel_status_feedback") {
+                        AnimatedVisibility(visible = state.statusMessage != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.background)
+                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                    .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = palette.subtext,
-                                    modifier = Modifier.size(18.dp),
+                                Text(
+                                    text = state.statusMessage.orEmpty(),
+                                    color = palette.title,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                IconButton(
+                                    onClick = onDismissStatus,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = palette.subtext,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Notification Access & Cleanup Options
+                item(key = "panel_system_and_cleanup") {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = palette.background),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(onClick = onOpenSystemNotificationAccess)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag(
+                                        if (hasNotificationAccess) {
+                                            "settings_notification_access_active"
+                                        } else {
+                                            "settings_grant_notification_access_button"
+                                        },
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Notification access",
+                                    color = palette.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (hasNotificationAccess) "Allowed" else "Enable",
+                                    color = if (hasNotificationAccess) palette.taskGreen else palette.taskRed,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+
+                            HorizontalDivider(color = palette.border)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Auto-clear monthly",
+                                    color = palette.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Switch(
+                                    checked = state.autoClearMonthly,
+                                    onCheckedChange = onToggleAutoClearMonthly,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = palette.accent,
+                                        uncheckedThumbColor = palette.subtext,
+                                        uncheckedTrackColor = palette.secondarySurface,
+                                    ),
+                                    modifier = Modifier.testTag("auto_clear_monthly_switch"),
+                                )
+                            }
+
+                            HorizontalDivider(color = palette.border)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(onClick = onRemoveDuplicatesNow)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("remove_duplicate_notifications_button"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Remove duplicates",
+                                    color = palette.accent,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // Notification Access & Cleanup Options
-            item(key = "panel_system_and_cleanup") {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.background),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .clickable(onClick = onOpenSystemNotificationAccess)
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                .testTag(
-                                    if (hasNotificationAccess) {
-                                        "settings_notification_access_active"
-                                    } else {
-                                        "settings_grant_notification_access_button"
-                                    },
-                                ),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Notification access",
-                                color = palette.title,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = if (hasNotificationAccess) "Allowed" else "Enable",
-                                color = if (hasNotificationAccess) palette.taskGreen else palette.taskRed,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-
-                        HorizontalDivider(color = palette.border)
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Auto-clear monthly",
-                                color = palette.title,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Switch(
-                                checked = state.autoClearMonthly,
-                                onCheckedChange = onToggleAutoClearMonthly,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = palette.accent,
-                                    uncheckedThumbColor = palette.subtext,
-                                    uncheckedTrackColor = palette.secondarySurface,
-                                ),
-                                modifier = Modifier.testTag("auto_clear_monthly_switch"),
-                            )
-                        }
-
-                        HorizontalDivider(color = palette.border)
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .clickable(onClick = onRemoveDuplicatesNow)
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                .testTag("remove_duplicate_notifications_button"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Remove duplicates",
-                                color = palette.accent,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Tracked Groups
-            item(key = "panel_tracked_groups_header") {
-                SectionActionHeader(
-                    title = "Tracked Groups",
-                    actionLabel = "Add",
-                    buttonTag = "add_tracked_group_button",
-                    onActionClick = onAddGroupClick,
-                )
-            }
-
-            if (state.groupRules.isEmpty()) {
-                item(key = "panel_empty_groups") {
-                    Text(
-                        text = "None",
-                        color = palette.subtext,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                // Tracked Groups
+                item(key = "panel_tracked_groups_header") {
+                    SectionActionHeader(
+                        title = "Tracked Groups",
+                        isEditing = isGroupsEditMode,
+                        editButtonTag = "edit_tracked_groups_button",
+                        addButtonTag = "add_tracked_group_button",
+                        onToggleEdit = { isGroupsEditMode = !isGroupsEditMode },
+                        onAddClick = onAddGroupClick,
                     )
                 }
-            } else {
-                items(state.groupRules, key = { "panel_group_rule_${it.id}" }) { rule ->
-                    TrackedRuleRow(
-                        title = rule.groupName,
-                        subtitle = rule.appName,
-                        isEnabled = rule.isEnabled,
-                        onToggle = { onToggleRule(rule) },
-                        onDelete = { onDeleteRule(rule) },
-                    )
-                }
-            }
 
-            if (state.groupUpdates.isNotEmpty()) {
-                item(key = "panel_clear_group_messages") {
-                    TextButton(
-                        onClick = onClearGroupMessages,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("clear_group_updates_button"),
-                    ) {
+                if (state.groupRules.isEmpty()) {
+                    item(key = "panel_empty_groups") {
                         Text(
-                            text = "Clear group messages (${state.groupUpdates.size})",
-                            color = palette.delete,
+                            text = "None",
+                            color = palette.subtext,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                } else {
+                    items(state.groupRules, key = { "panel_group_rule_${it.id}" }) { rule ->
+                        TrackedRuleRow(
+                            ruleId = rule.id,
+                            title = rule.groupName,
+                            subtitle = rule.appName,
+                            isEnabled = rule.isEnabled,
+                            isEditing = isGroupsEditMode,
+                            onToggle = { onToggleRule(rule) },
+                            onDelete = { handleDeleteWithUndo(rule) },
                         )
                     }
                 }
-            }
 
-            // Tracked Apps
-            item(key = "panel_tracked_apps_header") {
-                SectionActionHeader(
-                    title = "Tracked Apps",
-                    actionLabel = "Add",
-                    buttonTag = "add_tracked_app_button",
-                    onActionClick = onAddAppClick,
-                )
-            }
-
-            if (state.appRules.isEmpty()) {
-                item(key = "panel_empty_apps") {
-                    Text(
-                        text = "None",
-                        color = palette.subtext,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                // Tracked Apps
+                item(key = "panel_tracked_apps_header") {
+                    SectionActionHeader(
+                        title = "Tracked Apps",
+                        isEditing = isAppsEditMode,
+                        editButtonTag = "edit_tracked_apps_button",
+                        addButtonTag = "add_tracked_app_button",
+                        onToggleEdit = { isAppsEditMode = !isAppsEditMode },
+                        onAddClick = onAddAppClick,
                     )
                 }
-            } else {
-                items(state.appRules, key = { "panel_app_rule_${it.id}" }) { rule ->
-                    TrackedRuleRow(
-                        title = rule.appName,
-                        subtitle = null,
-                        isEnabled = rule.isEnabled,
-                        onToggle = { onToggleRule(rule) },
-                        onDelete = { onDeleteRule(rule) },
-                    )
-                }
-            }
 
-            if (state.appUpdates.isNotEmpty()) {
-                item(key = "panel_clear_app_messages") {
-                    TextButton(
-                        onClick = onClearAppMessages,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("clear_app_updates_button"),
-                    ) {
+                if (state.appRules.isEmpty()) {
+                    item(key = "panel_empty_apps") {
                         Text(
-                            text = "Clear app messages (${state.appUpdates.size})",
-                            color = palette.delete,
+                            text = "None",
+                            color = palette.subtext,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                } else {
+                    items(state.appRules, key = { "panel_app_rule_${it.id}" }) { rule ->
+                        TrackedRuleRow(
+                            ruleId = rule.id,
+                            title = rule.appName,
+                            subtitle = null,
+                            isEnabled = rule.isEnabled,
+                            isEditing = isAppsEditMode,
+                            onToggle = { onToggleRule(rule) },
+                            onDelete = { handleDeleteWithUndo(rule) },
                         )
                     }
                 }
-            }
 
-            item { Spacer(modifier = Modifier.height(16.dp)) }
+                item { Spacer(modifier = Modifier.height(16.dp)) }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = palette.secondarySurface,
+                contentColor = palette.title,
+                actionColor = palette.accent,
+                shape = RoundedCornerShape(14.dp),
+            )
         }
     }
 }
@@ -705,9 +681,11 @@ private fun EmptyNotificationsState(
 @Composable
 private fun SectionActionHeader(
     title: String,
-    actionLabel: String,
-    buttonTag: String,
-    onActionClick: () -> Unit,
+    isEditing: Boolean,
+    editButtonTag: String,
+    addButtonTag: String,
+    onToggleEdit: () -> Unit,
+    onAddClick: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
     Row(
@@ -723,27 +701,44 @@ private fun SectionActionHeader(
             fontSize = 15.sp,
             fontWeight = FontWeight.ExtraBold,
         )
-        TextButton(
-            onClick = onActionClick,
-            modifier = Modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .testTag(buttonTag),
-        ) {
-            Text(
-                text = actionLabel,
-                color = palette.accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onToggleEdit,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag(editButtonTag),
+            ) {
+                Icon(
+                    imageVector = if (isEditing) Icons.Filled.Check else Icons.Filled.Edit,
+                    contentDescription = if (isEditing) "Done editing $title" else "Edit $title",
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onAddClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag(addButtonTag),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Add to $title",
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun TrackedRuleRow(
+    ruleId: String,
     title: String,
     subtitle: String?,
     isEnabled: Boolean,
+    isEditing: Boolean,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -757,7 +752,7 @@ private fun TrackedRuleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -785,27 +780,42 @@ private fun TrackedRuleRow(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(
-                    checked = isEnabled,
-                    onCheckedChange = { onToggle() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accent,
-                        uncheckedThumbColor = palette.subtext,
-                        uncheckedTrackColor = palette.secondarySurface,
-                    ),
-                )
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp),
+            Crossfade(
+                targetState = isEditing,
+                animationSpec = tween(durationMillis = 180),
+                label = "tracked_rule_action_swap",
+            ) { editing ->
+                Box(
+                    modifier = Modifier.defaultMinSize(minWidth = 52.dp, minHeight = 48.dp),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Delete rule",
-                        tint = palette.delete,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (editing) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_tracked_rule_$ruleId"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete $title",
+                                tint = palette.delete,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    } else {
+                        Switch(
+                            checked = isEnabled,
+                            onCheckedChange = { onToggle() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = palette.accent,
+                                uncheckedThumbColor = palette.subtext,
+                                uncheckedTrackColor = palette.secondarySurface,
+                            ),
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
                 }
             }
         }

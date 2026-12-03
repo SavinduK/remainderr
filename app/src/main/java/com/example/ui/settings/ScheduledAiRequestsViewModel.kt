@@ -145,6 +145,32 @@ class ScheduledAiRequestsViewModel(
         }
     }
 
+    fun updateRequest(
+        existing: ScheduledAiRequestEntity,
+        queryPrompt: String,
+        frequency: String,
+    ) {
+        val clean = queryPrompt.trim()
+        if (clean.isEmpty()) {
+            setStatus("Enter a search request prompt first.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val normalizedFreq = if (frequency == ScheduledAiRequestEntity.FREQ_MONTHLY) {
+                ScheduledAiRequestEntity.FREQ_MONTHLY
+            } else {
+                ScheduledAiRequestEntity.FREQ_WEEKLY
+            }
+            val updated = existing.copy(
+                queryPrompt = clean,
+                frequency = normalizedFreq,
+            )
+            repository.saveScheduledAiRequest(updated)
+            refreshTick.value += 1
+            setStatus("Scheduled search updated.", isError = false)
+        }
+    }
+
     fun toggleRequestEnabled(request: ScheduledAiRequestEntity) {
         viewModelScope.launch {
             repository.toggleScheduledAiRequestEnabled(request.id, request.isEnabled)

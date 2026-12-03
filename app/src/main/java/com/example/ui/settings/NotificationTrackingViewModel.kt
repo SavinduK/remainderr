@@ -213,6 +213,12 @@ class NotificationTrackingViewModel(
         }
     }
 
+    fun restoreRule(rule: TrackedUpdateRuleEntity) {
+        viewModelScope.launch {
+            repository.saveTrackedUpdateRule(rule)
+        }
+    }
+
     fun deleteUpdate(id: String) {
         viewModelScope.launch {
             repository.deleteAcademicUpdate(id)

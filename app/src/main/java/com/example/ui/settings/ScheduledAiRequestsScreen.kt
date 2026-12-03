@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -35,7 +36,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -101,7 +101,8 @@ fun ScheduledAiRequestsScreen(
     }
 
     var manageSheetOpen by rememberSaveable { mutableStateOf(false) }
-    var addDialogOpen by remember { mutableStateOf(false) }
+    var requestDialogOpen by remember { mutableStateOf(false) }
+    var editingRequest by remember { mutableStateOf<ScheduledAiRequestEntity?>(null) }
 
     Column(
         modifier = modifier
@@ -134,18 +135,65 @@ fun ScheduledAiRequestsScreen(
                     fontWeight = FontWeight.Medium,
                 )
             }
-            IconButton(
-                onClick = { manageSheetOpen = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("scheduled_ai_manage_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = "Manage scheduled searches",
-                    tint = palette.accent,
-                    modifier = Modifier.size(22.dp),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val canAdd = state.requests.size < state.maxRequests
+                IconButton(
+                    onClick = {
+                        editingRequest = null
+                        requestDialogOpen = true
+                    },
+                    enabled = canAdd,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("add_scheduled_ai_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "New scheduled search",
+                        tint = if (canAdd) palette.accent else palette.accent.copy(alpha = 0.4f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                val canRunDue = !state.isRunning &&
+                    state.requests.isNotEmpty() &&
+                    state.weeklyRunsUsed < state.maxWeeklyRuns
+                IconButton(
+                    onClick = { viewModel.runDueNow() },
+                    enabled = canRunDue,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("run_due_scheduled_ai_button"),
+                ) {
+                    if (state.isRunning && state.runningRequestId == null) {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "Run due scheduled searches",
+                            tint = if (canRunDue) palette.accent else palette.accent.copy(alpha = 0.4f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { manageSheetOpen = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("scheduled_ai_manage_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = "Manage scheduled searches",
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 
@@ -187,75 +235,6 @@ fun ScheduledAiRequestsScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                    }
-                }
-            }
-
-            // Compact Quick Actions Row
-            item(key = "scheduled_ai_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = { addDialogOpen = true },
-                        enabled = state.requests.size < state.maxRequests,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("add_scheduled_ai_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "New Request",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = { viewModel.runDueNow() },
-                        enabled = !state.isRunning && state.requests.isNotEmpty() &&
-                            state.weeklyRunsUsed < state.maxWeeklyRuns,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("run_due_scheduled_ai_button"),
-                    ) {
-                        if (state.isRunning && state.runningRequestId == null) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Run Due",
-                            color = palette.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
                     }
                 }
             }
@@ -308,7 +287,7 @@ fun ScheduledAiRequestsScreen(
                             color = palette.subtext,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                         )
                     }
                     items(group.results, key = { it.id }) { result ->
@@ -346,7 +325,7 @@ fun ScheduledAiRequestsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             text = "Schedules & Limits",
                             color = palette.title,
@@ -354,20 +333,40 @@ fun ScheduledAiRequestsScreen(
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Text(
-                            text = "Max ${state.maxRequests} schedules · ${state.weeklyRunsUsed}/${state.maxWeeklyRuns} weekly runs · ${state.activeModelId}",
+                            text = "Max ${state.maxRequests} schedules · ${state.weeklyRunsUsed}/${state.maxWeeklyRuns} weekly runs",
                             color = palette.subtext,
                             fontSize = 12.sp,
                         )
                     }
-                    IconButton(
-                        onClick = { manageSheetOpen = false },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close schedules panel",
-                            tint = palette.subtext,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val canAdd = state.requests.size < state.maxRequests
+                        IconButton(
+                            onClick = {
+                                editingRequest = null
+                                requestDialogOpen = true
+                            },
+                            enabled = canAdd,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("sheet_add_scheduled_ai_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add schedule",
+                                tint = if (canAdd) palette.accent else palette.accent.copy(alpha = 0.4f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { manageSheetOpen = false },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close schedules panel",
+                                tint = palette.subtext,
+                            )
+                        }
                     }
                 }
 
@@ -385,53 +384,36 @@ fun ScheduledAiRequestsScreen(
                                 isRunningThis = state.isRunning && state.runningRequestId == req.id,
                                 canRun = !state.isRunning && state.weeklyRunsUsed < state.maxWeeklyRuns,
                                 onToggle = { viewModel.toggleRequestEnabled(req) },
+                                onEdit = {
+                                    editingRequest = req
+                                    requestDialogOpen = true
+                                },
                                 onRunNow = { viewModel.runNow(req.id) },
                                 onDelete = { viewModel.deleteRequest(req.id) },
                             )
                         }
                     }
                 }
-
-                HorizontalDivider(color = palette.border)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    TextButton(
-                        onClick = { viewModel.clearAllResults() },
-                        enabled = state.weeklyDigests.isNotEmpty(),
-                    ) {
-                        Text(
-                            text = "Clear Digests",
-                            color = if (state.weeklyDigests.isNotEmpty()) palette.delete else palette.subtext,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Button(
-                        onClick = { addDialogOpen = true },
-                        enabled = state.requests.size < state.maxRequests,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                    ) {
-                        Text(
-                            text = "Add Schedule",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
             }
         }
     }
 
-    if (addDialogOpen) {
-        AddScheduledRequestDialog(
-            onDismiss = { addDialogOpen = false },
+    if (requestDialogOpen) {
+        val target = editingRequest
+        ScheduledRequestEditorDialog(
+            initialRequest = target,
+            onDismiss = {
+                requestDialogOpen = false
+                editingRequest = null
+            },
             onSave = { prompt, freq ->
-                viewModel.addRequest(prompt, freq)
-                addDialogOpen = false
+                if (target != null) {
+                    viewModel.updateRequest(target, prompt, freq)
+                } else {
+                    viewModel.addRequest(prompt, freq)
+                }
+                requestDialogOpen = false
+                editingRequest = null
             },
         )
     }
@@ -535,6 +517,7 @@ private fun ScheduledRequestManageRow(
     isRunningThis: Boolean,
     canRun: Boolean,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onRunNow: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -595,6 +578,19 @@ private fun ScheduledRequestManageRow(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("edit_scheduled_ai_${request.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = "Edit schedule",
+                    tint = palette.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             TextButton(onClick = onDelete) {
                 Text("Remove", color = palette.delete, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
@@ -631,20 +627,25 @@ private fun ScheduledRequestManageRow(
 }
 
 @Composable
-private fun AddScheduledRequestDialog(
+private fun ScheduledRequestEditorDialog(
+    initialRequest: ScheduledAiRequestEntity?,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    var prompt by remember { mutableStateOf("") }
-    var frequency by remember { mutableStateOf(ScheduledAiRequestEntity.FREQ_WEEKLY) }
+    var prompt by remember(initialRequest?.id) {
+        mutableStateOf(initialRequest?.queryPrompt.orEmpty())
+    }
+    var frequency by remember(initialRequest?.id) {
+        mutableStateOf(initialRequest?.frequency ?: ScheduledAiRequestEntity.FREQ_WEEKLY)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.card,
         title = {
             Text(
-                text = "New Scheduled Search",
+                text = if (initialRequest != null) "Edit Scheduled Search" else "New Scheduled Search",
                 color = palette.title,
                 fontWeight = FontWeight.Bold,
             )

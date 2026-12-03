@@ -251,17 +251,16 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val navigateToMainTab: (MainTab) -> Unit = { tab ->
-                    if (tab == MainTab.SETTINGS &&
-                        activeTab == MainTab.SETTINGS &&
-                        destination?.hasRoute<SettingsRoute>() != true
-                    ) {
-                        if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
-                            navController.navigate(SettingsRoute) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+                    if (tab == MainTab.SETTINGS) {
+                        if (destination?.hasRoute<SettingsRoute>() != true) {
+                            if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
+                                navController.navigate(SettingsRoute) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = false
                                 }
-                                launchSingleTop = true
-                                restoreState = true
                             }
                         }
                     } else {
