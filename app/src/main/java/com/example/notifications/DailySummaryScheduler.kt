@@ -5,10 +5,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.glance.appwidget.updateAll
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TrackedUpdateRuleEntity
+import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -180,6 +182,9 @@ object DailySummaryCoordinator {
                 }
                 runCatching {
                     ExamRegistrationDetector.scanSummary(appContext, entity)
+                }
+                runCatching {
+                    RemainderrWidget().updateAll(appContext)
                 }
                 DailySummaryOutcome.Created(entity)
             },

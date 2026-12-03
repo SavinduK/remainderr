@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.NoteEntity
-import com.example.data.local.SecureConfigStore
 import com.example.data.repository.RemainderrRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,12 +22,10 @@ data class NotesUiState(
     val activeTab: NotesTab = NotesTab.ALL,
     val selectedCategory: String? = null,
     val searchQuery: String = "",
-    val hideCompletedNotes: Boolean = false,
 )
 
 class NotesViewModel(
     private val repository: RemainderrRepository,
-    private val secureConfigStore: SecureConfigStore,
 ) : ViewModel() {
 
     private val activeTab = MutableStateFlow(NotesTab.ALL)
@@ -45,9 +42,8 @@ class NotesViewModel(
         activeTab,
         selectedCategory,
         searchQuery,
-        secureConfigStore.hideCompletedNotesFlow,
-    ) { tab, selCat, query, hideCompleted ->
-        FilterParams(tab = tab, selectedCategory = selCat, searchQuery = query, hideCompleted = hideCompleted)
+    ) { tab, selCat, query ->
+        FilterParams(tab = tab, selectedCategory = selCat, searchQuery = query)
     }
 
     val uiState: StateFlow<NotesUiState> = combine(
@@ -58,7 +54,7 @@ class NotesViewModel(
         val filtered = notes
             .filter { note ->
                 val matchesTab = when (params.tab) {
-                    NotesTab.ALL -> !params.hideCompleted || !note.isCompleted
+                    NotesTab.ALL -> !note.isCompleted
                     NotesTab.CATEGORIES -> params.selectedCategory != null && note.category == params.selectedCategory
                 }
                 val q = params.searchQuery.trim().lowercase()
@@ -78,14 +74,11 @@ class NotesViewModel(
             activeTab = params.tab,
             selectedCategory = params.selectedCategory,
             searchQuery = params.searchQuery,
-            hideCompletedNotes = params.hideCompleted,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = NotesUiState(
-            hideCompletedNotes = secureConfigStore.isHideCompletedNotes(),
-        ),
+        initialValue = NotesUiState(),
     )
 
     fun setTab(tab: NotesTab) {
@@ -122,6 +115,7 @@ class NotesViewModel(
     }
 
     fun deleteCategory(name: String) {
+        if (name.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)) return
         if (selectedCategory.value == name) {
             selectedCategory.value = null
         }
@@ -142,6 +136,8 @@ class NotesViewModel(
         }
         viewModelScope.launch {
             val existing = existingId?.let { repository.getNoteById(it) }
+            val resolvedCategory = existing?.category?.trim()?.takeIf { it.isNotEmpty() }
+                ?: RemainderrRepository.OTHER_CATEGORY
             val entity = NoteEntity(
                 id = existingId ?: System.currentTimeMillis().toString(),
                 title = "",
@@ -149,7 +145,7 @@ class NotesViewModel(
                 createdAt = Instant.now().toString(),
                 isFavorite = existing?.isFavorite ?: false,
                 isCompleted = isCompleted ?: existing?.isCompleted ?: false,
-                category = existing?.category,
+                category = resolvedCategory,
             )
             repository.saveNote(entity)
             onDone()
@@ -160,16 +156,14 @@ class NotesViewModel(
         val tab: NotesTab,
         val selectedCategory: String?,
         val searchQuery: String,
-        val hideCompleted: Boolean,
     )
 
     class Factory(
         private val repository: RemainderrRepository,
-        private val secureConfigStore: SecureConfigStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return NotesViewModel(repository, secureConfigStore) as T
+            return NotesViewModel(repository) as T
         }
     }
 }

@@ -42,7 +42,6 @@ data class SettingsUiState(
     val availableGeminiModels: List<GeminiModelOption> = GeminiNotificationSummarizer.defaultMiniModels25,
     val isLoadingGeminiModels: Boolean = false,
     val geminiStatusMessage: String? = null,
-    val hideCompletedNotes: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -73,7 +72,6 @@ class SettingsViewModel(
                 geminiApiKeyInput = savedGeminiKey,
                 isGeminiKeySaved = savedGeminiKey.isNotBlank(),
                 selectedGeminiModelId = savedModelId,
-                hideCompletedNotes = secureConfigStore.isHideCompletedNotes(),
             )
         }
     }
@@ -356,11 +354,6 @@ class SettingsViewModel(
 
     fun dismissAlert() {
         _uiState.update { it.copy(alertTitle = null, alertMessage = null) }
-    }
-
-    fun setHideCompletedNotes(hide: Boolean) {
-        secureConfigStore.setHideCompletedNotes(hide)
-        _uiState.update { it.copy(hideCompletedNotes = hide) }
     }
 
     fun onGeminiApiKeyChanged(value: String) {

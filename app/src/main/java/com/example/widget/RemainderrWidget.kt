@@ -7,17 +7,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.appwidget.updateAll
 import androidx.glance.background
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -27,16 +41,27 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
+import com.example.R
+import com.example.RemainderrApplication
+import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
+import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.SecureConfigStore
 import com.example.data.local.TaskEntity
+import com.example.notifications.AcademicSummaryBuilder
+import com.example.notifications.DailySummaryCoordinator
+import com.example.notifications.DailySummaryOutcome
 import com.example.ui.exams.ExamCalculations
 import com.example.ui.exams.ExamCardTone
 import kotlinx.coroutines.Dispatchers
@@ -55,23 +80,59 @@ private data class WidgetExamSummary(
     val pillColor: Color,
 )
 
+private data class InitialWidgetSnapshot(
+    val tasks: List<TaskEntity>,
+    val registrations: List<ExamRegistrationEntity>,
+    val academicSummaries: List<AcademicSummaryEntity>,
+    val emailSummaries: List<EmailBatchSummaryEntity>,
+)
+
 class RemainderrWidget : GlanceAppWidget() {
+
+    companion object {
+        const val PAGE_TASKS = 0
+        const val PAGE_MSG_SUMMARIES = 1
+        const val PAGE_EMAIL_SUMMARIES = 2
+        const val PAGE_COUNT = 3
+
+        val KEY_WIDGET_PAGE = intPreferencesKey("widget_page")
+        val KEY_IS_REFRESHING = booleanPreferencesKey("widget_is_refreshing")
+        val KEY_REFRESH_STATUS = stringPreferencesKey("widget_refresh_status")
+        val PARAM_TARGET_PAGE = ActionParameters.Key<Int>("target_page")
+    }
+
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val db = AppDatabase.getInstance(context)
-        val (initialTasks, initialRegistrations) = withContext(Dispatchers.IO) {
-            db.taskDao().getAllOnce() to db.examRegistrationDao().getAllOnce()
+        val initial = withContext(Dispatchers.IO) {
+            InitialWidgetSnapshot(
+                tasks = db.taskDao().getAllOnce(),
+                registrations = db.examRegistrationDao().getAllOnce(),
+                academicSummaries = db.academicSummaryDao().getAllOnce(),
+                emailSummaries = db.emailBatchSummaryDao().getAllOnce(),
+            )
         }
 
         provideContent {
-            val allTasks by db.taskDao().observeAll().collectAsState(initial = initialTasks)
-            val registrations by db.examRegistrationDao().observeAll().collectAsState(initial = initialRegistrations)
+            val prefs = currentState<Preferences>()
+            val rawPage = prefs[KEY_WIDGET_PAGE] ?: PAGE_TASKS
+            val currentPage = ((rawPage % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT
+            val isRefreshing = prefs[KEY_IS_REFRESHING] ?: false
+            val refreshStatus = prefs[KEY_REFRESH_STATUS].orEmpty()
+
+            val allTasks by db.taskDao().observeAll().collectAsState(initial = initial.tasks)
+            val registrations by db.examRegistrationDao().observeAll().collectAsState(initial = initial.registrations)
+            val academicSummaries by db.academicSummaryDao().observeAll().collectAsState(initial = initial.academicSummaries)
+            val emailSummaries by db.emailBatchSummaryDao().observeAll().collectAsState(initial = initial.emailSummaries)
 
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
 
-            val topPinnedTask = allTasks
-                .filter { it.isPinned }
+            val headerTask = allTasks.firstOrNull { it.isHeaderPinned }
+
+            val normalPinnedTasks = allTasks
+                .filter { it.isPinned && !it.isHeaderPinned }
                 .sortedWith(
                     compareBy<TaskEntity>(
                         { it.completed },
@@ -80,11 +141,10 @@ class RemainderrWidget : GlanceAppWidget() {
                         { it.title.lowercase(Locale.US) },
                     ),
                 )
-                .firstOrNull()
 
-            val visibleTasks = allTasks
+            val dailyTasks = allTasks
                 .filter { task ->
-                    !task.isPinned && parseTaskLocalDate(task.date, zone) == today
+                    !task.isPinned && !task.isHeaderPinned && parseTaskLocalDate(task.date, zone) == today
                 }
                 .sortedWith(
                     compareBy<TaskEntity>(
@@ -94,13 +154,29 @@ class RemainderrWidget : GlanceAppWidget() {
                     ),
                 )
 
+            val combinedTasks = normalPinnedTasks + dailyTasks
+
+            val latestMsgSummaries = academicSummaries
+                .filter { it.id.startsWith("daily_gemini_") || it.id.startsWith("gemini_") }
+                .sortedByDescending { maxOf(it.windowEndMillis, it.createdAt) }
+                .take(8)
+
+            val latestEmailSummaries = emailSummaries
+                .sortedByDescending { maxOf(it.batchEndMillis, it.createdAt) }
+                .take(8)
+
             val examSummary = buildExamSummary(registrations, today)
 
-            WidgetContent(
+            WidgetRoot(
+                currentPage = currentPage,
                 today = today,
-                topPinnedTask = topPinnedTask,
-                tasks = visibleTasks,
+                headerTask = headerTask,
+                tasks = combinedTasks,
                 examSummary = examSummary,
+                msgSummaries = latestMsgSummaries,
+                emailSummaries = latestEmailSummaries,
+                isRefreshing = isRefreshing,
+                refreshStatus = refreshStatus,
                 zone = zone,
             )
         }
@@ -150,9 +226,66 @@ class RemainderrWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun WidgetContent(
+    private fun WidgetRoot(
+        currentPage: Int,
         today: LocalDate,
-        topPinnedTask: TaskEntity?,
+        headerTask: TaskEntity?,
+        tasks: List<TaskEntity>,
+        examSummary: WidgetExamSummary,
+        msgSummaries: List<AcademicSummaryEntity>,
+        emailSummaries: List<EmailBatchSummaryEntity>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+        zone: ZoneId,
+    ) {
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .cornerRadius(20.dp)
+                .background(Color(0x5C0A0A0E))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .defaultWeight(),
+            ) {
+                when (currentPage) {
+                    PAGE_MSG_SUMMARIES -> MsgSummariesPage(
+                        summaries = msgSummaries,
+                        isRefreshing = isRefreshing,
+                        refreshStatus = refreshStatus,
+                        zone = zone,
+                    )
+                    PAGE_EMAIL_SUMMARIES -> EmailSummariesPage(
+                        summaries = emailSummaries,
+                        isRefreshing = isRefreshing,
+                        refreshStatus = refreshStatus,
+                        zone = zone,
+                    )
+                    else -> TasksPage(
+                        today = today,
+                        headerTask = headerTask,
+                        tasks = tasks,
+                        examSummary = examSummary,
+                        zone = zone,
+                    )
+                }
+            }
+
+            Spacer(modifier = GlanceModifier.height(8.dp))
+
+            WidgetBottomNavBar(
+                currentPage = currentPage,
+                isRefreshing = isRefreshing,
+            )
+        }
+    }
+
+    @Composable
+    private fun TasksPage(
+        today: LocalDate,
+        headerTask: TaskEntity?,
         tasks: List<TaskEntity>,
         examSummary: WidgetExamSummary,
         zone: ZoneId,
@@ -161,14 +294,8 @@ class RemainderrWidget : GlanceAppWidget() {
             .format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
             .uppercase(Locale.ENGLISH)
 
-        Column(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .cornerRadius(20.dp)
-                .background(Color(0x5C0A0A0E))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            // Minimal Header: Today's date + Light faded green pinned task pill (left of exam) + Exam label
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            // Header: Today's date + optional light green Header-pinned task pill + Exam label
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -194,11 +321,11 @@ class RemainderrWidget : GlanceAppWidget() {
                     )
                 }
 
-                if (topPinnedTask != null) {
-                    val pinnedDateLabel = parseTaskLocalDate(topPinnedTask.date, zone)
+                if (headerTask != null) {
+                    val pinnedDateLabel = parseTaskLocalDate(headerTask.date, zone)
                         ?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
                         ?.uppercase(Locale.ENGLISH)
-                        ?: topPinnedTask.date.take(10)
+                        ?: headerTask.date.take(10)
 
                     Spacer(modifier = GlanceModifier.width(6.dp))
 
@@ -211,10 +338,10 @@ class RemainderrWidget : GlanceAppWidget() {
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            text = "$pinnedDateLabel • ${topPinnedTask.title}",
+                            text = "$pinnedDateLabel • ${headerTask.title}",
                             style = TextStyle(
                                 color = ColorProvider(
-                                    if (topPinnedTask.completed) Color(0x99DCFCE7) else Color(0xFFE6FFEF),
+                                    if (headerTask.completed) Color(0x99DCFCE7) else Color(0xFFE6FFEF),
                                 ),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -248,7 +375,7 @@ class RemainderrWidget : GlanceAppWidget() {
             }
 
             if (tasks.isEmpty()) {
-                val emptyText = if (topPinnedTask != null && parseTaskLocalDate(topPinnedTask.date, zone) == today) {
+                val emptyText = if (headerTask != null && parseTaskLocalDate(headerTask.date, zone) == today) {
                     "No other tasks today"
                 } else {
                     "No tasks today"
@@ -281,27 +408,39 @@ class RemainderrWidget : GlanceAppWidget() {
                             modifier = GlanceModifier
                                 .fillMaxWidth()
                                 .clickable(actionStartActivity<MainActivity>())
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (item.isPinned) {
+                                Image(
+                                    provider = ImageProvider(R.drawable.ic_widget_pin),
+                                    contentDescription = "Pinned",
+                                    colorFilter = ColorFilter.tint(
+                                        ColorProvider(if (item.completed) Color(0x778FB8FF) else Color(0xFF8FB8FF)),
+                                    ),
+                                    modifier = GlanceModifier.size(13.dp),
+                                )
+                                Spacer(modifier = GlanceModifier.width(6.dp))
+                            }
+
                             Text(
                                 text = item.title,
                                 style = TextStyle(
                                     color = ColorProvider(titleColor),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (item.isPinned) FontWeight.Bold else FontWeight.Medium,
                                 ),
                                 modifier = GlanceModifier.defaultWeight(),
                                 maxLines = 1,
                             )
 
-                            Spacer(modifier = GlanceModifier.width(12.dp))
+                            Spacer(modifier = GlanceModifier.width(10.dp))
 
                             Text(
                                 text = timeText,
                                 style = TextStyle(
                                     color = ColorProvider(timeColor),
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Normal,
                                     textAlign = TextAlign.End,
                                 ),
@@ -311,6 +450,431 @@ class RemainderrWidget : GlanceAppWidget() {
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun MsgSummariesPage(
+        summaries: List<AcademicSummaryEntity>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+        zone: ZoneId,
+    ) {
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            SummaryPageHeader(
+                title = "MSG UPDATES",
+                pillColor = Color(0x663A86FF),
+                titleColor = Color(0xFFDCEBFF),
+                isRefreshing = isRefreshing,
+                refreshStatus = refreshStatus,
+            )
+
+            if (summaries.isEmpty()) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(actionStartActivity<MainActivity>()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No message summaries yet.\nTap Refresh to summarize new updates.",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = GlanceModifier.fillMaxSize(),
+                ) {
+                    items(summaries) { item ->
+                        val rangeLabel = AcademicSummaryBuilder.formatWindowRangeLabel(
+                            windowStartMillis = item.windowStartMillis,
+                            windowEndMillis = item.windowEndMillis,
+                            zone = zone,
+                        )
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .cornerRadius(12.dp)
+                                    .background(Color(0x28FFFFFF))
+                                    .clickable(actionStartActivity<MainActivity>())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = GlanceModifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = rangeLabel,
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xFF93C5FD)),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        modifier = GlanceModifier.defaultWeight(),
+                                        maxLines = 1,
+                                    )
+                                    Spacer(modifier = GlanceModifier.width(6.dp))
+                                    Text(
+                                        text = "${item.messageCount} msgs",
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xB8FFFFFF)),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (item.groupSummary.isNotBlank()) {
+                                    Text(
+                                        text = item.groupSummary,
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xCCFFFFFF)),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(modifier = GlanceModifier.height(4.dp))
+                                Text(
+                                    text = item.summaryText,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color.White),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    maxLines = 7,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun EmailSummariesPage(
+        summaries: List<EmailBatchSummaryEntity>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+        zone: ZoneId,
+    ) {
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            SummaryPageHeader(
+                title = "EMAIL BRIEFS",
+                pillColor = Color(0x5516402B),
+                titleColor = Color(0xFF7CF0A8),
+                isRefreshing = isRefreshing,
+                refreshStatus = refreshStatus,
+            )
+
+            if (summaries.isEmpty()) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(actionStartActivity<MainActivity>()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No email summaries yet.\nFetch mails in Settings → Email Tracking, then tap Refresh.",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = GlanceModifier.fillMaxSize(),
+                ) {
+                    items(summaries) { item ->
+                        val windowLabel = formatEmailWindowLabel(
+                            startMillis = item.batchStartMillis,
+                            endMillis = item.batchEndMillis,
+                            zone = zone,
+                        )
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .cornerRadius(12.dp)
+                                    .background(Color(0x28FFFFFF))
+                                    .clickable(actionStartActivity<MainActivity>())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = GlanceModifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = windowLabel,
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xFF7CF0A8)),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        modifier = GlanceModifier.defaultWeight(),
+                                        maxLines = 1,
+                                    )
+                                    Spacer(modifier = GlanceModifier.width(6.dp))
+                                    Text(
+                                        text = "${item.emailCount} mails",
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xB8FFFFFF)),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (item.trackedEmailsLabel.isNotBlank()) {
+                                    Text(
+                                        text = item.trackedEmailsLabel,
+                                        style = TextStyle(
+                                            color = ColorProvider(Color(0xCCFFFFFF)),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(modifier = GlanceModifier.height(4.dp))
+                                Text(
+                                    text = item.summaryText,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color.White),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    maxLines = 7,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SummaryPageHeader(
+        title: String,
+        pillColor: Color,
+        titleColor: Color,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+    ) {
+        Row(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = GlanceModifier
+                    .cornerRadius(10.dp)
+                    .background(pillColor)
+                    .clickable(actionStartActivity<MainActivity>())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = TextStyle(
+                        color = ColorProvider(titleColor),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+            }
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            val statusLabel = when {
+                isRefreshing -> "Refreshing…"
+                refreshStatus.isNotBlank() -> refreshStatus
+                else -> ""
+            }
+            Text(
+                text = statusLabel,
+                style = TextStyle(
+                    color = ColorProvider(Color(0xA8FFFFFF)),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                modifier = GlanceModifier.defaultWeight(),
+                maxLines = 1,
+            )
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            Row(
+                modifier = GlanceModifier
+                    .cornerRadius(12.dp)
+                    .background(Color(0x38FFFFFF))
+                    .clickable(actionRunCallback<RefreshWidgetSummariesAction>())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_refresh),
+                    contentDescription = "Refresh summaries",
+                    colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
+                    modifier = GlanceModifier.size(13.dp),
+                )
+                Spacer(modifier = GlanceModifier.width(4.dp))
+                Text(
+                    text = if (isRefreshing) "…" else "Refresh",
+                    style = TextStyle(
+                        color = ColorProvider(Color.White),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun WidgetBottomNavBar(
+        currentPage: Int,
+        isRefreshing: Boolean,
+    ) {
+        val prevPage = (currentPage - 1 + PAGE_COUNT) % PAGE_COUNT
+        val nextPage = (currentPage + 1) % PAGE_COUNT
+
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = GlanceModifier
+                    .cornerRadius(10.dp)
+                    .background(Color(0x30FFFFFF))
+                    .clickable(
+                        actionRunCallback<SwitchWidgetPageAction>(
+                            actionParametersOf(PARAM_TARGET_PAGE to prevPage),
+                        ),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_chevron_left),
+                    contentDescription = "Previous widget screen",
+                    colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
+                    modifier = GlanceModifier.size(15.dp),
+                )
+            }
+
+            Spacer(modifier = GlanceModifier.defaultWeight())
+
+            PageTabChip(
+                label = "Tasks",
+                selected = currentPage == PAGE_TASKS,
+                targetPage = PAGE_TASKS,
+            )
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            PageTabChip(
+                label = "Msgs",
+                selected = currentPage == PAGE_MSG_SUMMARIES,
+                targetPage = PAGE_MSG_SUMMARIES,
+            )
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            PageTabChip(
+                label = "Emails",
+                selected = currentPage == PAGE_EMAIL_SUMMARIES,
+                targetPage = PAGE_EMAIL_SUMMARIES,
+            )
+
+            Spacer(modifier = GlanceModifier.defaultWeight())
+
+            if (currentPage == PAGE_TASKS) {
+                Box(
+                    modifier = GlanceModifier
+                        .cornerRadius(10.dp)
+                        .background(Color(0x28FFFFFF))
+                        .clickable(actionRunCallback<RefreshWidgetSummariesAction>())
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_widget_refresh),
+                        contentDescription = if (isRefreshing) "Refreshing summaries" else "Refresh summaries",
+                        colorFilter = ColorFilter.tint(ColorProvider(Color(0xDDFFFFFF))),
+                        modifier = GlanceModifier.size(14.dp),
+                    )
+                }
+                Spacer(modifier = GlanceModifier.width(6.dp))
+            }
+
+            Box(
+                modifier = GlanceModifier
+                    .cornerRadius(10.dp)
+                    .background(Color(0x30FFFFFF))
+                    .clickable(
+                        actionRunCallback<SwitchWidgetPageAction>(
+                            actionParametersOf(PARAM_TARGET_PAGE to nextPage),
+                        ),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_chevron_right),
+                    contentDescription = "Next widget screen",
+                    colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
+                    modifier = GlanceModifier.size(15.dp),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun PageTabChip(
+        label: String,
+        selected: Boolean,
+        targetPage: Int,
+    ) {
+        Box(
+            modifier = GlanceModifier
+                .cornerRadius(10.dp)
+                .background(if (selected) Color(0x883A86FF) else Color(0x22FFFFFF))
+                .clickable(
+                    actionRunCallback<SwitchWidgetPageAction>(
+                        actionParametersOf(PARAM_TARGET_PAGE to targetPage),
+                    ),
+                )
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = TextStyle(
+                    color = ColorProvider(if (selected) Color.White else Color(0xB8FFFFFF)),
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
         }
     }
 
@@ -359,6 +923,84 @@ class RemainderrWidget : GlanceAppWidget() {
             end != null -> end.format(timeFmt)
             else -> null
         }
+    }
+
+    private fun formatEmailWindowLabel(
+        startMillis: Long,
+        endMillis: Long,
+        zone: ZoneId,
+    ): String {
+        val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+        val start = Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate().format(fmt)
+        val end = Instant.ofEpochMilli(endMillis).atZone(zone).toLocalDate().format(fmt)
+        return if (start == end) start else "$start – $end"
+    }
+}
+
+class SwitchWidgetPageAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val target = parameters[RemainderrWidget.PARAM_TARGET_PAGE] ?: RemainderrWidget.PAGE_TASKS
+        val clamped = ((target % RemainderrWidget.PAGE_COUNT) + RemainderrWidget.PAGE_COUNT) % RemainderrWidget.PAGE_COUNT
+        updateAppWidgetState(context, glanceId) { prefs ->
+            prefs[RemainderrWidget.KEY_WIDGET_PAGE] = clamped
+        }
+        RemainderrWidget().update(context, glanceId)
+    }
+}
+
+class RefreshWidgetSummariesAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        updateAppWidgetState(context, glanceId) { prefs ->
+            prefs[RemainderrWidget.KEY_IS_REFRESHING] = true
+        }
+        RemainderrWidget().update(context, glanceId)
+
+        val statusNote = withContext(Dispatchers.IO) {
+            var createdAny = false
+            val msgOutcome = runCatching {
+                DailySummaryCoordinator.generateDailySummaryIfNeeded(
+                    context = context.applicationContext,
+                    forceManual = true,
+                )
+            }.getOrNull()
+            if (msgOutcome is DailySummaryOutcome.Created) {
+                createdAny = true
+            }
+
+            val app = context.applicationContext as? RemainderrApplication
+            val db = AppDatabase.getInstance(context.applicationContext)
+            val config = SecureConfigStore(context.applicationContext)
+            if (app != null && config.getGeminiApiKey().isNotBlank()) {
+                val hasUnsummarizedEmails = runCatching {
+                    db.trackedEmailMessageDao().getAllOnce().any { !it.isSummarized }
+                }.getOrDefault(false)
+                if (hasUnsummarizedEmails) {
+                    val emailRes = runCatching {
+                        app.container.gmailTrackingManager.summarizeIn14DayBatches()
+                    }.getOrNull()
+                    if (emailRes?.isSuccess == true && (emailRes.getOrNull()?.batchesGenerated ?: 0) > 0) {
+                        createdAny = true
+                    }
+                }
+            }
+
+            val timeLabel = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+            if (createdAny) "New • $timeLabel" else "Synced $timeLabel"
+        }
+
+        updateAppWidgetState(context, glanceId) { prefs ->
+            prefs[RemainderrWidget.KEY_IS_REFRESHING] = false
+            prefs[RemainderrWidget.KEY_REFRESH_STATUS] = statusNote
+        }
+        RemainderrWidget().updateAll(context)
     }
 }
 

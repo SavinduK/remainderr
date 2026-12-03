@@ -108,6 +108,12 @@ class TasksViewModel(
         }
     }
 
+    fun toggleHeaderPin(task: TaskEntity) {
+        viewModelScope.launch {
+            repository.setTaskHeaderPinned(task.id, !task.isHeaderPinned)
+        }
+    }
+
     fun requestDelete(id: String) {
         deleteTargetId.value = id
     }
@@ -131,6 +137,7 @@ class TasksViewModel(
         startTime: LocalTime?,
         endTime: LocalTime?,
         isPinned: Boolean = false,
+        isHeaderPinned: Boolean = false,
     ) {
         val zone = ZoneId.systemDefault()
         val dateIso = date.atStartOfDay(zone).toInstant().toString()
@@ -147,9 +154,39 @@ class TasksViewModel(
             endTime = endIso,
             createdDate = Instant.now().toString(),
             isPinned = isPinned,
+            isHeaderPinned = isHeaderPinned,
         )
         viewModelScope.launch {
             repository.addTask(task)
+        }
+    }
+
+    fun updateTask(
+        existing: TaskEntity,
+        title: String,
+        description: String,
+        date: LocalDate,
+        startTime: LocalTime?,
+        endTime: LocalTime?,
+        isPinned: Boolean,
+        isHeaderPinned: Boolean,
+    ) {
+        val zone = ZoneId.systemDefault()
+        val dateIso = date.atStartOfDay(zone).toInstant().toString()
+        val startIso = startTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
+        val endIso = endTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
+
+        val updated = existing.copy(
+            title = title.trim(),
+            description = description.trim(),
+            date = dateIso,
+            startTime = startIso,
+            endTime = endIso,
+            isPinned = isPinned,
+            isHeaderPinned = isHeaderPinned,
+        )
+        viewModelScope.launch {
+            repository.updateTask(updated)
         }
     }
 

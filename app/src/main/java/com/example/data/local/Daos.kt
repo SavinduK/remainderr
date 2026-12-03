@@ -26,6 +26,12 @@ interface TaskDao {
     @Query("UPDATE tasks SET isPinned = :isPinned WHERE id = :id")
     suspend fun updatePinned(id: String, isPinned: Boolean)
 
+    @Query("UPDATE tasks SET isHeaderPinned = 0 WHERE isHeaderPinned = 1")
+    suspend fun clearAllHeaderPinned()
+
+    @Query("UPDATE tasks SET isHeaderPinned = :isHeaderPinned WHERE id = :id")
+    suspend fun updateHeaderPinned(id: String, isHeaderPinned: Boolean)
+
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -100,6 +106,12 @@ interface NoteDao {
 
     @Query("UPDATE notes SET category = NULL WHERE category = :category")
     suspend fun clearCategoryFromNotes(category: String)
+
+    @Query("UPDATE notes SET category = :fallback WHERE category IS NULL OR trim(category) = ''")
+    suspend fun assignCategoryToUngrouped(fallback: String)
+
+    @Query("UPDATE notes SET category = :fallback WHERE category = :deletedCategory")
+    suspend fun reassignCategoryNotes(deletedCategory: String, fallback: String)
 
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteById(id: String)

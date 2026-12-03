@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -65,7 +67,7 @@ import java.util.Locale
 @Composable
 fun AddTaskScreen(
     onBack: () -> Unit,
-    onSave: (title: String, description: String, date: LocalDate, startTime: LocalTime?, endTime: LocalTime?, isPinned: Boolean) -> Unit,
+    onSave: (title: String, description: String, date: LocalDate, startTime: LocalTime?, endTime: LocalTime?, isPinned: Boolean, isHeaderPinned: Boolean) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
     val context = LocalContext.current
@@ -76,6 +78,7 @@ fun AddTaskScreen(
     var startTime by remember { mutableStateOf<LocalTime?>(null) }
     var endTime by remember { mutableStateOf<LocalTime?>(null) }
     var isPinned by remember { mutableStateOf(false) }
+    var isHeaderPinned by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val openDatePicker = {
@@ -111,7 +114,7 @@ fun AddTaskScreen(
                 validationError = "Invalid Time" to "End time must be after start time"
             }
             else -> {
-                onSave(title, description, date, startTime, endTime, isPinned)
+                onSave(title, description, date, startTime, endTime, isPinned, isHeaderPinned)
                 onBack()
             }
         }
@@ -311,6 +314,62 @@ fun AddTaskScreen(
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = palette.accent,
+                        uncheckedThumbColor = palette.subtext,
+                        uncheckedTrackColor = palette.background,
+                    ),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(palette.card)
+                    .border(
+                        1.dp,
+                        if (isHeaderPinned) palette.taskGreen.copy(alpha = 0.65f) else palette.border,
+                        RoundedCornerShape(15.dp),
+                    )
+                    .testTag("header_pin_task_toggle")
+                    .clickable { isHeaderPinned = !isHeaderPinned }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isHeaderPinned) Icons.Filled.Flag else Icons.Outlined.Flag,
+                        contentDescription = "Widget header label",
+                        tint = if (isHeaderPinned) palette.taskGreen else palette.subtext,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Widget Header (Green Label)",
+                            color = palette.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Only one task can appear in the widget header pill",
+                            color = palette.subtext,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Switch(
+                    checked = isHeaderPinned,
+                    onCheckedChange = { isHeaderPinned = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = palette.taskGreen,
                         uncheckedThumbColor = palette.subtext,
                         uncheckedTrackColor = palette.background,
                     ),

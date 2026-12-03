@@ -38,7 +38,8 @@ class RemainderrRepository(
     private val db: AppDatabase,
 ) {
     companion object {
-        val defaultNoteCategories = listOf("Work", "Personal", "Ideas", "To-Do")
+        const val OTHER_CATEGORY = "Other"
+        val defaultNoteCategories = listOf("Work", "Personal", "Ideas", "To-Do", OTHER_CATEGORY)
     }
 
     // --- TASKS ---
@@ -47,14 +48,37 @@ class RemainderrRepository(
     suspend fun getTasksOnce(): List<TaskEntity> = db.taskDao().getAllOnce()
 
     suspend fun addTask(task: TaskEntity) {
-        db.taskDao().insert(task)
+        if (task.isHeaderPinned) {
+            db.withTransaction {
+                db.taskDao().clearAllHeaderPinned()
+                db.taskDao().insert(task)
+            }
+        } else {
+            db.taskDao().insert(task)
+        }
+        refreshWidget()
+    }
+
+    suspend fun updateTask(task: TaskEntity) {
+        if (task.isHeaderPinned) {
+            db.withTransaction {
+                db.taskDao().clearAllHeaderPinned()
+                db.taskDao().insert(task)
+            }
+        } else {
+            db.taskDao().insert(task)
+        }
         refreshWidget()
     }
 
     suspend fun addTasks(tasks: List<TaskEntity>) {
         if (tasks.isEmpty()) return
         db.withTransaction {
-            db.taskDao().insertAll(tasks)
+            val normalized = normalizeSingleHeaderPinned(tasks)
+            if (normalized.any { it.isHeaderPinned }) {
+                db.taskDao().clearAllHeaderPinned()
+            }
+            db.taskDao().insertAll(normalized)
         }
         refreshWidget()
     }
@@ -69,17 +93,44 @@ class RemainderrRepository(
         refreshWidget()
     }
 
+    suspend fun setTaskHeaderPinned(id: String, enable: Boolean) {
+        db.withTransaction {
+            db.taskDao().clearAllHeaderPinned()
+            if (enable) {
+                db.taskDao().updateHeaderPinned(id, true)
+            }
+        }
+        refreshWidget()
+    }
+
     suspend fun deleteTask(id: String) {
         db.taskDao().deleteById(id)
         refreshWidget()
     }
 
     suspend fun replaceTasks(tasks: List<TaskEntity>) {
+        val normalized = normalizeSingleHeaderPinned(tasks)
         db.withTransaction {
             db.taskDao().deleteAll()
-            if (tasks.isNotEmpty()) db.taskDao().insertAll(tasks)
+            if (normalized.isNotEmpty()) db.taskDao().insertAll(normalized)
         }
         refreshWidget()
+    }
+
+    private fun normalizeSingleHeaderPinned(tasks: List<TaskEntity>): List<TaskEntity> {
+        var foundHeader = false
+        return tasks.map { task ->
+            if (task.isHeaderPinned) {
+                if (!foundHeader) {
+                    foundHeader = true
+                    task
+                } else {
+                    task.copy(isHeaderPinned = false)
+                }
+            } else {
+                task
+            }
+        }
     }
 
     suspend fun refreshWidget() {
@@ -133,23 +184,32 @@ class RemainderrRepository(
     suspend fun getCategoriesOnce(): List<String> = db.categoryDao().getAllOnce().map { it.name }
 
     suspend fun ensureDefaultCategories() {
-        if (db.categoryDao().getAllOnce().isEmpty()) {
-            db.categoryDao().insertAll(
-                defaultNoteCategories.mapIndexed { index, name ->
-                    CategoryEntity(name = name, sortOrder = index)
-                },
-            )
+        db.withTransaction {
+            val existing = db.categoryDao().getAllOnce()
+            if (existing.isEmpty()) {
+                db.categoryDao().insertAll(
+                    defaultNoteCategories.mapIndexed { index, name ->
+                        CategoryEntity(name = name, sortOrder = index)
+                    },
+                )
+            } else if (existing.none { it.name.equals(OTHER_CATEGORY, ignoreCase = true) }) {
+                val maxOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                db.categoryDao().insert(CategoryEntity(name = OTHER_CATEGORY, sortOrder = maxOrder))
+            }
+            db.noteDao().assignCategoryToUngrouped(OTHER_CATEGORY)
         }
     }
 
     suspend fun getNoteById(id: String): NoteEntity? = db.noteDao().getById(id)
 
     suspend fun saveNote(note: NoteEntity) {
-        db.noteDao().insert(note)
+        val resolvedCategory = note.category?.trim()?.takeIf { it.isNotEmpty() } ?: OTHER_CATEGORY
+        db.noteDao().insert(note.copy(category = resolvedCategory))
     }
 
     suspend fun setNoteCategory(noteId: String, category: String) {
-        db.noteDao().updateCategory(noteId, category)
+        val resolved = category.trim().ifEmpty { OTHER_CATEGORY }
+        db.noteDao().updateCategory(noteId, resolved)
     }
 
     suspend fun toggleNoteCompleted(noteId: String, currentCompleted: Boolean) {
@@ -161,29 +221,51 @@ class RemainderrRepository(
     }
 
     suspend fun addCategory(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
         val current = db.categoryDao().getAllOnce()
-        if (current.none { it.name == name }) {
-            db.categoryDao().insert(CategoryEntity(name = name, sortOrder = current.size))
+        if (current.none { it.name.equals(trimmed, ignoreCase = true) }) {
+            val nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            db.categoryDao().insert(CategoryEntity(name = trimmed, sortOrder = nextOrder))
         }
     }
 
     suspend fun deleteCategory(name: String) {
-        db.categoryDao().deleteByName(name)
-        db.noteDao().clearCategoryFromNotes(name)
+        if (name.equals(OTHER_CATEGORY, ignoreCase = true)) return
+        db.withTransaction {
+            val current = db.categoryDao().getAllOnce()
+            val otherName = current.firstOrNull { it.name.equals(OTHER_CATEGORY, ignoreCase = true) }?.name
+                ?: OTHER_CATEGORY.also {
+                    val nextOrder = (current.maxOfOrNull { c -> c.sortOrder } ?: -1) + 1
+                    db.categoryDao().insert(CategoryEntity(name = it, sortOrder = nextOrder))
+                }
+            db.categoryDao().deleteByName(name)
+            db.noteDao().reassignCategoryNotes(name, otherName)
+        }
     }
 
     suspend fun replaceNotesAndCategories(notes: List<NoteEntity>, categories: List<String>) {
+        val normalizedCategories = buildList<String> {
+            categories.map { it.trim() }.filter { it.isNotEmpty() }.forEach { cat ->
+                if (none { it.equals(cat, ignoreCase = true) }) add(cat)
+            }
+            if (none { it.equals(OTHER_CATEGORY, ignoreCase = true) }) add(OTHER_CATEGORY)
+        }
+        val otherCatName = normalizedCategories.firstOrNull { it.equals(OTHER_CATEGORY, ignoreCase = true) }
+            ?: OTHER_CATEGORY
+        val normalizedNotes = notes.map { note ->
+            val cat = note.category?.trim()?.takeIf { it.isNotEmpty() } ?: otherCatName
+            note.copy(category = cat)
+        }
         db.withTransaction {
             db.noteDao().deleteAll()
-            if (notes.isNotEmpty()) db.noteDao().insertAll(notes)
-            if (categories.isNotEmpty()) {
-                db.categoryDao().deleteAll()
-                db.categoryDao().insertAll(
-                    categories.distinct().mapIndexed { index, name ->
-                        CategoryEntity(name = name, sortOrder = index)
-                    },
-                )
-            }
+            if (normalizedNotes.isNotEmpty()) db.noteDao().insertAll(normalizedNotes)
+            db.categoryDao().deleteAll()
+            db.categoryDao().insertAll(
+                normalizedCategories.mapIndexed { index, name ->
+                    CategoryEntity(name = name, sortOrder = index)
+                },
+            )
         }
     }
 
@@ -395,19 +477,23 @@ class RemainderrRepository(
 
     suspend fun saveAcademicSummary(summary: AcademicSummaryEntity) {
         db.academicSummaryDao().insert(summary)
+        refreshWidget()
     }
 
     suspend fun saveAcademicSummaries(summaries: List<AcademicSummaryEntity>) {
         if (summaries.isEmpty()) return
         db.academicSummaryDao().insertAll(summaries)
+        refreshWidget()
     }
 
     suspend fun deleteAcademicSummary(id: String) {
         db.academicSummaryDao().deleteById(id)
+        refreshWidget()
     }
 
     suspend fun clearAllAcademicSummaries() {
         db.academicSummaryDao().deleteAll()
+        refreshWidget()
     }
 
     suspend fun replaceAcademicSummaries(summaries: List<AcademicSummaryEntity>) {
@@ -415,6 +501,7 @@ class RemainderrRepository(
             db.academicSummaryDao().deleteAll()
             if (summaries.isNotEmpty()) db.academicSummaryDao().insertAll(summaries)
         }
+        refreshWidget()
     }
 
     // --- EMAIL TRACKING & 14-DAY SUMMARIES (DEVICE-LOCAL ONLY, NEVER SYNCED TO DRIVE) ---
@@ -465,15 +552,18 @@ class RemainderrRepository(
 
     suspend fun saveEmailBatchSummary(summary: EmailBatchSummaryEntity) {
         db.emailBatchSummaryDao().insert(summary)
+        refreshWidget()
     }
 
     suspend fun saveEmailBatchSummaries(summaries: List<EmailBatchSummaryEntity>) {
         if (summaries.isEmpty()) return
         db.emailBatchSummaryDao().insertAll(summaries)
+        refreshWidget()
     }
 
     suspend fun deleteEmailBatchSummary(id: String) {
         db.emailBatchSummaryDao().deleteById(id)
+        refreshWidget()
     }
 
     suspend fun clearAllEmailBatchSummaries() {
@@ -481,6 +571,7 @@ class RemainderrRepository(
             db.emailBatchSummaryDao().deleteAll()
             db.trackedEmailMessageDao().resetAllSummarized()
         }
+        refreshWidget()
     }
 
     // --- DETECTED EXAM REGISTRATIONS FROM WHATSAPP (DEVICE-LOCAL) ---

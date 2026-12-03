@@ -109,10 +109,7 @@ class MainActivity : ComponentActivity() {
                     factory = TransactionsViewModel.Factory(container.repository),
                 )
                 val notesViewModel: NotesViewModel = viewModel(
-                    factory = NotesViewModel.Factory(
-                        container.repository,
-                        container.secureConfigStore,
-                    ),
+                    factory = NotesViewModel.Factory(container.repository),
                 )
                 val settingsViewModel: SettingsViewModel = viewModel(
                     factory = SettingsViewModel.Factory(
@@ -314,8 +311,8 @@ class MainActivity : ComponentActivity() {
                             composable<AddTaskRoute> {
                                 AddTaskScreen(
                                     onBack = { navController.popBackStack() },
-                                    onSave = { title, desc, date, startTime, endTime, isPinned ->
-                                        tasksViewModel.saveTask(title, desc, date, startTime, endTime, isPinned)
+                                    onSave = { title, desc, date, startTime, endTime, isPinned, isHeaderPinned ->
+                                        tasksViewModel.saveTask(title, desc, date, startTime, endTime, isPinned, isHeaderPinned)
                                     },
                                 )
                             }

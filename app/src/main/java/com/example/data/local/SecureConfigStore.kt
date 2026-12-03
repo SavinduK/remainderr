@@ -10,9 +10,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -26,11 +23,6 @@ data class SignedInGmailAccount(
 class SecureConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("remainderr_secure_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-
-    private val _hideCompletedNotesFlow = MutableStateFlow(
-        prefs.getBoolean(PREF_HIDE_COMPLETED_NOTES, false),
-    )
-    val hideCompletedNotesFlow: StateFlow<Boolean> = _hideCompletedNotesFlow.asStateFlow()
 
     companion object {
         private const val KEY_ALIAS = "remainderr_sync_aes_key"
@@ -49,7 +41,6 @@ class SecureConfigStore(context: Context) {
         private const val PREF_GMAIL_EMAIL = "enc_gmail_email"
         private const val PREF_GMAIL_ACCOUNTS = "enc_gmail_accounts"
         private const val PREF_LAST_EMAIL_SYNC_AT = "gmail_last_synced_at"
-        private const val PREF_HIDE_COMPLETED_NOTES = "hide_completed_notes"
         private const val PREF_SCANNED_EXAM_SUMMARY_IDS = "scanned_exam_summary_ids"
         private const val PREF_SCHEDULED_AI_RUN_TIMESTAMPS = "scheduled_ai_run_timestamps"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
@@ -311,13 +302,6 @@ class SecureConfigStore(context: Context) {
             .remove(PREF_GMAIL_EMAIL)
             .remove(PREF_LAST_EMAIL_SYNC_AT)
             .apply()
-    }
-
-    fun isHideCompletedNotes(): Boolean = prefs.getBoolean(PREF_HIDE_COMPLETED_NOTES, false)
-
-    fun setHideCompletedNotes(hide: Boolean) {
-        prefs.edit().putBoolean(PREF_HIDE_COMPLETED_NOTES, hide).apply()
-        _hideCompletedNotesFlow.value = hide
     }
 
     fun getScannedExamSummaryIds(): Set<String> {

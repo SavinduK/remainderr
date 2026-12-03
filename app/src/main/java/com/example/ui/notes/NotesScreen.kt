@@ -103,6 +103,7 @@ private val FixedCategoryColors = mapOf(
     "personal" to CategoryPalette[1],
     "ideas" to CategoryPalette[2],
     "to-do" to CategoryPalette[3],
+    "other" to Color(0xFF64748B),
 )
 
 private fun buildCategoryColorMap(categories: List<String>): Map<String, Color> {
@@ -387,7 +388,7 @@ fun NotesScreen(
                 Text(
                     text = when {
                         state.activeTab == NotesTab.CATEGORIES -> "No notes in \"${state.selectedCategory}\""
-                        state.hideCompletedNotes && state.allNotes.any { it.isCompleted } -> "All notes are completed (hidden from All Notes)"
+                        state.allNotes.any { it.isCompleted } -> "All notes are completed (view inside Categories)"
                         else -> stringResource(R.string.no_notes_found)
                     },
                     color = palette.subtext,
@@ -532,7 +533,7 @@ fun NotesScreen(
                                         )
                                     }
                                 }
-                                if (isCategoryEditMode) {
+                                if (isCategoryEditMode && !cat.equals(com.example.data.repository.RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)) {
                                     IconButton(
                                         onClick = { viewModel.deleteCategory(cat) },
                                         modifier = Modifier.size(32.dp),
