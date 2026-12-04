@@ -5,10 +5,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.glance.appwidget.updateAll
 import com.example.data.local.AppDatabase
 import com.example.data.local.ScheduledAiRequestEntity
 import com.example.data.local.ScheduledAiResultEntity
 import com.example.data.local.SecureConfigStore
+import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -140,6 +142,9 @@ object ScheduledAiCoordinator {
                 completedCount += 1
             }
         }
+        if (completedCount > 0) {
+            runCatching { RemainderrWidget().updateAll(appContext) }
+        }
         completedCount
     }
 
@@ -203,6 +208,7 @@ object ScheduledAiCoordinator {
             db.scheduledAiResultDao().insert(entity)
             db.scheduledAiRequestDao().updateRunSchedule(req.id, finishedAt, nextRun)
             config.recordScheduledAiRunTimestamp(finishedAt)
+            runCatching { RemainderrWidget().updateAll(appContext) }
             entity
         }
     }

@@ -620,6 +620,7 @@ class RemainderrRepository(
             db.scheduledAiRequestDao().deleteById(id)
             db.scheduledAiResultDao().deleteByRequestId(id)
         }
+        refreshWidget()
     }
 
     suspend fun getScheduledAiResultsOnce(): List<ScheduledAiResultEntity> =
@@ -627,13 +628,16 @@ class RemainderrRepository(
 
     suspend fun saveScheduledAiResult(result: ScheduledAiResultEntity) {
         db.scheduledAiResultDao().insert(result)
+        refreshWidget()
     }
 
     suspend fun deleteScheduledAiResult(id: String) {
         db.scheduledAiResultDao().deleteById(id)
+        refreshWidget()
     }
 
     suspend fun clearAllScheduledAiResults() {
         db.scheduledAiResultDao().deleteAll()
+        refreshWidget()
     }
 }

@@ -57,10 +57,13 @@ import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.ScheduledAiRequestEntity
+import com.example.data.local.ScheduledAiResultEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TaskEntity
 import com.example.notifications.DailySummaryCoordinator
 import com.example.notifications.DailySummaryOutcome
+import com.example.notifications.ScheduledAiCoordinator
 import com.example.ui.exams.ExamCalculations
 import com.example.ui.exams.ExamCardTone
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +87,7 @@ private data class InitialWidgetSnapshot(
     val registrations: List<ExamRegistrationEntity>,
     val academicSummaries: List<AcademicSummaryEntity>,
     val emailSummaries: List<EmailBatchSummaryEntity>,
+    val scheduledResults: List<ScheduledAiResultEntity>,
 )
 
 class RemainderrWidget : GlanceAppWidget() {
@@ -92,7 +96,8 @@ class RemainderrWidget : GlanceAppWidget() {
         const val PAGE_TASKS = 0
         const val PAGE_MSG_SUMMARIES = 1
         const val PAGE_EMAIL_SUMMARIES = 2
-        const val PAGE_COUNT = 3
+        const val PAGE_SCHEDULED_AI = 3
+        const val PAGE_COUNT = 4
 
         val KEY_WIDGET_PAGE = intPreferencesKey("widget_page")
         val KEY_IS_REFRESHING = booleanPreferencesKey("widget_is_refreshing")
@@ -110,6 +115,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 registrations = db.examRegistrationDao().getAllOnce(),
                 academicSummaries = db.academicSummaryDao().getAllOnce(),
                 emailSummaries = db.emailBatchSummaryDao().getAllOnce(),
+                scheduledResults = db.scheduledAiResultDao().getAllOnce(),
             )
         }
 
@@ -124,6 +130,7 @@ class RemainderrWidget : GlanceAppWidget() {
             val registrations by db.examRegistrationDao().observeAll().collectAsState(initial = initial.registrations)
             val academicSummaries by db.academicSummaryDao().observeAll().collectAsState(initial = initial.academicSummaries)
             val emailSummaries by db.emailBatchSummaryDao().observeAll().collectAsState(initial = initial.emailSummaries)
+            val scheduledResults by db.scheduledAiResultDao().observeAll().collectAsState(initial = initial.scheduledResults)
 
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
@@ -164,6 +171,10 @@ class RemainderrWidget : GlanceAppWidget() {
                 .sortedByDescending { maxOf(it.batchEndMillis, it.createdAt) }
                 .take(8)
 
+            val latestScheduledResults = scheduledResults
+                .sortedByDescending { it.createdAt }
+                .take(8)
+
             val examSummary = buildExamSummary(registrations, today)
 
             WidgetRoot(
@@ -174,6 +185,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 examSummary = examSummary,
                 msgSummaries = latestMsgSummaries,
                 emailSummaries = latestEmailSummaries,
+                scheduledResults = latestScheduledResults,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
                 zone = zone,
@@ -233,6 +245,7 @@ class RemainderrWidget : GlanceAppWidget() {
         examSummary: WidgetExamSummary,
         msgSummaries: List<AcademicSummaryEntity>,
         emailSummaries: List<EmailBatchSummaryEntity>,
+        scheduledResults: List<ScheduledAiResultEntity>,
         isRefreshing: Boolean,
         refreshStatus: String,
         zone: ZoneId,
@@ -258,6 +271,12 @@ class RemainderrWidget : GlanceAppWidget() {
                     )
                     PAGE_EMAIL_SUMMARIES -> EmailSummariesPage(
                         summaries = emailSummaries,
+                        isRefreshing = isRefreshing,
+                        refreshStatus = refreshStatus,
+                        zone = zone,
+                    )
+                    PAGE_SCHEDULED_AI -> ScheduledAiPage(
+                        results = scheduledResults,
                         isRefreshing = isRefreshing,
                         refreshStatus = refreshStatus,
                         zone = zone,
@@ -611,6 +630,104 @@ class RemainderrWidget : GlanceAppWidget() {
     }
 
     @Composable
+    private fun ScheduledAiPage(
+        results: List<ScheduledAiResultEntity>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+        zone: ZoneId,
+    ) {
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            SummaryPageHeader(
+                title = "SCHEDULED",
+                pillColor = Color(0x557C3AED),
+                titleColor = Color(0xFFD8B4FE),
+                isRefreshing = isRefreshing,
+                refreshStatus = refreshStatus,
+            )
+
+            if (results.isEmpty()) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(actionStartActivity<MainActivity>()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No scheduled digests yet.\nAdd schedules in Settings → Scheduled AI, then tap Refresh.",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                val dateFmt = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+                LazyColumn(
+                    modifier = GlanceModifier.fillMaxSize(),
+                ) {
+                    items(results) { item ->
+                        val dateLabel = Instant.ofEpochMilli(item.createdAt)
+                            .atZone(zone)
+                            .toLocalDate()
+                            .format(dateFmt)
+                        val freqLabel = if (item.frequency == ScheduledAiRequestEntity.FREQ_MONTHLY) {
+                            "Monthly"
+                        } else {
+                            "Weekly"
+                        }
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .cornerRadius(12.dp)
+                                    .background(Color(0x28FFFFFF))
+                                    .clickable(actionStartActivity<MainActivity>())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = "$dateLabel • $freqLabel",
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFFD8B4FE)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = GlanceModifier.height(3.dp))
+                                Text(
+                                    text = item.queryPrompt,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFFE5E7EB)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 2,
+                                )
+                                Spacer(modifier = GlanceModifier.height(4.dp))
+                                Text(
+                                    text = item.summaryText,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color.White),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    maxLines = 8,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun SummaryPageHeader(
         title: String,
         pillColor: Color,
@@ -711,7 +828,7 @@ class RemainderrWidget : GlanceAppWidget() {
                             actionParametersOf(PARAM_TARGET_PAGE to prevPage),
                         ),
                     )
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -729,17 +846,23 @@ class RemainderrWidget : GlanceAppWidget() {
                 selected = currentPage == PAGE_TASKS,
                 targetPage = PAGE_TASKS,
             )
-            Spacer(modifier = GlanceModifier.width(6.dp))
+            Spacer(modifier = GlanceModifier.width(4.dp))
             PageTabChip(
                 label = "Msgs",
                 selected = currentPage == PAGE_MSG_SUMMARIES,
                 targetPage = PAGE_MSG_SUMMARIES,
             )
-            Spacer(modifier = GlanceModifier.width(6.dp))
+            Spacer(modifier = GlanceModifier.width(4.dp))
             PageTabChip(
                 label = "Emails",
                 selected = currentPage == PAGE_EMAIL_SUMMARIES,
                 targetPage = PAGE_EMAIL_SUMMARIES,
+            )
+            Spacer(modifier = GlanceModifier.width(4.dp))
+            PageTabChip(
+                label = "Scheduled",
+                selected = currentPage == PAGE_SCHEDULED_AI,
+                targetPage = PAGE_SCHEDULED_AI,
             )
 
             Spacer(modifier = GlanceModifier.defaultWeight())
@@ -750,7 +873,7 @@ class RemainderrWidget : GlanceAppWidget() {
                         .cornerRadius(10.dp)
                         .background(Color(0x28FFFFFF))
                         .clickable(actionRunCallback<RefreshWidgetSummariesAction>())
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -760,7 +883,7 @@ class RemainderrWidget : GlanceAppWidget() {
                         modifier = GlanceModifier.size(14.dp),
                     )
                 }
-                Spacer(modifier = GlanceModifier.width(6.dp))
+                Spacer(modifier = GlanceModifier.width(4.dp))
             }
 
             Box(
@@ -772,7 +895,7 @@ class RemainderrWidget : GlanceAppWidget() {
                             actionParametersOf(PARAM_TARGET_PAGE to nextPage),
                         ),
                     )
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -800,14 +923,14 @@ class RemainderrWidget : GlanceAppWidget() {
                         actionParametersOf(PARAM_TARGET_PAGE to targetPage),
                     ),
                 )
-                .padding(horizontal = 9.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 style = TextStyle(
                     color = ColorProvider(if (selected) Color.White else Color(0xB8FFFFFF)),
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
                 maxLines = 1,
@@ -962,6 +1085,13 @@ class RefreshWidgetSummariesAction : ActionCallback {
                         createdAny = true
                     }
                 }
+            }
+
+            val scheduledDone = runCatching {
+                ScheduledAiCoordinator.runDueRequestsIfNeeded(context.applicationContext)
+            }.getOrDefault(0)
+            if (scheduledDone > 0) {
+                createdAny = true
             }
 
             val timeLabel = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
