@@ -145,15 +145,16 @@ object GeminiNotificationSummarizer {
             apiKey = cleanKey,
             modelId = resolvedModel,
             promptText = promptText,
-            maxOutputTokens = 700,
-        )
+            maxOutputTokens = 320,
+        ).map { raw ->
+            sanitizeBulletSummary(raw, maxWords = 100)
+        }
     }
 
-    suspend fun summarizeEmailBatch(
+    suspend fun summarizeDailyEmails(
         apiKey: String,
         modelId: String,
-        batchWindowLabel: String,
-        trackedEmailsLabel: String,
+        dateLabel: String,
         emails: List<TrackedEmailMessageEntity>,
         zone: ZoneId = ZoneId.systemDefault(),
     ): Result<String> {
@@ -162,22 +163,71 @@ object GeminiNotificationSummarizer {
             return Result.failure(IllegalStateException("Gemini API key is not configured in Settings."))
         }
         if (emails.isEmpty()) {
-            return Result.failure(IllegalStateException("No emails in this 14-day batch to summarize."))
+            return Result.failure(IllegalStateException("No emails on $dateLabel to summarize."))
         }
 
         val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
-        val promptText = buildEmailBatchPrompt(
-            batchWindowLabel = batchWindowLabel,
-            trackedEmailsLabel = trackedEmailsLabel,
-            emails = emails,
-            zone = zone,
-        )
-        return generatePlainTextSummary(
-            apiKey = cleanKey,
-            modelId = resolvedModel,
-            promptText = promptText,
-            maxOutputTokens = 420,
-        )
+        val chunks = emails.sortedByDescending { it.receivedAt }.chunked(30)
+        val combinedBullets = mutableListOf<String>()
+        for (chunk in chunks) {
+            val promptText = buildDailyEmailsPrompt(dateLabel, chunk, zone)
+            val res = generatePlainTextSummary(
+                apiKey = cleanKey,
+                modelId = resolvedModel,
+                promptText = promptText,
+                maxOutputTokens = 700,
+            )
+            val chunkText = res.getOrElse { return Result.failure(it) }
+            val cleaned = sanitizeBulletSummary(chunkText)
+            if (cleaned.isNotBlank()) {
+                combinedBullets.add(cleaned)
+            }
+        }
+        val finalSummary = combinedBullets.joinToString("\n").trim()
+        return if (finalSummary.isNotBlank()) {
+            Result.success(finalSummary)
+        } else {
+            Result.failure(IllegalStateException("Gemini returned an empty email summary."))
+        }
+    }
+
+    suspend fun summarizeOldEmailsArchive(
+        apiKey: String,
+        modelId: String,
+        emails: List<TrackedEmailMessageEntity>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Result<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Gemini API key is not configured in Settings."))
+        }
+        if (emails.isEmpty()) {
+            return Result.failure(IllegalStateException("No older emails to summarize."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val chunks = emails.sortedByDescending { it.receivedAt }.chunked(25)
+        val combinedBullets = mutableListOf<String>()
+        for (chunk in chunks) {
+            val promptText = buildOldEmailsArchivePrompt(chunk, zone)
+            val res = generatePlainTextSummary(
+                apiKey = cleanKey,
+                modelId = resolvedModel,
+                promptText = promptText,
+                maxOutputTokens = 1100,
+            )
+            val chunkText = res.getOrElse { return Result.failure(it) }
+            val cleaned = sanitizeBulletSummary(chunkText)
+            if (cleaned.isNotBlank()) {
+                combinedBullets.add(cleaned)
+            }
+        }
+        val finalSummary = combinedBullets.joinToString("\n").trim()
+        return if (finalSummary.isNotBlank()) {
+            Result.success(finalSummary)
+        } else {
+            Result.failure(IllegalStateException("Gemini returned an empty archive summary."))
+        }
     }
 
     suspend fun extractExamRegistrationDetails(
@@ -410,8 +460,8 @@ object GeminiNotificationSummarizer {
         updates: List<AcademicUpdateEntity>,
         zone: ZoneId,
     ): String {
-        val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
-        val sorted = updates.sortedBy { it.receivedAt }.takeLast(120)
+        val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val sorted = updates.sortedBy { it.receivedAt }.takeLast(150)
 
         val digestLines = sorted.joinToString("\n") { item ->
             val timeStr = Instant.ofEpochMilli(item.receivedAt).atZone(zone).format(timeFmt)
@@ -424,24 +474,26 @@ object GeminiNotificationSummarizer {
         }
 
         return """
-            You are summarizing a student's academic group notifications for $periodLabel.
-            Produce a concise, well-organized daily summary grouped by topic or tracked group.
-            Highlight exam dates, deadlines, registration details, schedule changes, and required actions using short bullet points (•).
-            Omit casual chatter or duplicate points. Keep it clear and scannable in plain text (no markdown # headers).
+            Summarize all tracked group messages from $periodLabel (00:00 to 23:59) into a very concise daily brief.
+            Strict rules:
+            - Maximum 100 words TOTAL.
+            - Highlight ONLY important updates (exam dates, deadlines, registration notices, schedule or venue changes, and required actions).
+            - Output ONLY bullet points starting with "• ".
+            - Do NOT include any title, date header, group-name heading, intro/outro sentence, markdown (#), or bold (**).
+            - Omit casual chatter, greetings, and duplicate points.
 
-            Tracked group notifications (${sorted.size}):
+            Messages from $periodLabel (${sorted.size}):
             $digestLines
         """.trimIndent()
     }
 
-    private fun buildEmailBatchPrompt(
-        batchWindowLabel: String,
-        trackedEmailsLabel: String,
+    private fun buildDailyEmailsPrompt(
+        dateLabel: String,
         emails: List<TrackedEmailMessageEntity>,
         zone: ZoneId,
     ): String {
-        val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
-        val sortedLatestFirst = emails.sortedByDescending { it.receivedAt }.take(80)
+        val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val sortedLatestFirst = emails.sortedByDescending { it.receivedAt }
 
         val emailLines = sortedLatestFirst.joinToString("\n\n") { mail ->
             val timeStr = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).format(timeFmt)
@@ -450,20 +502,104 @@ object GeminiNotificationSummarizer {
                 .replace(Regex("""\s+"""), " ")
                 .trim()
                 .take(360)
-            "[$timeStr] Tracked: ${mail.ruleEmail} | From: ${mail.sender} | Subject: $subject\nBody: $content"
+            "[$timeStr] Account/Filter: ${mail.ruleEmail} | From: ${mail.sender} | Subject: $subject\nBody: $content"
         }
 
         return """
-            Summarize these new emails from $batchWindowLabel ($trackedEmailsLabel) into a very short brief readable in 15–20 seconds (~60–95 words total).
-            Rules:
-            - Order strictly with LATEST updates first.
-            - Write at most 4 to 5 concise bullet points (•) covering only key deadlines, actions, approvals, receipts, or urgent notices.
-            - Include the short date/time at the start of each bullet where helpful.
-            - Omit greetings, signatures, marketing clutter, and filler. Plain text only (no markdown # headers or ** markers).
+            Summarize each email received on $dateLabel (00:00 to 23:59) into concise point form, ordered newest first.
+            Strict rules:
+            - Output ONLY bullet points starting with "• ".
+            - Write ONE short, concise bullet point per important email (mention sender or topic + the key detail or action in 1 sentence).
+            - Do NOT include any title, date header, intro/outro text, markdown (#), or bold (**).
+            - Omit greetings, signatures, marketing clutter, and duplicate points.
 
-            New emails (${sortedLatestFirst.size}, newest first):
+            Emails from $dateLabel (${sortedLatestFirst.size}, newest first):
             $emailLines
         """.trimIndent()
+    }
+
+    private fun buildOldEmailsArchivePrompt(
+        emails: List<TrackedEmailMessageEntity>,
+        zone: ZoneId,
+    ): String {
+        val dateFmt = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+        val sortedLatestFirst = emails.sortedByDescending { it.receivedAt }
+
+        val emailLines = sortedLatestFirst.joinToString("\n\n") { mail ->
+            val dateStr = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).format(dateFmt)
+            val subject = mail.subject.ifBlank { "(No Subject)" }.replace(Regex("""\s+"""), " ").trim().take(140)
+            val content = mail.bodyText.ifBlank { mail.snippet }
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(320)
+            "[$dateStr] From: ${mail.sender} | Subject: $subject\nBody: $content"
+        }
+
+        return """
+            Summarize each of these older emails into concise point form, ordered newest first.
+            Strict rules:
+            - Output ONLY bullet points starting with "• ".
+            - Format EVERY bullet as: • <d MMM yyyy> — <Topic/Sender>: <1 to 2 short sentences describing the key details>.
+            - Keep each entry concise and clear (dates, deadlines, actions, approvals, announcements).
+            - Do NOT include any title, date heading, section headers, markdown (#), bold (**), or intro/outro text.
+
+            Older emails (${sortedLatestFirst.size}, newest first):
+            $emailLines
+        """.trimIndent()
+    }
+
+    private fun sanitizeBulletSummary(raw: String, maxWords: Int? = null): String {
+        val cleanedLines = raw.lines()
+            .map { it.replace("**", "").trim() }
+            .filter { it.isNotBlank() }
+
+        val bulletLines = cleanedLines.mapNotNull { line ->
+            when {
+                line.startsWith("#") -> null
+                line.startsWith("•") -> "• " + line.removePrefix("•").trim()
+                line.startsWith("- ") -> "• " + line.removePrefix("- ").trim()
+                line.startsWith("* ") -> "• " + line.removePrefix("* ").trim()
+                line.startsWith("– ") -> "• " + line.removePrefix("– ").trim()
+                Regex("""^\d+\.\s+.*""").matches(line) -> "• " + line.replaceFirst(Regex("""^\d+\.\s+"""), "").trim()
+                else -> null
+            }
+        }.filter { it.length > 2 }
+
+        val finalBullets = if (bulletLines.isNotEmpty()) {
+            bulletLines
+        } else {
+            cleanedLines
+                .filterNot { line ->
+                    line.startsWith("#") ||
+                        (line.any { it.isLetter() } && line == line.uppercase(Locale.US) && line.length <= 60)
+                }
+                .map { "• $it" }
+        }
+
+        if (maxWords == null) {
+            return finalBullets.joinToString("\n").trim()
+        }
+
+        val capped = mutableListOf<String>()
+        var wordCount = 0
+        for (bullet in finalBullets) {
+            val words = bullet.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (capped.isEmpty()) {
+                if (words.size <= maxWords) {
+                    capped.add(bullet)
+                    wordCount = words.size
+                } else {
+                    capped.add(words.take(maxWords).joinToString(" ").trimEnd('.', ',', ';') + "…")
+                    break
+                }
+            } else if (wordCount + words.size <= maxWords) {
+                capped.add(bullet)
+                wordCount += words.size
+            } else {
+                break
+            }
+        }
+        return capped.joinToString("\n").trim()
     }
 
     private fun parseApiError(raw: String): String? {

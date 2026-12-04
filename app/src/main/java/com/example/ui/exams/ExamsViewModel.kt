@@ -25,7 +25,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 enum class ExamsTab {
@@ -433,8 +437,17 @@ class ExamsViewModel(
                     )
                 ) {
                     is DailySummaryOutcome.Created -> {
-                        updatesFeedbackMessage.value =
-                            "Daily summary generated with ${secureConfigStore.getGeminiModelId()} (${outcome.summary.messageCount} msgs)."
+                        val dateText = Instant.ofEpochMilli(
+                            outcome.summary.windowStartMillis.takeIf { it > 0L } ?: outcome.summary.createdAt,
+                        )
+                            .atZone(ZoneId.systemDefault())
+                            .toLocalDate()
+                            .format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
+                        updatesFeedbackMessage.value = if (outcome.updatedDaysCount > 1) {
+                            "Updated ${outcome.updatedDaysCount} daily summaries."
+                        } else {
+                            "Updated $dateText summary (${outcome.summary.messageCount} msgs)."
+                        }
                     }
                     is DailySummaryOutcome.Skipped -> {
                         updatesFeedbackMessage.value = outcome.reason
@@ -478,6 +491,9 @@ class ExamsViewModel(
 
     fun deleteAcademicSummary(id: String) {
         viewModelScope.launch {
+            if (id.startsWith("daily_gemini_")) {
+                secureConfigStore.markMsgSummaryDayDismissed(id.removePrefix("daily_gemini_"))
+            }
             repository.deleteAcademicSummary(id)
         }
     }

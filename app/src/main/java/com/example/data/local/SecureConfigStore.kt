@@ -43,6 +43,9 @@ class SecureConfigStore(context: Context) {
         private const val PREF_LAST_EMAIL_SYNC_AT = "gmail_last_synced_at"
         private const val PREF_SCANNED_EXAM_SUMMARY_IDS = "scanned_exam_summary_ids"
         private const val PREF_SCHEDULED_AI_RUN_TIMESTAMPS = "scheduled_ai_run_timestamps"
+        private const val PREF_DAILY_MSG_SUMMARY_V2_MIGRATED = "daily_msg_summary_v2_migrated"
+        private const val PREF_DISMISSED_MSG_SUMMARY_DAYS = "dismissed_msg_summary_days"
+        private const val PREF_EMAIL_DAILY_V2_MIGRATED = "email_daily_v2_migrated"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
         const val MAX_SCHEDULED_AI_REQUESTS = 5
         const val MAX_SCHEDULED_AI_RUNS_PER_WEEK = 8
@@ -328,5 +331,34 @@ class SecureConfigStore(context: Context) {
         val recent = getScheduledAiRunTimestampsLast7Days(nowMillis).toMutableList()
         recent.add(nowMillis)
         prefs.edit().putString(PREF_SCHEDULED_AI_RUN_TIMESTAMPS, json.encodeToString(recent)).apply()
+    }
+
+    fun isDailyMsgSummaryV2Migrated(): Boolean =
+        prefs.getBoolean(PREF_DAILY_MSG_SUMMARY_V2_MIGRATED, false)
+
+    fun setDailyMsgSummaryV2Migrated(migrated: Boolean) {
+        prefs.edit().putBoolean(PREF_DAILY_MSG_SUMMARY_V2_MIGRATED, migrated).apply()
+    }
+
+    fun getDismissedMsgSummaryDays(): Map<String, Long> {
+        val raw = prefs.getString(PREF_DISMISSED_MSG_SUMMARY_DAYS, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    fun markMsgSummaryDayDismissed(isoDate: String, dismissedAt: Long = System.currentTimeMillis()) {
+        val updated = getDismissedMsgSummaryDays().toMutableMap()
+        updated[isoDate] = dismissedAt
+        prefs.edit().putString(PREF_DISMISSED_MSG_SUMMARY_DAYS, json.encodeToString(updated)).apply()
+    }
+
+    fun clearDismissedMsgSummaryDays() {
+        prefs.edit().remove(PREF_DISMISSED_MSG_SUMMARY_DAYS).apply()
+    }
+
+    fun isEmailDailyV2Migrated(): Boolean =
+        prefs.getBoolean(PREF_EMAIL_DAILY_V2_MIGRATED, false)
+
+    fun setEmailDailyV2Migrated(migrated: Boolean) {
+        prefs.edit().putBoolean(PREF_EMAIL_DAILY_V2_MIGRATED, migrated).apply()
     }
 }

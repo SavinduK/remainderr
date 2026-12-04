@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -46,8 +45,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.AcademicSummaryEntity
 import com.example.notifications.AcademicNotificationListenerService
-import com.example.notifications.AcademicSummaryBuilder
 import com.example.ui.theme.RemainderrTheme
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun UpdatesTabContent(
@@ -250,7 +253,7 @@ fun UpdatesTabContent(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Daily summaries appear at 6:00 AM (or first open) or when you tap Summarize Day.",
+                            text = "Daily midnight-to-midnight summaries appear automatically or when you tap Summarize Day.",
                             color = palette.subtext,
                             fontSize = 12.sp,
                         )
@@ -276,8 +279,11 @@ private fun AcademicSummaryCard(
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    val windowLabel = remember(summary.windowStartMillis, summary.windowEndMillis) {
-        AcademicSummaryBuilder.formatWindowRangeLabel(summary.windowStartMillis, summary.windowEndMillis)
+    val dateTitle = remember(summary.id, summary.windowStartMillis, summary.createdAt) {
+        formatAcademicSummaryDate(summary)
+    }
+    val bulletLines = remember(summary.summaryText) {
+        extractMessageSummaryBullets(summary.summaryText)
     }
 
     AccentBarCard(
@@ -288,41 +294,22 @@ private fun AcademicSummaryCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 14.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
+                Text(
+                    text = dateTitle,
+                    color = palette.title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),
-                ) {
-                    Text(
-                        text = summary.groupSummary,
-                        color = palette.title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = buildString {
-                            append(windowLabel)
-                            if (summary.messageCount > 0) {
-                                append(" • ")
-                                append(summary.messageCount)
-                                append(if (summary.messageCount == 1) " msg" else " msgs")
-                            }
-                        },
-                        color = palette.subtext,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                )
 
                 IconButton(
                     onClick = onDelete,
@@ -337,15 +324,54 @@ private fun AcademicSummaryCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = summary.summaryText,
-                color = palette.text,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                modifier = Modifier.padding(end = 10.dp),
-            )
+            if (bulletLines.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                bulletLines.forEachIndexed { index, bullet ->
+                    if (index > 0) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = bullet,
+                        color = palette.text,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
+                }
+            }
         }
+    }
+}
+
+private fun formatAcademicSummaryDate(
+    summary: AcademicSummaryEntity,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val parsedFromId = if (summary.id.startsWith("daily_gemini_")) {
+        runCatching { LocalDate.parse(summary.id.removePrefix("daily_gemini_")) }.getOrNull()
+    } else {
+        null
+    }
+    val date = parsedFromId ?: Instant.ofEpochMilli(
+        summary.windowStartMillis.takeIf { it > 0L } ?: summary.createdAt,
+    ).atZone(zone).toLocalDate()
+    return date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
+}
+
+private fun extractMessageSummaryBullets(rawText: String): List<String> {
+    val rawLines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+    val explicitBullets = rawLines.mapNotNull { line ->
+        when {
+            line.startsWith("•") -> "• " + line.removePrefix("•").trim()
+            line.startsWith("- ") -> "• " + line.removePrefix("- ").trim()
+            line.startsWith("* ") -> "• " + line.removePrefix("* ").trim()
+            line.startsWith("– ") -> "• " + line.removePrefix("– ").trim()
+            else -> null
+        }?.takeIf { it.length > 2 }
+    }
+    if (explicitBullets.isNotEmpty()) return explicitBullets
+    return rawLines.map { line ->
+        val cleaned = line.replace("**", "").trimStart('#').trim()
+        if (cleaned.startsWith("•")) cleaned else "• $cleaned"
     }
 }

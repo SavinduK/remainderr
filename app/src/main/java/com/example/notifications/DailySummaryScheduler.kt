@@ -17,16 +17,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.time.LocalDate
-import java.time.LocalTime
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.UUID
 
 sealed interface DailySummaryOutcome {
-    data class Created(val summary: AcademicSummaryEntity) : DailySummaryOutcome
+    data class Created(
+        val summary: AcademicSummaryEntity,
+        val updatedDaysCount: Int = 1,
+    ) : DailySummaryOutcome
     data object AlreadyDoneToday : DailySummaryOutcome
     data class Skipped(val reason: String) : DailySummaryOutcome
     data class Error(val message: String) : DailySummaryOutcome
@@ -69,7 +70,7 @@ object DailySummaryScheduler {
 object DailySummaryCoordinator {
 
     private val summaryMutex = Mutex()
-    private val SIX_AM: LocalTime = LocalTime.of(6, 0)
+    private val DATE_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 
     suspend fun generateDailySummaryIfNeeded(
         context: Context,
@@ -89,16 +90,6 @@ object DailySummaryCoordinator {
             config.setLastNotificationsAutoClearedAt(nowMillis)
         }
 
-        if (!forceManual) {
-            // Only auto-generate at 6:00 AM or on the first open of that day after 6:00 AM
-            if (nowZdt.toLocalTime().isBefore(SIX_AM)) {
-                return@withLock DailySummaryOutcome.Skipped("Scheduled for 6:00 AM")
-            }
-            if (config.getLastDailyGeminiSummaryDate() == today.toString()) {
-                return@withLock DailySummaryOutcome.AlreadyDoneToday
-            }
-        }
-
         val apiKey = config.getGeminiApiKey()
         if (apiKey.isBlank()) {
             return@withLock if (forceManual) {
@@ -111,87 +102,125 @@ object DailySummaryCoordinator {
         val allGroupUpdates = db.academicUpdateDao()
             .getAllBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
 
-        val windowStartMillis: Long
-        val periodLabel: String
-        val targetUpdates = if (forceManual) {
-            val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-            val todayItems = allGroupUpdates.filter { it.receivedAt in todayStart..nowMillis }
-            if (todayItems.isNotEmpty()) {
-                windowStartMillis = todayStart
-                periodLabel = "${today.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))} (Today)"
-                todayItems
-            } else {
-                val rolling24h = nowMillis - 24L * 60L * 60L * 1000L
-                windowStartMillis = rolling24h
-                periodLabel = "Last 24 hours"
-                allGroupUpdates.filter { it.receivedAt in rolling24h..nowMillis }
+        val needsV2Migration = !config.isDailyMsgSummaryV2Migrated()
+        if (allGroupUpdates.isEmpty()) {
+            if (needsV2Migration) {
+                cleanupLegacyAiSummaries(db, keepCanonicalDaily = false)
+                config.clearDismissedMsgSummaryDays()
+                config.setDailyMsgSummaryV2Migrated(true)
             }
-        } else {
-            // Auto 6:00 AM / first-open digest covers the past day up to now (yesterday 00:00 -> now)
-            val yesterdayStart = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            windowStartMillis = yesterdayStart
-            periodLabel = today.minusDays(1).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US))
-            allGroupUpdates.filter { it.receivedAt in yesterdayStart..nowMillis }
+            return@withLock DailySummaryOutcome.Skipped("No tracked group messages to summarize.")
         }
 
-        if (targetUpdates.isEmpty()) {
-            return@withLock DailySummaryOutcome.Skipped(
-                if (forceManual) {
-                    "No tracked group notifications from the past 24 hours to summarize."
-                } else {
-                    "No tracked group notifications to summarize today."
-                },
+        if (needsV2Migration) {
+            config.clearDismissedMsgSummaryDays()
+        }
+
+        val groupedByDay = allGroupUpdates.groupBy { item ->
+            Instant.ofEpochMilli(item.receivedAt).atZone(zone).toLocalDate()
+        }.toSortedMap(compareByDescending { it })
+
+        val existingSummaries = db.academicSummaryDao().getAllOnce().associateBy { it.id }
+        val dismissedDays = config.getDismissedMsgSummaryDays()
+        val modelId = config.getGeminiModelId()
+
+        var latestCreated: AcademicSummaryEntity? = null
+        var updatedDaysCount = 0
+        var firstError: String? = null
+
+        for ((day, dayUpdates) in groupedByDay) {
+            val summaryId = "daily_gemini_$day"
+            val existing = existingSummaries[summaryId]
+            val latestMsgAt = dayUpdates.maxOf { it.receivedAt }
+            val dismissedAt = dismissedDays[day.toString()]
+
+            val shouldGenerate = when {
+                needsV2Migration -> true
+                existing == null -> forceManual || dismissedAt == null || latestMsgAt > dismissedAt
+                else -> dayUpdates.size != existing.messageCount || latestMsgAt > existing.createdAt
+            }
+            if (!shouldGenerate) continue
+
+            val dayStartMillis = day.atStartOfDay(zone).toInstant().toEpochMilli()
+            val dayEndMillis = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+            val dateLabel = day.format(DATE_FMT)
+            val runStartedAt = System.currentTimeMillis()
+
+            val result = GeminiNotificationSummarizer.summarizeDailyNotifications(
+                apiKey = apiKey,
+                modelId = modelId,
+                periodLabel = dateLabel,
+                updates = dayUpdates,
+                zone = zone,
+            )
+
+            val summaryText = result.getOrElse { err ->
+                firstError = err.message ?: "Failed to generate Gemini summary."
+                break
+            }
+
+            val groups = dayUpdates.map { it.groupName.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(Locale.US) }
+            val groupLabel = if (groups.isEmpty()) "Tracked Groups" else groups.joinToString(", ")
+
+            val entity = AcademicSummaryEntity(
+                id = summaryId,
+                windowStartMillis = dayStartMillis,
+                windowEndMillis = dayEndMillis,
+                groupSummary = groupLabel,
+                messageCount = dayUpdates.size,
+                summaryText = summaryText,
+                isManual = false,
+                createdAt = runStartedAt,
+            )
+            db.academicSummaryDao().insert(entity)
+            runCatching {
+                ExamRegistrationDetector.scanSummary(appContext, entity)
+            }
+            latestCreated = entity
+            updatedDaysCount++
+        }
+
+        if (firstError != null && updatedDaysCount == 0) {
+            return@withLock DailySummaryOutcome.Error(firstError)
+        }
+
+        if (needsV2Migration && firstError == null) {
+            cleanupLegacyAiSummaries(db, keepCanonicalDaily = true)
+            config.setDailyMsgSummaryV2Migrated(true)
+        }
+
+        if (updatedDaysCount > 0 && latestCreated != null) {
+            config.setLastDailyGeminiSummaryDate(today.toString())
+            runCatching {
+                RemainderrWidget().updateAll(appContext)
+            }
+            return@withLock DailySummaryOutcome.Created(
+                summary = latestCreated,
+                updatedDaysCount = updatedDaysCount,
             )
         }
 
-        val modelId = config.getGeminiModelId()
-        val result = GeminiNotificationSummarizer.summarizeDailyNotifications(
-            apiKey = apiKey,
-            modelId = modelId,
-            periodLabel = periodLabel,
-            updates = targetUpdates,
-            zone = zone,
-        )
+        return@withLock if (forceManual) {
+            DailySummaryOutcome.Skipped("All daily message summaries are already up to date.")
+        } else {
+            DailySummaryOutcome.AlreadyDoneToday
+        }
+    }
 
-        return@withLock result.fold(
-            onSuccess = { summaryText ->
-                val groups = targetUpdates.map { it.groupName.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinctBy { it.lowercase(Locale.US) }
-                val groupLabel = if (groups.isEmpty()) "Tracked Groups" else groups.joinToString(", ")
-
-                val summaryId = if (forceManual) {
-                    "gemini_${today}_${nowMillis}_${UUID.randomUUID().toString().take(4)}"
-                } else {
-                    "daily_gemini_$today"
-                }
-
-                val entity = AcademicSummaryEntity(
-                    id = summaryId,
-                    windowStartMillis = windowStartMillis,
-                    windowEndMillis = nowMillis,
-                    groupSummary = groupLabel,
-                    messageCount = targetUpdates.size,
-                    summaryText = summaryText,
-                    isManual = forceManual,
-                    createdAt = nowMillis,
-                )
-                db.academicSummaryDao().insert(entity)
-                if (!forceManual) {
-                    config.setLastDailyGeminiSummaryDate(today.toString())
-                }
-                runCatching {
-                    ExamRegistrationDetector.scanSummary(appContext, entity)
-                }
-                runCatching {
-                    RemainderrWidget().updateAll(appContext)
-                }
-                DailySummaryOutcome.Created(entity)
-            },
-            onFailure = { err ->
-                DailySummaryOutcome.Error(err.message ?: "Failed to generate Gemini summary.")
-            },
-        )
+    private suspend fun cleanupLegacyAiSummaries(
+        db: AppDatabase,
+        keepCanonicalDaily: Boolean,
+    ) {
+        val all = db.academicSummaryDao().getAllOnce()
+        for (item in all) {
+            val isManual = item.id.startsWith("manual_")
+            val isCanonicalDaily = item.id.startsWith("daily_gemini_")
+            if (!isManual && !(keepCanonicalDaily && isCanonicalDaily)) {
+                db.academicSummaryDao().deleteById(item.id)
+            }
+        }
     }
 }
 

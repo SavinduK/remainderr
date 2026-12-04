@@ -59,7 +59,6 @@ import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TaskEntity
-import com.example.notifications.AcademicSummaryBuilder
 import com.example.notifications.DailySummaryCoordinator
 import com.example.notifications.DailySummaryOutcome
 import com.example.ui.exams.ExamCalculations
@@ -491,11 +490,7 @@ class RemainderrWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxSize(),
                 ) {
                     items(summaries) { item ->
-                        val rangeLabel = AcademicSummaryBuilder.formatWindowRangeLabel(
-                            windowStartMillis = item.windowStartMillis,
-                            windowEndMillis = item.windowEndMillis,
-                            zone = zone,
-                        )
+                        val dateLabel = formatWidgetAcademicDate(item, zone)
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
@@ -509,42 +504,15 @@ class RemainderrWidget : GlanceAppWidget() {
                                     .clickable(actionStartActivity<MainActivity>())
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
-                                Row(
-                                    modifier = GlanceModifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = rangeLabel,
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xFF93C5FD)),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        modifier = GlanceModifier.defaultWeight(),
-                                        maxLines = 1,
-                                    )
-                                    Spacer(modifier = GlanceModifier.width(6.dp))
-                                    Text(
-                                        text = "${item.messageCount} msgs",
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xB8FFFFFF)),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (item.groupSummary.isNotBlank()) {
-                                    Text(
-                                        text = item.groupSummary,
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xCCFFFFFF)),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                }
+                                Text(
+                                    text = dateLabel,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFF93C5FD)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
                                 Spacer(modifier = GlanceModifier.height(4.dp))
                                 Text(
                                     text = item.summaryText,
@@ -553,7 +521,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Normal,
                                     ),
-                                    maxLines = 7,
+                                    maxLines = 8,
                                 )
                             }
                         }
@@ -601,11 +569,7 @@ class RemainderrWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxSize(),
                 ) {
                     items(summaries) { item ->
-                        val windowLabel = formatEmailWindowLabel(
-                            startMillis = item.batchStartMillis,
-                            endMillis = item.batchEndMillis,
-                            zone = zone,
-                        )
+                        val dateLabel = formatWidgetEmailDate(item, zone)
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
@@ -619,42 +583,15 @@ class RemainderrWidget : GlanceAppWidget() {
                                     .clickable(actionStartActivity<MainActivity>())
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
-                                Row(
-                                    modifier = GlanceModifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = windowLabel,
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xFF7CF0A8)),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        modifier = GlanceModifier.defaultWeight(),
-                                        maxLines = 1,
-                                    )
-                                    Spacer(modifier = GlanceModifier.width(6.dp))
-                                    Text(
-                                        text = "${item.emailCount} mails",
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xB8FFFFFF)),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (item.trackedEmailsLabel.isNotBlank()) {
-                                    Text(
-                                        text = item.trackedEmailsLabel,
-                                        style = TextStyle(
-                                            color = ColorProvider(Color(0xCCFFFFFF)),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                }
+                                Text(
+                                    text = dateLabel,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFF7CF0A8)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
                                 Spacer(modifier = GlanceModifier.height(4.dp))
                                 Text(
                                     text = item.summaryText,
@@ -663,7 +600,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Normal,
                                     ),
-                                    maxLines = 7,
+                                    maxLines = 8,
                                 )
                             }
                         }
@@ -925,15 +862,44 @@ class RemainderrWidget : GlanceAppWidget() {
         }
     }
 
-    private fun formatEmailWindowLabel(
-        startMillis: Long,
-        endMillis: Long,
+    private fun formatWidgetAcademicDate(
+        summary: AcademicSummaryEntity,
         zone: ZoneId,
     ): String {
-        val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-        val start = Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate().format(fmt)
-        val end = Instant.ofEpochMilli(endMillis).atZone(zone).toLocalDate().format(fmt)
-        return if (start == end) start else "$start – $end"
+        val parsedFromId = if (summary.id.startsWith("daily_gemini_")) {
+            runCatching { LocalDate.parse(summary.id.removePrefix("daily_gemini_")) }.getOrNull()
+        } else {
+            null
+        }
+        val date = parsedFromId ?: Instant.ofEpochMilli(
+            summary.windowStartMillis.takeIf { it > 0L } ?: summary.createdAt,
+        ).atZone(zone).toLocalDate()
+        return date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
+    }
+
+    private fun formatWidgetEmailDate(
+        summary: EmailBatchSummaryEntity,
+        zone: ZoneId,
+    ): String {
+        val fullFmt = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+        if (summary.id.startsWith("email_day_")) {
+            val parsed = runCatching { LocalDate.parse(summary.id.removePrefix("email_day_")) }.getOrNull()
+            if (parsed != null) return parsed.format(fullFmt)
+        }
+        val start = Instant.ofEpochMilli(
+            summary.batchStartMillis.takeIf { it > 0L } ?: summary.createdAt,
+        ).atZone(zone).toLocalDate()
+        val end = Instant.ofEpochMilli(
+            summary.batchEndMillis.takeIf { it > 0L } ?: summary.createdAt,
+        ).atZone(zone).toLocalDate()
+        return when {
+            start == end -> start.format(fullFmt)
+            start.year == end.year -> {
+                val shortFmt = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+                "${start.format(shortFmt)} – ${end.format(fullFmt)}"
+            }
+            else -> "${start.format(fullFmt)} – ${end.format(fullFmt)}"
+        }
     }
 }
 
@@ -979,6 +945,12 @@ class RefreshWidgetSummariesAction : ActionCallback {
             val db = AppDatabase.getInstance(context.applicationContext)
             val config = SecureConfigStore(context.applicationContext)
             if (app != null && config.getGeminiApiKey().isNotBlank()) {
+                if (!config.isEmailDailyV2Migrated()) {
+                    runCatching {
+                        app.container.repository.clearAllEmailBatchSummaries()
+                        config.setEmailDailyV2Migrated(true)
+                    }
+                }
                 val hasUnsummarizedEmails = runCatching {
                     db.trackedEmailMessageDao().getAllOnce().any { !it.isSummarized }
                 }.getOrDefault(false)

@@ -33,7 +33,7 @@ object ExamRegistrationDetector {
             .getAllOnce()
             .filter {
                 (it.id.startsWith("daily_gemini_") || it.id.startsWith("gemini_")) &&
-                    it.id !in scannedIds &&
+                    scanSignature(it) !in scannedIds &&
                     it.summaryText.isNotBlank()
             }
             .take(5)
@@ -45,6 +45,9 @@ object ExamRegistrationDetector {
         totalFound
     }
 
+    private fun scanSignature(summary: AcademicSummaryEntity): String =
+        "${summary.id}_${summary.messageCount}_${summary.createdAt}"
+
     private suspend fun scanSummaryLocked(
         appContext: Context,
         summary: AcademicSummaryEntity,
@@ -53,8 +56,9 @@ object ExamRegistrationDetector {
         val apiKey = config.getGeminiApiKey()
         if (apiKey.isBlank() || summary.summaryText.isBlank()) return 0
 
+        val sig = scanSignature(summary)
         val scannedIds = config.getScannedExamSummaryIds()
-        if (summary.id in scannedIds) return 0
+        if (sig in scannedIds) return 0
 
         val result = GeminiNotificationSummarizer.extractExamRegistrationDetails(
             apiKey = apiKey,
@@ -96,7 +100,7 @@ object ExamRegistrationDetector {
         if (toInsert.isNotEmpty()) {
             db.detectedExamRegistrationDao().insertAll(toInsert)
         }
-        config.markExamSummaryScanned(summary.id)
+        config.markExamSummaryScanned(sig)
         return toInsert.size
     }
 

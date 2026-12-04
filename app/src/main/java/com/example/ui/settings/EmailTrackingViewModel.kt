@@ -120,6 +120,15 @@ class EmailTrackingViewModel(
         ),
     )
 
+    init {
+        if (!secureConfigStore.isEmailDailyV2Migrated()) {
+            viewModelScope.launch {
+                repository.clearAllEmailBatchSummaries()
+                secureConfigStore.setEmailDailyV2Migrated(true)
+            }
+        }
+    }
+
     fun refreshConfigSnapshot() {
         opState.update {
             it.copy(
@@ -565,7 +574,7 @@ class EmailTrackingViewModel(
                 opState.update {
                     it.copy(
                         isSummarizing = false,
-                        statusMessage = "Summarized ${summaryRes.totalEmailsProcessed} new email(s) across ${summaryRes.batchesGenerated} batch(es). Existing summaries preserved.",
+                        statusMessage = "Updated ${summaryRes.batchesGenerated} email summary card(s) (${summaryRes.totalEmailsProcessed} email(s)).",
                         isStatusError = false,
                     )
                 }

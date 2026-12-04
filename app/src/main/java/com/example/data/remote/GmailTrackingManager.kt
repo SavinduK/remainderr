@@ -33,7 +33,6 @@ import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -65,7 +64,6 @@ class GmailTrackingManager(
 
         private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")
         private const val MAX_RESULTS_PER_RULE = 40
-        private const val BATCH_DAYS = 14L
 
         fun isValidEmail(raw: String): Boolean = EMAIL_REGEX.matches(raw.trim())
     }
@@ -236,6 +234,11 @@ class GmailTrackingManager(
                 )
             }
 
+            if (!secureConfigStore.isEmailDailyV2Migrated()) {
+                repository.clearAllEmailBatchSummaries()
+                secureConfigStore.setEmailDailyV2Migrated(true)
+            }
+
             val allStored = repository.getTrackedEmailsOnce()
             val matchingEmails = allStored.filter { mail ->
                 val ruleMatch = mail.ruleEmail.lowercase(Locale.US) in enabledEmails
@@ -252,87 +255,126 @@ class GmailTrackingManager(
                 } else {
                     ruleMatch || accountPrefixMatch || senderOrRecipientMatch
                 }
-            }.sortedBy { it.receivedAt }
+            }.sortedByDescending { it.receivedAt }
 
-            val unsummarizedEmails = matchingEmails.filter { !it.isSummarized }
-            val alreadySummarizedCount = matchingEmails.size - unsummarizedEmails.size
-
-            if (unsummarizedEmails.isEmpty()) {
+            if (matchingEmails.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("All ${matchingEmails.size} matching email(s) are already summarized. Fetch new mails to add new summaries."),
+                    IllegalStateException("No matching emails stored yet. Fetch mails first."),
                 )
             }
 
-            val anchorDate = Instant.ofEpochMilli(unsummarizedEmails.first().receivedAt)
-                .atZone(zone)
-                .toLocalDate()
+            val today = java.time.LocalDate.now(zone)
+            val existingById = repository.getEmailBatchSummariesOnce().associateBy { it.id }
+            val groupedByDate = matchingEmails.groupBy { mail ->
+                Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()
+            }
 
-            val groupedByBatch = unsummarizedEmails.groupBy { mail ->
-                val mailDate = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()
-                val days = ChronoUnit.DAYS.between(anchorDate, mailDate).coerceAtLeast(0L)
-                days / BATCH_DAYS
-            }.toSortedMap(compareByDescending { it })
+            val dailyDates = groupedByDate.keys
+                .filter { date -> !date.isBefore(today) || existingById.containsKey("email_day_$date") }
+                .sortedDescending()
 
-            val dateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
-            val generatedSummaries = mutableListOf<EmailBatchSummaryEntity>()
-            val processedEmailIds = mutableListOf<String>()
-            val batchTimestamp = System.currentTimeMillis()
+            val oldEmails = groupedByDate.entries
+                .filter { (date, _) -> date.isBefore(today) && !existingById.containsKey("email_day_$date") }
+                .flatMap { it.value }
+                .sortedByDescending { it.receivedAt }
 
-            for ((bucketIndex, batchEmails) in groupedByBatch) {
-                val windowStartDate = anchorDate.plusDays(bucketIndex * BATCH_DAYS)
-                val windowEndDate = windowStartDate.plusDays(BATCH_DAYS - 1L)
-                val batchWindowLabel = "${windowStartDate.format(dateFormatter)} – ${windowEndDate.format(dateFormatter)}"
+            val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+            var summariesUpdated = 0
+            var processedEmails = 0
 
-                val batchRuleEmails = batchEmails.map { it.ruleEmail.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                val trackedEmailsLabel = when {
-                    batchRuleEmails.isEmpty() -> enabledEmails.take(3).joinToString(", ")
-                    batchRuleEmails.size <= 3 -> batchRuleEmails.joinToString(", ")
-                    else -> "${batchRuleEmails.take(3).joinToString(", ")} +${batchRuleEmails.size - 3} more"
-                }
+            // 1. Summarize/update each active day (midnight to next midnight), updating same-day entry in place
+            for (date in dailyDates) {
+                val dayEmails = groupedByDate[date].orEmpty().sortedByDescending { it.receivedAt }
+                val summaryId = "email_day_$date"
+                val existing = existingById[summaryId]
+                val needsUpdate = dayEmails.any { !it.isSummarized } ||
+                    (existing != null && dayEmails.size != existing.emailCount) ||
+                    existing == null
+                if (!needsUpdate) continue
 
-                val summaryResult = GeminiNotificationSummarizer.summarizeEmailBatch(
+                val dayLabel = date.format(dateFormatter)
+                val runStartedAt = System.currentTimeMillis()
+                val summaryResult = GeminiNotificationSummarizer.summarizeDailyEmails(
                     apiKey = apiKey,
                     modelId = modelId,
-                    batchWindowLabel = batchWindowLabel,
-                    trackedEmailsLabel = trackedEmailsLabel,
-                    emails = batchEmails,
+                    dateLabel = dayLabel,
+                    emails = dayEmails,
                     zone = zone,
                 )
-
                 val summaryText = summaryResult.getOrElse { err ->
                     return@withContext Result.failure(err)
                 }
 
-                val batchStartMillis = windowStartDate.atStartOfDay(zone).toInstant().toEpochMilli()
-                val batchEndMillis = windowEndDate.plusDays(1L).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-                val newestMailInBatch = batchEmails.maxOfOrNull { it.receivedAt } ?: batchEndMillis
+                val dayStartMillis = date.atStartOfDay(zone).toInstant().toEpochMilli()
+                val dayEndMillis = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+                val trackedLabel = buildTrackedEmailsLabel(dayEmails, enabledEmails)
 
-                generatedSummaries.add(
-                    EmailBatchSummaryEntity(
-                        id = "batch_${windowStartDate}_${windowEndDate}_${batchTimestamp}_$bucketIndex",
-                        batchStartMillis = batchStartMillis,
-                        batchEndMillis = maxOf(newestMailInBatch, batchStartMillis),
-                        trackedEmailsLabel = trackedEmailsLabel,
-                        emailCount = batchEmails.size,
-                        summaryText = summaryText,
-                        modelId = modelId,
-                        createdAt = System.currentTimeMillis(),
-                    ),
+                val entity = EmailBatchSummaryEntity(
+                    id = summaryId,
+                    batchStartMillis = dayStartMillis,
+                    batchEndMillis = dayEndMillis,
+                    trackedEmailsLabel = trackedLabel,
+                    emailCount = dayEmails.size,
+                    summaryText = summaryText,
+                    modelId = modelId,
+                    createdAt = runStartedAt,
                 )
-                processedEmailIds.addAll(batchEmails.map { it.id })
+                repository.saveEmailBatchSummary(entity)
+                repository.markTrackedEmailsSummarized(dayEmails.map { it.id })
+                summariesUpdated++
+                processedEmails += dayEmails.size
             }
 
-            // Append new summaries without deleting older saved summaries, and mark processed emails
-            repository.saveEmailBatchSummaries(generatedSummaries)
-            repository.markTrackedEmailsSummarized(processedEmailIds)
+            // 2. Summarize all older emails into ONE archive summary card
+            if (oldEmails.isNotEmpty()) {
+                val archiveId = "email_old_archive"
+                val existingArchive = existingById[archiveId]
+                val archiveNeedsUpdate = oldEmails.any { !it.isSummarized } ||
+                    (existingArchive != null && oldEmails.size != existingArchive.emailCount)
+                if (archiveNeedsUpdate) {
+                    val runStartedAt = System.currentTimeMillis()
+                    val archiveResult = GeminiNotificationSummarizer.summarizeOldEmailsArchive(
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        emails = oldEmails,
+                        zone = zone,
+                    )
+                    val archiveText = archiveResult.getOrElse { err ->
+                        return@withContext Result.failure(err)
+                    }
+
+                    val earliestMillis = oldEmails.minOf { it.receivedAt }
+                    val latestMillis = oldEmails.maxOf { it.receivedAt }
+                    val trackedLabel = buildTrackedEmailsLabel(oldEmails, enabledEmails)
+
+                    val archiveEntity = EmailBatchSummaryEntity(
+                        id = archiveId,
+                        batchStartMillis = earliestMillis,
+                        batchEndMillis = latestMillis,
+                        trackedEmailsLabel = trackedLabel,
+                        emailCount = oldEmails.size,
+                        summaryText = archiveText,
+                        modelId = modelId,
+                        createdAt = runStartedAt,
+                    )
+                    repository.saveEmailBatchSummary(archiveEntity)
+                    repository.markTrackedEmailsSummarized(oldEmails.map { it.id })
+                    summariesUpdated++
+                    processedEmails += oldEmails.size
+                }
+            }
+
+            if (summariesUpdated == 0) {
+                return@withContext Result.failure(
+                    IllegalStateException("All ${matchingEmails.size} matching email(s) are already summarized."),
+                )
+            }
 
             Result.success(
                 EmailBatchSummarizeResult(
-                    batchesGenerated = generatedSummaries.size,
-                    totalEmailsProcessed = processedEmailIds.size,
-                    skippedAlreadySummarized = alreadySummarizedCount,
+                    batchesGenerated = summariesUpdated,
+                    totalEmailsProcessed = processedEmails,
+                    skippedAlreadySummarized = (matchingEmails.size - processedEmails).coerceAtLeast(0),
                     modelId = modelId,
                 ),
             )
@@ -340,6 +382,20 @@ class GmailTrackingManager(
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun buildTrackedEmailsLabel(
+        emails: List<TrackedEmailMessageEntity>,
+        fallbackEnabled: Set<String>,
+    ): String {
+        val batchRuleEmails = emails.map { it.ruleEmail.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return when {
+            batchRuleEmails.isEmpty() -> fallbackEnabled.take(3).joinToString(", ")
+            batchRuleEmails.size <= 3 -> batchRuleEmails.joinToString(", ")
+            else -> "${batchRuleEmails.take(3).joinToString(", ")} +${batchRuleEmails.size - 3} more"
         }
     }
 

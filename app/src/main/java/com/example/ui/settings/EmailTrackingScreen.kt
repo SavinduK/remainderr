@@ -92,6 +92,7 @@ import com.example.data.local.TrackedEmailRuleEntity
 import com.example.ui.theme.RemainderrTheme
 import com.google.android.gms.common.AccountPicker
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -928,16 +929,12 @@ private fun EmailBatchSummaryCard(
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    val parsed = remember(summary.summaryText) {
-        val rawLines = summary.summaryText.lines().dropWhile { it.isBlank() }
-        val titleLine = rawLines.getOrNull(0)?.trim().orEmpty()
-        val subtitleLine = rawLines.getOrNull(1)?.trim().orEmpty()
-        val bodyLines = rawLines.drop(2).dropWhile { it.isBlank() }
-        Triple(titleLine, subtitleLine, bodyLines)
+    val dateHeader = remember(summary.id, summary.batchStartMillis, summary.batchEndMillis) {
+        formatEmailSummaryDateHeader(summary)
     }
-    val titleLine = parsed.first
-    val subtitleLine = parsed.second
-    val bodyLines = parsed.third
+    val bulletLines = remember(summary.summaryText) {
+        extractEmailSummaryLines(summary.summaryText)
+    }
 
     Card(
         shape = RoundedCornerShape(28.dp),
@@ -957,36 +954,18 @@ private fun EmailBatchSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.accent.copy(alpha = 0.16f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.accent.copy(alpha = 0.16f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "Summary",
-                            color = palette.accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    if (subtitleLine.isNotEmpty()) {
-                        Text(
-                            text = subtitleLine,
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = "Summary",
+                        color = palette.accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 IconButton(
                     onClick = onDelete,
@@ -1001,54 +980,70 @@ private fun EmailBatchSummaryCard(
                 }
             }
 
-            if (titleLine.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = titleLine,
-                    color = palette.title,
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 22.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(modifier = Modifier.height(6.dp))
 
-            if (bodyLines.isNotEmpty()) {
-                val nonEmptyLines = remember(bodyLines) { bodyLines.filter { it.isNotBlank() } }
-                nonEmptyLines.forEachIndexed { index, rawLine ->
-                    val line = rawLine.trim()
-                    val isBullet = line.startsWith("•") ||
-                        line.startsWith("- ") ||
-                        line.startsWith("* ") ||
-                        line.startsWith("– ")
-                    val isMarkdownHeading = line.startsWith("#")
-                    val normalizedHeading = line.trimStart('#').trim()
-                    val isAllCapsHeading = !isBullet &&
-                        normalizedHeading.any { it.isLetter() } &&
-                        normalizedHeading == normalizedHeading.uppercase(Locale.US)
-                    val isColonHeading = !isBullet &&
-                        normalizedHeading.endsWith(":") &&
-                        normalizedHeading.length <= 60
-                    val isHeading = isMarkdownHeading || isAllCapsHeading || isColonHeading
+            Text(
+                text = dateHeader,
+                color = palette.title,
+                fontSize = 16.5.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 22.sp,
+            )
 
-                    val topSpace = when {
-                        isHeading -> if (index == 0) 10.dp else 14.dp
-                        isBullet -> 10.dp
-                        else -> if (index == 0) 8.dp else 6.dp
-                    }
-                    Spacer(modifier = Modifier.height(topSpace))
+            if (bulletLines.isNotEmpty()) {
+                bulletLines.forEachIndexed { index, line ->
+                    Spacer(modifier = Modifier.height(if (index == 0) 10.dp else 8.dp))
                     Text(
-                        text = if (isMarkdownHeading) normalizedHeading else line,
-                        color = if (isHeading) palette.title.copy(alpha = 0.92f) else palette.text,
+                        text = line,
+                        color = palette.text,
                         fontSize = 13.5.sp,
-                        fontWeight = if (isHeading) FontWeight.Bold else FontWeight.Normal,
                         lineHeight = 20.sp,
                     )
                 }
             }
         }
     }
+}
+
+private fun formatEmailSummaryDateHeader(
+    summary: EmailBatchSummaryEntity,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val fullFmt = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+    if (summary.id.startsWith("email_day_")) {
+        val parsed = runCatching { LocalDate.parse(summary.id.removePrefix("email_day_")) }.getOrNull()
+        if (parsed != null) return parsed.format(fullFmt)
+    }
+    val startDate = Instant.ofEpochMilli(
+        summary.batchStartMillis.takeIf { it > 0L } ?: summary.createdAt,
+    ).atZone(zone).toLocalDate()
+    val endDate = Instant.ofEpochMilli(
+        summary.batchEndMillis.takeIf { it > 0L } ?: summary.createdAt,
+    ).atZone(zone).toLocalDate()
+
+    return when {
+        startDate == endDate -> startDate.format(fullFmt)
+        startDate.year == endDate.year -> {
+            val shortFmt = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+            "${startDate.format(shortFmt)} – ${endDate.format(fullFmt)}"
+        }
+        else -> "${startDate.format(fullFmt)} – ${endDate.format(fullFmt)}"
+    }
+}
+
+private fun extractEmailSummaryLines(rawText: String): List<String> {
+    return rawText.lines()
+        .map { it.trim().replace("**", "").trimStart('#').trim() }
+        .filter { it.isNotBlank() }
+        .map { line ->
+            when {
+                line.startsWith("•") -> "• " + line.removePrefix("•").trim()
+                line.startsWith("- ") -> "• " + line.removePrefix("- ").trim()
+                line.startsWith("* ") -> "• " + line.removePrefix("* ").trim()
+                line.startsWith("– ") -> "• " + line.removePrefix("– ").trim()
+                else -> "• $line"
+            }
+        }
 }
 
 @Composable
