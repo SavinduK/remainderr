@@ -57,6 +57,7 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private var lastAutoSyncAttemptAt: Long = 0L
+    private var pendingAccountEmail: String? = null
 
     init {
         refreshSyncMetadata()
@@ -108,8 +109,14 @@ class SettingsViewModel(
         }
     }
 
-    fun startDriveAction(activity: Activity, action: DriveAction) {
+    fun startDriveAction(
+        activity: Activity,
+        action: DriveAction,
+        accountEmail: String? = null,
+    ) {
         if (_uiState.value.isSyncing) return
+        val targetEmail = accountEmail?.trim()?.takeIf { it.isNotBlank() }
+        pendingAccountEmail = targetEmail
         _uiState.update {
             it.copy(
                 isSyncing = true,
@@ -118,7 +125,9 @@ class SettingsViewModel(
             )
         }
         viewModelScope.launch {
-            val authResult = runCatching { googleDriveSyncManager.requestAuthorization(activity) }
+            val authResult = runCatching {
+                googleDriveSyncManager.requestAuthorization(activity, targetEmail)
+            }
             authResult.onSuccess { result ->
                 if (result.hasResolution() && result.pendingIntent != null) {
                     _uiState.update {
@@ -132,6 +141,7 @@ class SettingsViewModel(
                     if (!token.isNullOrBlank()) {
                         executeDriveAction(token, action)
                     } else {
+                        pendingAccountEmail = null
                         _uiState.update {
                             it.copy(
                                 isSyncing = false,
@@ -143,6 +153,7 @@ class SettingsViewModel(
                     }
                 }
             }.onFailure { err ->
+                pendingAccountEmail = null
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
@@ -162,6 +173,7 @@ class SettingsViewModel(
     fun handleAuthorizationIntentResult(activity: Activity, resultCode: Int, data: Intent?) {
         val action = _uiState.value.pendingAction ?: DriveAction.SYNC
         if (data == null && resultCode != Activity.RESULT_OK) {
+            pendingAccountEmail = null
             _uiState.update {
                 it.copy(
                     isSyncing = false,
@@ -226,9 +238,11 @@ class SettingsViewModel(
     }
 
     private suspend fun executeDriveAction(accessToken: String, action: DriveAction) {
+        val expectedEmail = pendingAccountEmail
+        pendingAccountEmail = null
         when (action) {
             DriveAction.CONNECT -> {
-                val res = googleDriveSyncManager.refreshAccountInfo(accessToken)
+                val res = googleDriveSyncManager.refreshAccountInfo(accessToken, expectedEmail)
                 res.onSuccess { (email, _) ->
                     _uiState.update {
                         it.copy(
@@ -340,6 +354,8 @@ class SettingsViewModel(
     }
 
     fun disconnectDrive() {
+        lastAutoSyncAttemptAt = 0L
+        pendingAccountEmail = null
         googleDriveSyncManager.disconnect()
         _uiState.update {
             it.copy(

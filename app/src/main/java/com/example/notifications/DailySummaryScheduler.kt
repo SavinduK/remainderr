@@ -103,11 +103,15 @@ object DailySummaryCoordinator {
             .getAllBySourceTypeOnce(TrackedUpdateRuleEntity.RULE_TYPE_GROUP)
 
         val needsV2Migration = !config.isDailyMsgSummaryV2Migrated()
+        val needsV3Refresh = !config.isDailyMsgSummaryV3Migrated()
         if (allGroupUpdates.isEmpty()) {
             if (needsV2Migration) {
                 cleanupLegacyAiSummaries(db, keepCanonicalDaily = false)
                 config.clearDismissedMsgSummaryDays()
                 config.setDailyMsgSummaryV2Migrated(true)
+            }
+            if (needsV3Refresh) {
+                config.setDailyMsgSummaryV3Migrated(true)
             }
             return@withLock DailySummaryOutcome.Skipped("No tracked group messages to summarize.")
         }
@@ -137,6 +141,7 @@ object DailySummaryCoordinator {
             val shouldGenerate = when {
                 needsV2Migration -> true
                 existing == null -> forceManual || dismissedAt == null || latestMsgAt > dismissedAt
+                needsV3Refresh -> true
                 else -> dayUpdates.size != existing.messageCount || latestMsgAt > existing.createdAt
             }
             if (!shouldGenerate) continue
@@ -189,6 +194,9 @@ object DailySummaryCoordinator {
         if (needsV2Migration && firstError == null) {
             cleanupLegacyAiSummaries(db, keepCanonicalDaily = true)
             config.setDailyMsgSummaryV2Migrated(true)
+        }
+        if (needsV3Refresh && firstError == null) {
+            config.setDailyMsgSummaryV3Migrated(true)
         }
 
         if (updatedDaysCount > 0 && latestCreated != null) {

@@ -145,9 +145,9 @@ object GeminiNotificationSummarizer {
             apiKey = cleanKey,
             modelId = resolvedModel,
             promptText = promptText,
-            maxOutputTokens = 320,
+            maxOutputTokens = 480,
         ).map { raw ->
-            sanitizeBulletSummary(raw, maxWords = 100)
+            sanitizeBulletSummary(raw, maxWords = 150)
         }
     }
 
@@ -465,7 +465,7 @@ object GeminiNotificationSummarizer {
 
         val digestLines = sorted.joinToString("\n") { item ->
             val timeStr = Instant.ofEpochMilli(item.receivedAt).atZone(zone).format(timeFmt)
-            val body = item.body.replace(Regex("""\s+"""), " ").trim().take(260)
+            val body = item.body.replace(Regex("""\s+"""), " ").trim().take(300)
             val sub = item.subText.takeIf { it.isNotBlank() }?.let { " [${it.trim()}]" }.orEmpty()
             val title = item.notificationTitle.takeIf {
                 it.isNotBlank() && !it.equals(item.groupName, ignoreCase = true)
@@ -474,13 +474,14 @@ object GeminiNotificationSummarizer {
         }
 
         return """
-            Summarize all tracked group messages from $periodLabel (00:00 to 23:59) into a very concise daily brief.
+            Summarize ALL relevant tracked group messages from $periodLabel (00:00 to 23:59) in concise point form.
             Strict rules:
-            - Maximum 100 words TOTAL.
-            - Highlight ONLY important updates (exam dates, deadlines, registration notices, schedule or venue changes, and required actions).
+            - Maximum 150 words TOTAL across the entire summary.
+            - Include EVERY distinct relevant message, announcement, event, schedule/venue change, deadline, reminder, link, or notice from the day — do NOT omit relevant messages or focus on only one single message.
+            - Keep each bullet point brief (1 short sentence or phrase) so all relevant messages fit comfortably within 150 words.
             - Output ONLY bullet points starting with "• ".
             - Do NOT include any title, date header, group-name heading, intro/outro sentence, markdown (#), or bold (**).
-            - Omit casual chatter, greetings, and duplicate points.
+            - Skip only pure noise (bare greetings like "hi", "ok", "thanks", single emojis, or exact duplicate messages).
 
             Messages from $periodLabel (${sorted.size}):
             $digestLines

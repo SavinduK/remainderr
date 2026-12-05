@@ -44,6 +44,7 @@ class SecureConfigStore(context: Context) {
         private const val PREF_SCANNED_EXAM_SUMMARY_IDS = "scanned_exam_summary_ids"
         private const val PREF_SCHEDULED_AI_RUN_TIMESTAMPS = "scheduled_ai_run_timestamps"
         private const val PREF_DAILY_MSG_SUMMARY_V2_MIGRATED = "daily_msg_summary_v2_migrated"
+        private const val PREF_DAILY_MSG_SUMMARY_V3_MIGRATED = "daily_msg_summary_v3_migrated"
         private const val PREF_DISMISSED_MSG_SUMMARY_DAYS = "dismissed_msg_summary_days"
         private const val PREF_EMAIL_DAILY_V2_MIGRATED = "email_daily_v2_migrated"
         private const val PREF_LAST_AUTO_EMAIL_ATTEMPT_AT = "last_auto_email_attempt_at"
@@ -341,6 +342,13 @@ class SecureConfigStore(context: Context) {
 
     fun setDailyMsgSummaryV2Migrated(migrated: Boolean) {
         prefs.edit().putBoolean(PREF_DAILY_MSG_SUMMARY_V2_MIGRATED, migrated).apply()
+    }
+
+    fun isDailyMsgSummaryV3Migrated(): Boolean =
+        prefs.getBoolean(PREF_DAILY_MSG_SUMMARY_V3_MIGRATED, false)
+
+    fun setDailyMsgSummaryV3Migrated(migrated: Boolean) {
+        prefs.edit().putBoolean(PREF_DAILY_MSG_SUMMARY_V3_MIGRATED, migrated).apply()
     }
 
     fun getDismissedMsgSummaryDays(): Map<String, Long> {

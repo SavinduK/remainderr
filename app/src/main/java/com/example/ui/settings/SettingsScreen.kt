@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.RemainderrTheme
+import com.google.android.gms.common.AccountPicker
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -96,6 +98,30 @@ fun SettingsScreen(
         activity?.let { act ->
             viewModel.handleAuthorizationIntentResult(act, result.resultCode, result.data)
         }
+    }
+
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!chosenEmail.isNullOrBlank() && activity != null) {
+                viewModel.startDriveAction(activity, DriveAction.CONNECT, accountEmail = chosenEmail)
+            }
+        }
+    }
+
+    val launchDriveAccountPicker: () -> Unit = {
+        val pickerIntent = AccountPicker.newChooseAccountIntent(
+            AccountPicker.AccountChooserOptions.Builder()
+                .setAllowableAccountsTypes(listOf("com.google"))
+                .setAlwaysShowAccountPicker(true)
+                .build(),
+        )
+        runCatching { accountPickerLauncher.launch(pickerIntent) }
+            .onFailure {
+                activity?.let { act -> viewModel.startDriveAction(act, DriveAction.CONNECT) }
+            }
     }
 
     LaunchedEffect(state.pendingResolution) {
@@ -202,7 +228,7 @@ fun SettingsScreen(
 
                     if (!state.isConnected) {
                         Button(
-                            onClick = { activity?.let { viewModel.startDriveAction(it, DriveAction.CONNECT) } },
+                            onClick = launchDriveAccountPicker,
                             enabled = !state.isSyncing && activity != null,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),

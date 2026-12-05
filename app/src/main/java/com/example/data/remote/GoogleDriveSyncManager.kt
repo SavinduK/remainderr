@@ -1,7 +1,9 @@
 package com.example.data.remote
 
+import android.accounts.Account
 import android.app.Activity
 import android.content.Context
+import android.util.Patterns
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.EmailBatchSummaryEntity
@@ -115,11 +117,19 @@ class GoogleDriveSyncManager(
         encodeDefaults = true
     }
 
-    suspend fun requestAuthorization(activity: Activity): AuthorizationResult =
+    suspend fun requestAuthorization(
+        activity: Activity,
+        accountEmail: String? = null,
+    ): AuthorizationResult =
         suspendCancellableCoroutine { cont ->
-            val request = AuthorizationRequest.builder()
+            val builder = AuthorizationRequest.builder()
                 .setRequestedScopes(REQUIRED_SCOPES)
-                .build()
+            val resolvedEmail = accountEmail?.trim().orEmpty()
+                .ifBlank { secureConfigStore.getDriveEmail().trim() }
+            if (resolvedEmail.isNotBlank() && Patterns.EMAIL_ADDRESS.matcher(resolvedEmail).matches()) {
+                builder.setAccount(Account(resolvedEmail, "com.google"))
+            }
+            val request = builder.build()
             Identity.getAuthorizationClient(activity)
                 .authorize(request)
                 .addOnSuccessListener { result ->
@@ -134,9 +144,13 @@ class GoogleDriveSyncManager(
         return Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
     }
 
-    suspend fun refreshAccountInfo(accessToken: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    suspend fun refreshAccountInfo(
+        accessToken: String,
+        expectedEmail: String? = null,
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val email = fetchUserEmail(accessToken)
+            val email = fetchUserEmail(accessToken).trim()
+                .ifBlank { expectedEmail?.trim().orEmpty() }
             if (email.isNotBlank()) secureConfigStore.setDriveEmail(email)
             val folderId = ensureSyncFolder(accessToken)
             email to folderId

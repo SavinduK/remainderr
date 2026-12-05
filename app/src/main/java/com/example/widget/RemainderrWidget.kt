@@ -580,7 +580,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Normal,
                                     ),
-                                    maxLines = 8,
+                                    maxLines = 14,
                                 )
                             }
                         }
@@ -664,7 +664,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Normal,
                                     ),
-                                    maxLines = 8,
+                                    maxLines = 14,
                                 )
                             }
                         }
@@ -767,7 +767,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Normal,
                                     ),
-                                    maxLines = 8,
+                                    maxLines = 14,
                                 )
                             }
                         }
