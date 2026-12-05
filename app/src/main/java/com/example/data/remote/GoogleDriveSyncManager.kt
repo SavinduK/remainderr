@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
@@ -70,6 +71,7 @@ data class DriveSyncSummary(
     val passwordsCount: Int,
     val examsCount: Int,
     val academicSummariesCount: Int = 0,
+    val emailSummariesCount: Int = 0,
     val uploadedFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
     val syncedAt: Long,
@@ -99,6 +101,7 @@ class GoogleDriveSyncManager(
         private const val FILE_PASSWORDS = "passwords.json"
         private const val FILE_EXAMS = "exams.json"
         private const val FILE_ACADEMIC_SUMMARIES = "academic_summaries.json"
+        private const val FILE_EMAIL_SUMMARIES = "email_summaries.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.file"),
@@ -383,6 +386,37 @@ class GoogleDriveSyncManager(
                 )
             }
 
+            // 7. Email Tracking Summaries (raw emails remain device-local)
+            val localEmailSummaries = repository.getEmailBatchSummariesOnce()
+            val localEmailSummariesJson = json.encodeToString(localEmailSummaries)
+            val remoteEmailSummariesFile = remoteFiles[FILE_EMAIL_SUMMARIES]
+            val mergedEmailSummaries: List<EmailBatchSummaryEntity>
+            if (isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
+                remoteEmailSummariesFile?.md5Checksum?.equals(md5Hex(localEmailSummariesJson), ignoreCase = true) == true
+            ) {
+                mergedEmailSummaries = localEmailSummaries
+                updatedHashes[FILE_EMAIL_SUMMARIES] = remoteEmailSummariesFile.md5Checksum!!
+                skippedFiles++
+            } else {
+                val remoteEmailSummariesText = remoteEmailSummariesFile?.let { readFileTextById(accessToken, it.id) }
+                val remoteEmailSummaries = remoteEmailSummariesText?.let { decodeEmailSummaries(it) }.orEmpty()
+                mergedEmailSummaries = mergeById(localEmailSummaries, remoteEmailSummaries) { a, b ->
+                    when {
+                        b.createdAt > a.createdAt -> b
+                        a.createdAt > b.createdAt -> a
+                        b.summaryText.length > a.summaryText.length -> b
+                        else -> a
+                    }
+                }
+                repository.replaceEmailBatchSummaries(mergedEmailSummaries)
+                uploadIfNeeded(
+                    FILE_EMAIL_SUMMARIES,
+                    remoteEmailSummariesFile,
+                    json.encodeToString(mergedEmailSummaries),
+                    remoteEmailSummariesText,
+                )
+            }
+
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
             secureConfigStore.setLastSyncedAt(now)
@@ -396,6 +430,7 @@ class GoogleDriveSyncManager(
                 passwordsCount = mergedPasswords.size,
                 examsCount = mergedRegs.size + mergedResults.size,
                 academicSummariesCount = mergedSummaries.size,
+                emailSummariesCount = mergedEmailSummaries.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -427,6 +462,7 @@ class GoogleDriveSyncManager(
             val marks = repository.getExamSubjectMarksOnce()
             val yearConfigs = repository.getExamYearConfigsOnce()
             val summaries = repository.getAcademicSummariesOnce()
+            val emailSummaries = repository.getEmailBatchSummariesOnce()
 
             val payloads = listOf(
                 FILE_NOTES to json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)),
@@ -443,6 +479,7 @@ class GoogleDriveSyncManager(
                     ),
                 ),
                 FILE_ACADEMIC_SUMMARIES to json.encodeToString(summaries),
+                FILE_EMAIL_SUMMARIES to json.encodeToString(emailSummaries),
             )
 
             for ((fileName, payload) in payloads) {
@@ -476,6 +513,7 @@ class GoogleDriveSyncManager(
                 passwordsCount = passwords.size,
                 examsCount = regs.size + results.size,
                 academicSummariesCount = summaries.size,
+                emailSummariesCount = emailSummaries.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -522,8 +560,13 @@ class GoogleDriveSyncManager(
                     updatedHashes[FILE_ACADEMIC_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
                 }
             }
+            val emailSummariesText = remoteFiles[FILE_EMAIL_SUMMARIES]?.let { f ->
+                readFileTextById(accessToken, f.id).also { txt ->
+                    updatedHashes[FILE_EMAIL_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                }
+            }
 
-            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null && summariesText == null) {
+            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null && summariesText == null && emailSummariesText == null) {
                 throw IllegalStateException("No synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
 
@@ -533,6 +576,7 @@ class GoogleDriveSyncManager(
             var passwordsCount = repository.getPasswordsOnce().size
             var examsCount = repository.getExamRegistrationsOnce().size + repository.getExamResultsOnce().size
             var summariesCount = repository.getAcademicSummariesOnce().size
+            var emailSummariesCount = repository.getEmailBatchSummariesOnce().size
 
             notesText?.let {
                 val payload = decodeNotesPayload(it)
@@ -572,6 +616,11 @@ class GoogleDriveSyncManager(
                 repository.replaceAcademicSummaries(summaries)
                 summariesCount = summaries.size
             }
+            emailSummariesText?.let {
+                val emailSummaries = decodeEmailSummaries(it)
+                repository.replaceEmailBatchSummaries(emailSummaries)
+                emailSummariesCount = emailSummaries.size
+            }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
@@ -586,6 +635,7 @@ class GoogleDriveSyncManager(
                 passwordsCount = passwordsCount,
                 examsCount = examsCount,
                 academicSummariesCount = summariesCount,
+                emailSummariesCount = emailSummariesCount,
                 syncedAt = now,
             )
         }
@@ -625,6 +675,10 @@ class GoogleDriveSyncManager(
         return runCatching { json.decodeFromString<List<AcademicSummaryEntity>>(text) }.getOrDefault(emptyList())
     }
 
+    private fun decodeEmailSummaries(text: String): List<EmailBatchSummaryEntity> {
+        return runCatching { json.decodeFromString<List<EmailBatchSummaryEntity>>(text) }.getOrDefault(emptyList())
+    }
+
     private fun <T : Any> mergeById(
         local: List<T>,
         remote: List<T>,
@@ -652,6 +706,7 @@ class GoogleDriveSyncManager(
         is ExamSubjectMarkEntity -> item.id
         is ExamYearConfigEntity -> "year_${item.year}"
         is AcademicSummaryEntity -> item.id
+        is EmailBatchSummaryEntity -> item.id
         else -> item.hashCode().toString()
     }
 

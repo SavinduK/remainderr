@@ -191,6 +191,7 @@ data class TrackedEmailMessageEntity(
     val isSummarized: Boolean = false,
 )
 
+@Serializable
 @Entity(tableName = "email_batch_summaries")
 data class EmailBatchSummaryEntity(
     @PrimaryKey val id: String,

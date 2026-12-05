@@ -268,7 +268,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Sync Complete",
-                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
+                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -310,7 +310,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Restore Complete",
-                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} update summaries.",
+                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries.",
                         )
                     }
                 }.onFailure { err ->

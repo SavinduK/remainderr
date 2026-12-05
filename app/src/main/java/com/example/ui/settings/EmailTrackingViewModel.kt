@@ -316,6 +316,51 @@ class EmailTrackingViewModel(
         }
     }
 
+    fun autoFetchEmailsSilently(activity: Activity) {
+        val current = opState.value
+        if (current.isFetchingEmails || current.isSummarizing) return
+
+        val enabledAccounts = secureConfigStore.getGmailAccounts()
+            .filter { it.isEnabled }
+            .map { it.email }
+        if (enabledAccounts.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        val thirtyMinutesMillis = 30L * 60L * 1000L
+        val lastRunAt = maxOf(
+            secureConfigStore.getLastEmailSyncAt(),
+            secureConfigStore.getLastAutoEmailAttemptAt(),
+        )
+        if (now - lastRunAt < thirtyMinutesMillis) return
+
+        secureConfigStore.setLastAutoEmailAttemptAt(now)
+        viewModelScope.launch {
+            var syncedAny = false
+            for (accountEmail in enabledAccounts) {
+                val authResult = runCatching {
+                    gmailTrackingManager.requestAuthorization(activity, accountEmail)
+                }.getOrNull() ?: continue
+                val token = authResult.accessToken
+                if (!authResult.hasResolution() && !token.isNullOrBlank()) {
+                    val fetchRes = runCatching {
+                        gmailTrackingManager.fetchEmailsForAccount(token, accountEmail)
+                    }.getOrNull()
+                    if (fetchRes?.isSuccess == true) {
+                        syncedAny = true
+                    }
+                }
+            }
+            if (syncedAny) {
+                opState.update {
+                    it.copy(
+                        signedInAccounts = secureConfigStore.getGmailAccounts(),
+                        lastSyncAt = secureConfigStore.getLastEmailSyncAt(),
+                    )
+                }
+            }
+        }
+    }
+
     fun fetchEmailsAcrossEnabledAccounts(activity: Activity) {
         if (opState.value.isFetchingEmails || opState.value.isSummarizing) return
         val enabledAccounts = secureConfigStore.getGmailAccounts()

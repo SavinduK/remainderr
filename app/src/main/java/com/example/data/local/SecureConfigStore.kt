@@ -46,6 +46,9 @@ class SecureConfigStore(context: Context) {
         private const val PREF_DAILY_MSG_SUMMARY_V2_MIGRATED = "daily_msg_summary_v2_migrated"
         private const val PREF_DISMISSED_MSG_SUMMARY_DAYS = "dismissed_msg_summary_days"
         private const val PREF_EMAIL_DAILY_V2_MIGRATED = "email_daily_v2_migrated"
+        private const val PREF_LAST_AUTO_EMAIL_ATTEMPT_AT = "last_auto_email_attempt_at"
+        private const val PREF_LAST_MORNING_DIGEST_DATE = "last_morning_digest_7am_date"
+        private const val PREF_REQUESTED_POST_NOTIFICATIONS = "requested_post_notifications"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
         const val MAX_SCHEDULED_AI_REQUESTS = 5
         const val MAX_SCHEDULED_AI_RUNS_PER_WEEK = 8
@@ -360,5 +363,26 @@ class SecureConfigStore(context: Context) {
 
     fun setEmailDailyV2Migrated(migrated: Boolean) {
         prefs.edit().putBoolean(PREF_EMAIL_DAILY_V2_MIGRATED, migrated).apply()
+    }
+
+    fun getLastAutoEmailAttemptAt(): Long =
+        prefs.getLong(PREF_LAST_AUTO_EMAIL_ATTEMPT_AT, 0L)
+
+    fun setLastAutoEmailAttemptAt(epochMillis: Long) {
+        prefs.edit().putLong(PREF_LAST_AUTO_EMAIL_ATTEMPT_AT, epochMillis).apply()
+    }
+
+    fun getLastMorningDigestDate(): String =
+        prefs.getString(PREF_LAST_MORNING_DIGEST_DATE, "") ?: ""
+
+    fun setLastMorningDigestDate(isoDate: String) {
+        prefs.edit().putString(PREF_LAST_MORNING_DIGEST_DATE, isoDate.trim()).apply()
+    }
+
+    fun hasRequestedPostNotifications(): Boolean =
+        prefs.getBoolean(PREF_REQUESTED_POST_NOTIFICATIONS, false)
+
+    fun setRequestedPostNotifications(requested: Boolean) {
+        prefs.edit().putBoolean(PREF_REQUESTED_POST_NOTIFICATIONS, requested).apply()
     }
 }

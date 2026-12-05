@@ -574,6 +574,14 @@ class RemainderrRepository(
         refreshWidget()
     }
 
+    suspend fun replaceEmailBatchSummaries(summaries: List<EmailBatchSummaryEntity>) {
+        db.withTransaction {
+            db.emailBatchSummaryDao().deleteAll()
+            if (summaries.isNotEmpty()) db.emailBatchSummaryDao().insertAll(summaries)
+        }
+        refreshWidget()
+    }
+
     // --- DETECTED EXAM REGISTRATIONS FROM WHATSAPP (DEVICE-LOCAL) ---
     val detectedExamRegistrations: Flow<List<DetectedExamRegistrationEntity>> =
         db.detectedExamRegistrationDao().observeAll()

@@ -1,6 +1,8 @@
 package com.example.widget
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -16,14 +18,15 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
-import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
@@ -94,15 +97,33 @@ class RemainderrWidget : GlanceAppWidget() {
 
     companion object {
         const val PAGE_TASKS = 0
-        const val PAGE_MSG_SUMMARIES = 1
-        const val PAGE_EMAIL_SUMMARIES = 2
+        const val PAGE_EMAIL_SUMMARIES = 1
+        const val PAGE_MSG_SUMMARIES = 2
         const val PAGE_SCHEDULED_AI = 3
         const val PAGE_COUNT = 4
+
+        const val EXTRA_WIDGET_DESTINATION = "widget_destination"
+        const val DEST_TASKS = "tasks"
+        const val DEST_EXAMS = "exams"
+        const val DEST_MSG_SUMMARIES = "msg_updates"
+        const val DEST_EMAIL_TRACKING = "email_tracking"
+        const val DEST_SCHEDULED_AI = "scheduled_ai"
 
         val KEY_WIDGET_PAGE = intPreferencesKey("widget_page")
         val KEY_IS_REFRESHING = booleanPreferencesKey("widget_is_refreshing")
         val KEY_REFRESH_STATUS = stringPreferencesKey("widget_refresh_status")
         val PARAM_TARGET_PAGE = ActionParameters.Key<Int>("target_page")
+
+        fun buildOpenAppIntent(context: Context, destination: String): Intent {
+            return Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("remainderr://open/$destination")
+                putExtra(EXTRA_WIDGET_DESTINATION, destination)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        }
     }
 
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
@@ -172,7 +193,12 @@ class RemainderrWidget : GlanceAppWidget() {
                 .take(8)
 
             val latestScheduledResults = scheduledResults
-                .sortedByDescending { it.createdAt }
+                .sortedWith(
+                    compareBy<ScheduledAiResultEntity>(
+                        { it.queryPrompt.trim().lowercase(Locale.US) },
+                        { -it.createdAt },
+                    ),
+                )
                 .take(8)
 
             val examSummary = buildExamSummary(registrations, today)
@@ -308,6 +334,9 @@ class RemainderrWidget : GlanceAppWidget() {
         examSummary: WidgetExamSummary,
         zone: ZoneId,
     ) {
+        val context = LocalContext.current
+        val openTasksAction = actionStartActivity(buildOpenAppIntent(context, DEST_TASKS))
+        val openExamsAction = actionStartActivity(buildOpenAppIntent(context, DEST_EXAMS))
         val dateLabel = today
             .format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
             .uppercase(Locale.ENGLISH)
@@ -317,7 +346,6 @@ class RemainderrWidget : GlanceAppWidget() {
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
-                    .clickable(actionStartActivity<MainActivity>())
                     .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -325,6 +353,7 @@ class RemainderrWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .cornerRadius(10.dp)
                         .background(Color(0x663A86FF))
+                        .clickable(openTasksAction)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -352,6 +381,7 @@ class RemainderrWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .cornerRadius(24.dp)
                             .background(Color(0x4534C759))
+                            .clickable(openTasksAction)
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -370,13 +400,18 @@ class RemainderrWidget : GlanceAppWidget() {
 
                     Spacer(modifier = GlanceModifier.width(6.dp))
                 } else {
-                    Spacer(modifier = GlanceModifier.defaultWeight())
+                    Spacer(
+                        modifier = GlanceModifier
+                            .defaultWeight()
+                            .clickable(openTasksAction),
+                    )
                 }
 
                 Box(
                     modifier = GlanceModifier
                         .cornerRadius(10.dp)
                         .background(examSummary.pillColor)
+                        .clickable(openExamsAction)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -401,7 +436,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .clickable(actionStartActivity<MainActivity>()),
+                        .clickable(openTasksAction),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -425,7 +460,7 @@ class RemainderrWidget : GlanceAppWidget() {
                         Row(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
-                                .clickable(actionStartActivity<MainActivity>())
+                                .clickable(openTasksAction)
                                 .padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -478,11 +513,15 @@ class RemainderrWidget : GlanceAppWidget() {
         refreshStatus: String,
         zone: ZoneId,
     ) {
+        val context = LocalContext.current
+        val openMsgsAction = actionStartActivity(buildOpenAppIntent(context, DEST_MSG_SUMMARIES))
+
         Column(modifier = GlanceModifier.fillMaxSize()) {
             SummaryPageHeader(
                 title = "MSG UPDATES",
                 pillColor = Color(0x663A86FF),
                 titleColor = Color(0xFFDCEBFF),
+                destination = DEST_MSG_SUMMARIES,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
             )
@@ -491,7 +530,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .clickable(actionStartActivity<MainActivity>()),
+                        .clickable(openMsgsAction),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -510,6 +549,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 ) {
                     items(summaries) { item ->
                         val dateLabel = formatWidgetAcademicDate(item, zone)
+                        val bodyText = sortSummaryBulletsAlphabetically(item.summaryText)
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
@@ -520,7 +560,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                     .fillMaxWidth()
                                     .cornerRadius(12.dp)
                                     .background(Color(0x28FFFFFF))
-                                    .clickable(actionStartActivity<MainActivity>())
+                                    .clickable(openMsgsAction)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
                                 Text(
@@ -534,7 +574,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                 )
                                 Spacer(modifier = GlanceModifier.height(4.dp))
                                 Text(
-                                    text = item.summaryText,
+                                    text = bodyText,
                                     style = TextStyle(
                                         color = ColorProvider(Color.White),
                                         fontSize = 12.sp,
@@ -557,11 +597,15 @@ class RemainderrWidget : GlanceAppWidget() {
         refreshStatus: String,
         zone: ZoneId,
     ) {
+        val context = LocalContext.current
+        val openEmailsAction = actionStartActivity(buildOpenAppIntent(context, DEST_EMAIL_TRACKING))
+
         Column(modifier = GlanceModifier.fillMaxSize()) {
             SummaryPageHeader(
                 title = "EMAIL BRIEFS",
                 pillColor = Color(0x5516402B),
                 titleColor = Color(0xFF7CF0A8),
+                destination = DEST_EMAIL_TRACKING,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
             )
@@ -570,7 +614,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .clickable(actionStartActivity<MainActivity>()),
+                        .clickable(openEmailsAction),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -589,6 +633,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 ) {
                     items(summaries) { item ->
                         val dateLabel = formatWidgetEmailDate(item, zone)
+                        val bodyText = sortSummaryBulletsAlphabetically(item.summaryText)
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
@@ -599,7 +644,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                     .fillMaxWidth()
                                     .cornerRadius(12.dp)
                                     .background(Color(0x28FFFFFF))
-                                    .clickable(actionStartActivity<MainActivity>())
+                                    .clickable(openEmailsAction)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
                                 Text(
@@ -613,7 +658,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                 )
                                 Spacer(modifier = GlanceModifier.height(4.dp))
                                 Text(
-                                    text = item.summaryText,
+                                    text = bodyText,
                                     style = TextStyle(
                                         color = ColorProvider(Color.White),
                                         fontSize = 12.sp,
@@ -636,11 +681,15 @@ class RemainderrWidget : GlanceAppWidget() {
         refreshStatus: String,
         zone: ZoneId,
     ) {
+        val context = LocalContext.current
+        val openScheduledAction = actionStartActivity(buildOpenAppIntent(context, DEST_SCHEDULED_AI))
+
         Column(modifier = GlanceModifier.fillMaxSize()) {
             SummaryPageHeader(
                 title = "SCHEDULED",
                 pillColor = Color(0x557C3AED),
                 titleColor = Color(0xFFD8B4FE),
+                destination = DEST_SCHEDULED_AI,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
             )
@@ -649,7 +698,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .clickable(actionStartActivity<MainActivity>()),
+                        .clickable(openScheduledAction),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -677,6 +726,7 @@ class RemainderrWidget : GlanceAppWidget() {
                         } else {
                             "Weekly"
                         }
+                        val bodyText = sortSummaryBulletsAlphabetically(item.summaryText)
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
@@ -687,7 +737,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                     .fillMaxWidth()
                                     .cornerRadius(12.dp)
                                     .background(Color(0x28FFFFFF))
-                                    .clickable(actionStartActivity<MainActivity>())
+                                    .clickable(openScheduledAction)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
                                 Text(
@@ -711,7 +761,7 @@ class RemainderrWidget : GlanceAppWidget() {
                                 )
                                 Spacer(modifier = GlanceModifier.height(4.dp))
                                 Text(
-                                    text = item.summaryText,
+                                    text = bodyText,
                                     style = TextStyle(
                                         color = ColorProvider(Color.White),
                                         fontSize = 12.sp,
@@ -732,9 +782,11 @@ class RemainderrWidget : GlanceAppWidget() {
         title: String,
         pillColor: Color,
         titleColor: Color,
+        destination: String,
         isRefreshing: Boolean,
         refreshStatus: String,
     ) {
+        val context = LocalContext.current
         Row(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -745,7 +797,7 @@ class RemainderrWidget : GlanceAppWidget() {
                 modifier = GlanceModifier
                     .cornerRadius(10.dp)
                     .background(pillColor)
-                    .clickable(actionStartActivity<MainActivity>())
+                    .clickable(actionStartActivity(buildOpenAppIntent(context, destination)))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Text(
@@ -848,15 +900,15 @@ class RemainderrWidget : GlanceAppWidget() {
             )
             Spacer(modifier = GlanceModifier.width(4.dp))
             PageTabChip(
-                label = "Msgs",
-                selected = currentPage == PAGE_MSG_SUMMARIES,
-                targetPage = PAGE_MSG_SUMMARIES,
-            )
-            Spacer(modifier = GlanceModifier.width(4.dp))
-            PageTabChip(
                 label = "Emails",
                 selected = currentPage == PAGE_EMAIL_SUMMARIES,
                 targetPage = PAGE_EMAIL_SUMMARIES,
+            )
+            Spacer(modifier = GlanceModifier.width(4.dp))
+            PageTabChip(
+                label = "Msgs",
+                selected = currentPage == PAGE_MSG_SUMMARIES,
+                targetPage = PAGE_MSG_SUMMARIES,
             )
             Spacer(modifier = GlanceModifier.width(4.dp))
             PageTabChip(
@@ -1023,6 +1075,56 @@ class RemainderrWidget : GlanceAppWidget() {
             }
             else -> "${start.format(fullFmt)} – ${end.format(fullFmt)}"
         }
+    }
+
+    private fun sortSummaryBulletsAlphabetically(rawText: String): String {
+        val lines = rawText.trim().lines()
+        if (lines.size <= 1) return rawText.trim()
+
+        val result = mutableListOf<String>()
+        val bulletBuffer = mutableListOf<String>()
+
+        fun isBulletLine(line: String): Boolean {
+            val trimmed = line.trimStart()
+            return trimmed.startsWith("•") || trimmed.startsWith("- ") || trimmed.startsWith("* ")
+        }
+
+        fun bulletSortKey(line: String): String {
+            return line.trimStart()
+                .removePrefix("•")
+                .removePrefix("-")
+                .removePrefix("*")
+                .trim()
+                .lowercase(Locale.US)
+        }
+
+        fun flushBullets() {
+            if (bulletBuffer.isNotEmpty()) {
+                result.addAll(bulletBuffer.sortedBy { bulletSortKey(it) })
+                bulletBuffer.clear()
+            }
+        }
+
+        val hasAnyBullet = lines.any { isBulletLine(it) }
+        if (!hasAnyBullet) {
+            return lines
+                .filter { it.isNotBlank() }
+                .sortedBy { it.trim().lowercase(Locale.US) }
+                .joinToString("\n")
+        }
+
+        for (line in lines) {
+            if (isBulletLine(line)) {
+                bulletBuffer.add(line.trim())
+            } else {
+                flushBullets()
+                if (line.isNotBlank() || result.isNotEmpty()) {
+                    result.add(line.trimEnd())
+                }
+            }
+        }
+        flushBullets()
+        return result.joinToString("\n").trim()
     }
 }
 

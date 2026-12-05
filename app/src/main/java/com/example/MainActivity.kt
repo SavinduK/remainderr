@@ -1,30 +1,42 @@
 package com.example
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -34,6 +46,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.notifications.DailySummaryScheduler
+import com.example.notifications.MorningDigestScheduler
 import com.example.notifications.ScheduledAiCoordinator
 import com.example.notifications.ScheduledAiScheduler
 import com.example.ui.components.MainTab
@@ -45,6 +58,7 @@ import com.example.ui.diary.EditDiaryEntryScreen
 import com.example.ui.exams.ExamResultDetailScreen
 import com.example.ui.exams.ExamStreamDetailScreen
 import com.example.ui.exams.ExamsScreen
+import com.example.ui.exams.ExamsTab
 import com.example.ui.exams.ExamsViewModel
 import com.example.ui.navigation.AddDiaryEntryRoute
 import com.example.ui.navigation.AddNoteRoute
@@ -85,11 +99,33 @@ import com.example.ui.theme.RemainderrTheme
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
+import com.example.widget.RemainderrWidget
 
 class MainActivity : ComponentActivity() {
+
+    private val pendingWidgetDestination = MutableStateFlow<String?>(null)
+
+    private fun extractWidgetDestination(intent: Intent?): String? {
+        if (intent == null) return null
+        val fromExtra = intent.getStringExtra(RemainderrWidget.EXTRA_WIDGET_DESTINATION)
+        if (!fromExtra.isNullOrBlank()) return fromExtra
+        val data = intent.data
+        if (data?.scheme == "remainderr" && data.host == "open") {
+            return data.lastPathSegment?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractWidgetDestination(intent)?.let { pendingWidgetDestination.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingWidgetDestination.value = extractWidgetDestination(intent)
 
         val container = (application as RemainderrApplication).container
 
@@ -149,6 +185,97 @@ class MainActivity : ComponentActivity() {
                     ),
                 )
 
+                val widgetDestination by pendingWidgetDestination.collectAsStateWithLifecycle()
+
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    if (granted) {
+                        MorningDigestScheduler.scheduleNext7Am(this@MainActivity)
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val alreadyGranted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!alreadyGranted && !container.secureConfigStore.hasRequestedPostNotifications()) {
+                            container.secureConfigStore.setRequestedPostNotifications(true)
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
+
+                LaunchedEffect(lifecycle, emailTrackingViewModel) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (true) {
+                            emailTrackingViewModel.autoFetchEmailsSilently(this@MainActivity)
+                            val thirtyMinutesMs = 30L * 60L * 1000L
+                            val lastRunAt = maxOf(
+                                container.secureConfigStore.getLastEmailSyncAt(),
+                                container.secureConfigStore.getLastAutoEmailAttemptAt(),
+                            )
+                            val elapsed = (System.currentTimeMillis() - lastRunAt).coerceAtLeast(0L)
+                            val waitMs = (thirtyMinutesMs - elapsed).coerceIn(60_000L, thirtyMinutesMs)
+                            delay(waitMs)
+                        }
+                    }
+                }
+
+                LaunchedEffect(widgetDestination) {
+                    val dest = widgetDestination ?: return@LaunchedEffect
+                    pendingWidgetDestination.value = null
+                    when (dest) {
+                        RemainderrWidget.DEST_TASKS -> {
+                            navController.navigate(TasksRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        RemainderrWidget.DEST_EXAMS -> {
+                            examsViewModel.setTab(ExamsTab.REGISTRATION)
+                            navController.navigate(ExamsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        RemainderrWidget.DEST_MSG_SUMMARIES -> {
+                            examsViewModel.setTab(ExamsTab.UPDATES)
+                            navController.navigate(ExamsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        RemainderrWidget.DEST_EMAIL_TRACKING -> {
+                            navController.navigate(EmailTrackingRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
+                        RemainderrWidget.DEST_SCHEDULED_AI -> {
+                            navController.navigate(ScheduledAiRequestsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+
                 DisposableEffect(this@MainActivity, settingsViewModel) {
                     val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                     val mainHandler = Handler(Looper.getMainLooper())
@@ -199,6 +326,7 @@ class MainActivity : ComponentActivity() {
                             Lifecycle.Event.ON_START -> {
                                 registerWifiMonitor()
                                 DailySummaryScheduler.scheduleNext6Am(this@MainActivity)
+                                MorningDigestScheduler.scheduleNext7Am(this@MainActivity)
                                 ScheduledAiScheduler.scheduleDailyCheck(this@MainActivity)
                                 lifecycleScope.launch { container.repository.refreshWidget() }
                                 lifecycleScope.launch(Dispatchers.IO) {
