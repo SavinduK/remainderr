@@ -30,15 +30,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,13 +44,20 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,11 +85,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenAiConfig: () -> Unit,
-    onOpenScheduledAi: () -> Unit,
-    onOpenTransactions: () -> Unit,
-    onOpenDiary: () -> Unit,
-    onOpenNotificationTracking: () -> Unit,
-    onOpenEmailTracking: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -348,49 +348,12 @@ fun SettingsScreen(
                 onClick = onOpenAiConfig,
             )
 
-            // Transactions Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.Filled.AttachMoney,
-                title = stringResource(R.string.transactions_title),
-                subtitle = "Track expenses, income, and cards",
-                testTag = "nav_transactions",
-                onClick = onOpenTransactions,
-            )
-
-            // Diary Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.AutoMirrored.Filled.MenuBook,
-                title = stringResource(R.string.nav_diary),
-                subtitle = "Write daily journal entries & photos",
-                testTag = "nav_diary",
-                onClick = onOpenDiary,
-            )
-
-            // Notification Tracking Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.Filled.NotificationsActive,
-                title = stringResource(R.string.notification_tracking_title),
-                subtitle = "Track group & app messages locally",
-                testTag = "nav_notification_tracking",
-                onClick = onOpenNotificationTracking,
-            )
-
-            // Email Tracking Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.Filled.Email,
-                title = stringResource(R.string.email_tracking_title),
-                subtitle = "Sign in multiple Gmail accounts & summarize",
-                testTag = "nav_email_tracking",
-                onClick = onOpenEmailTracking,
-            )
-
-            // Scheduled AI Requests Navigation Card
-            SettingsNavigationCard(
-                icon = Icons.Filled.Schedule,
-                title = stringResource(R.string.scheduled_ai_title),
-                subtitle = "Weekly & monthly short AI search digests",
-                testTag = "nav_scheduled_ai",
-                onClick = onOpenScheduledAi,
+            // GitHub Personal Access Token Card
+            GitHubAuthSettingsCard(
+                state = state,
+                onTokenChanged = { viewModel.onGitHubTokenChanged(it) },
+                onVerifyAndSave = { viewModel.verifyAndSaveGitHubToken() },
+                onRemoveToken = { viewModel.clearGitHubToken() },
             )
         }
     }
@@ -524,3 +487,206 @@ private fun SettingsNavigationCard(
         }
     }
 }
+
+@Composable
+private fun GitHubAuthSettingsCard(
+    state: SettingsUiState,
+    onTokenChanged: (String) -> Unit,
+    onVerifyAndSave: () -> Unit,
+    onRemoveToken: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    var showToken by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.card),
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("github_pat_settings_card"),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = stringResource(R.string.github_pat_title),
+                            color = palette.title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (state.isGitHubTokenSaved && state.gitHubUsername.isNotBlank()) {
+                                "@${state.gitHubUsername} • Encrypted on device"
+                            } else if (state.isGitHubTokenSaved) {
+                                "Token stored encrypted on device"
+                            } else {
+                                "Read-only Contents & Metadata access"
+                            },
+                            color = palette.subtext,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                val statusColor = if (state.isGitHubTokenSaved) palette.success else palette.subtext
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(statusColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (state.isGitHubTokenSaved) "Connected" else "Not Set",
+                        color = statusColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            OutlinedTextField(
+                value = state.gitHubTokenInput,
+                onValueChange = onTokenChanged,
+                label = { Text("Personal Access Token") },
+                placeholder = {
+                    Text(
+                        if (state.isGitHubTokenSaved) "Saved • Paste new token to replace"
+                        else "github_pat_... or ghp_...",
+                    )
+                },
+                singleLine = true,
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showToken = !showToken },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (showToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showToken) "Hide token" else "Show token",
+                            tint = palette.subtext,
+                        )
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = palette.background,
+                    unfocusedContainerColor = palette.background,
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.border,
+                    focusedTextColor = palette.title,
+                    unfocusedTextColor = palette.title,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("github_pat_input"),
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Fine-grained PAT: All repositories • Contents & Metadata (read-only)",
+                color = palette.subtext,
+                fontSize = 11.5.sp,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (state.isGitHubTokenSaved || state.gitHubTokenInput.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onRemoveToken,
+                        enabled = !state.isVerifyingGitHub,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.delete.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("clear_github_pat_button"),
+                    ) {
+                        Text(
+                            text = "Remove",
+                            color = palette.delete,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onVerifyAndSave,
+                    enabled = !state.isVerifyingGitHub &&
+                        (state.gitHubTokenInput.isNotBlank() || state.isGitHubTokenSaved),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("save_github_pat_button"),
+                ) {
+                    if (state.isVerifyingGitHub) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text(
+                            text = if (state.gitHubTokenInput.isBlank() && state.isGitHubTokenSaved) {
+                                "Verify"
+                            } else {
+                                "Verify & Save"
+                            },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            state.gitHubStatusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = msg,
+                    color = if (state.isGitHubStatusError) palette.taskRed else palette.accent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+

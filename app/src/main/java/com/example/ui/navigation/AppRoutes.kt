@@ -19,9 +19,11 @@ import kotlinx.serialization.Serializable
 @Serializable data class ExamStreamDetailRoute(val streamId: String)
 @Serializable data class ExamResultDetailRoute(val examResultId: String)
 
+@Serializable object ToolsRoute
 @Serializable object SettingsRoute
 @Serializable object AiConfigRoute
 @Serializable object NotificationTrackingRoute
 @Serializable object EmailTrackingRoute
+@Serializable object GitHubActivityRoute
 @Serializable object ScheduledAiRequestsRoute
 @Serializable object PasswordsRoute

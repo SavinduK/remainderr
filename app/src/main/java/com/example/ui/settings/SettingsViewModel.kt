@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.SecureConfigStore
+import com.example.data.remote.GitHubActivityManager
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
 import com.example.notifications.GeminiModelOption
@@ -42,6 +43,12 @@ data class SettingsUiState(
     val availableGeminiModels: List<GeminiModelOption> = GeminiNotificationSummarizer.defaultMiniModels25,
     val isLoadingGeminiModels: Boolean = false,
     val geminiStatusMessage: String? = null,
+    val gitHubTokenInput: String = "",
+    val gitHubUsername: String = "",
+    val isGitHubTokenSaved: Boolean = false,
+    val isVerifyingGitHub: Boolean = false,
+    val gitHubStatusMessage: String? = null,
+    val isGitHubStatusError: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -51,6 +58,7 @@ class SettingsViewModel(
     private val googleDriveSyncManager: GoogleDriveSyncManager,
     private val secureConfigStore: SecureConfigStore,
     private val repository: RemainderrRepository,
+    private val gitHubActivityManager: GitHubActivityManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -66,6 +74,8 @@ class SettingsViewModel(
     private fun refreshSyncMetadata() {
         val savedGeminiKey = secureConfigStore.getGeminiApiKey()
         val savedModelId = secureConfigStore.getGeminiModelId()
+        val savedGitHubToken = secureConfigStore.getGitHubToken()
+        val savedGitHubUser = secureConfigStore.getGitHubUsername()
         _uiState.update {
             it.copy(
                 connectedEmail = secureConfigStore.getDriveEmail(),
@@ -73,6 +83,8 @@ class SettingsViewModel(
                 geminiApiKeyInput = savedGeminiKey,
                 isGeminiKeySaved = savedGeminiKey.isNotBlank(),
                 selectedGeminiModelId = savedModelId,
+                gitHubUsername = savedGitHubUser,
+                isGitHubTokenSaved = savedGitHubToken.isNotBlank(),
             )
         }
     }
@@ -442,14 +454,87 @@ class SettingsViewModel(
         }
     }
 
+    fun onGitHubTokenChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                gitHubTokenInput = value,
+                gitHubStatusMessage = null,
+                isGitHubStatusError = false,
+            )
+        }
+    }
+
+    fun verifyAndSaveGitHubToken() {
+        val candidate = _uiState.value.gitHubTokenInput.trim()
+            .ifBlank { secureConfigStore.getGitHubToken().trim() }
+        if (candidate.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    gitHubStatusMessage = "Enter a GitHub Personal Access Token.",
+                    isGitHubStatusError = true,
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isVerifyingGitHub = true,
+                gitHubStatusMessage = null,
+                isGitHubStatusError = false,
+            )
+        }
+        viewModelScope.launch {
+            val result = gitHubActivityManager.verifyAndSaveToken(candidate)
+            result.onSuccess { username ->
+                _uiState.update {
+                    it.copy(
+                        isVerifyingGitHub = false,
+                        gitHubTokenInput = "",
+                        gitHubUsername = username,
+                        isGitHubTokenSaved = true,
+                        gitHubStatusMessage = "Verified and saved for @$username.",
+                        isGitHubStatusError = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isVerifyingGitHub = false,
+                        gitHubStatusMessage = err.message ?: "Unable to verify GitHub token.",
+                        isGitHubStatusError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearGitHubToken() {
+        secureConfigStore.clearGitHubConfig()
+        _uiState.update {
+            it.copy(
+                gitHubTokenInput = "",
+                gitHubUsername = "",
+                isGitHubTokenSaved = false,
+                gitHubStatusMessage = "GitHub Personal Access Token removed.",
+                isGitHubStatusError = false,
+            )
+        }
+    }
+
     class Factory(
         private val googleDriveSyncManager: GoogleDriveSyncManager,
         private val secureConfigStore: SecureConfigStore,
         private val repository: RemainderrRepository,
+        private val gitHubActivityManager: GitHubActivityManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(googleDriveSyncManager, secureConfigStore, repository) as T
+            return SettingsViewModel(
+                googleDriveSyncManager,
+                secureConfigStore,
+                repository,
+                gitHubActivityManager,
+            ) as T
         }
     }
 }

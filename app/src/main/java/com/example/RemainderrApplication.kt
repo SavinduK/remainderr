@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.data.local.DiaryFileStore
 import com.example.data.local.SecureConfigStore
+import com.example.data.remote.GitHubActivityManager
 import com.example.data.remote.GmailTrackingManager
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
@@ -18,6 +19,9 @@ class AppContainer(application: Application) {
     }
     val gmailTrackingManager: GmailTrackingManager by lazy {
         GmailTrackingManager(application, repository, secureConfigStore)
+    }
+    val gitHubActivityManager: GitHubActivityManager by lazy {
+        GitHubActivityManager(repository, secureConfigStore)
     }
 }
 

@@ -71,12 +71,14 @@ import com.example.ui.navigation.EmailTrackingRoute
 import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
 import com.example.ui.navigation.ExamsRoute
+import com.example.ui.navigation.GitHubActivityRoute
 import com.example.ui.navigation.NotesRoute
 import com.example.ui.navigation.NotificationTrackingRoute
 import com.example.ui.navigation.PasswordsRoute
 import com.example.ui.navigation.ScheduledAiRequestsRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.TasksRoute
+import com.example.ui.navigation.ToolsRoute
 import com.example.ui.navigation.TransactionsRoute
 import com.example.ui.notes.AddNoteScreen
 import com.example.ui.notes.NotesScreen
@@ -86,6 +88,8 @@ import com.example.ui.passwords.PasswordsViewModel
 import com.example.ui.settings.AiConfigScreen
 import com.example.ui.settings.EmailTrackingScreen
 import com.example.ui.settings.EmailTrackingViewModel
+import com.example.ui.settings.GitHubActivityScreen
+import com.example.ui.settings.GitHubActivityViewModel
 import com.example.ui.settings.NotificationTrackingScreen
 import com.example.ui.settings.NotificationTrackingViewModel
 import com.example.ui.settings.ScheduledAiRequestsScreen
@@ -96,6 +100,7 @@ import com.example.ui.tasks.AddTaskScreen
 import com.example.ui.tasks.TasksScreen
 import com.example.ui.tasks.TasksViewModel
 import com.example.ui.theme.RemainderrTheme
+import com.example.ui.tools.ToolsScreen
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
@@ -152,6 +157,7 @@ class MainActivity : ComponentActivity() {
                         container.googleDriveSyncManager,
                         container.secureConfigStore,
                         container.repository,
+                        container.gitHubActivityManager,
                     ),
                 )
                 val passwordsViewModel: PasswordsViewModel = viewModel(
@@ -175,6 +181,13 @@ class MainActivity : ComponentActivity() {
                         container.repository,
                         container.secureConfigStore,
                         container.gmailTrackingManager,
+                    ),
+                )
+                val gitHubActivityViewModel: GitHubActivityViewModel = viewModel(
+                    factory = GitHubActivityViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                        container.gitHubActivityManager,
                     ),
                 )
                 val scheduledAiRequestsViewModel: ScheduledAiRequestsViewModel = viewModel(
@@ -219,6 +232,22 @@ class MainActivity : ComponentActivity() {
                             )
                             val elapsed = (System.currentTimeMillis() - lastRunAt).coerceAtLeast(0L)
                             val waitMs = (thirtyMinutesMs - elapsed).coerceIn(60_000L, thirtyMinutesMs)
+                            delay(waitMs)
+                        }
+                    }
+                }
+
+                LaunchedEffect(lifecycle, gitHubActivityViewModel) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (true) {
+                            gitHubActivityViewModel.autoFetchCommitsSilently()
+                            val fifteenMinutesMs = 15L * 60L * 1000L
+                            val lastRunAt = maxOf(
+                                container.secureConfigStore.getLastGitHubSyncAt(),
+                                container.secureConfigStore.getLastAutoGitHubAttemptAt(),
+                            )
+                            val elapsed = (System.currentTimeMillis() - lastRunAt).coerceAtLeast(0L)
+                            val waitMs = (fifteenMinutesMs - elapsed).coerceIn(60_000L, fifteenMinutesMs)
                             delay(waitMs)
                         }
                     }
@@ -354,6 +383,7 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<TasksRoute>() ||
                     destination.hasRoute<NotesRoute>() ||
                     destination.hasRoute<ExamsRoute>() ||
+                    destination.hasRoute<ToolsRoute>() ||
                     destination.hasRoute<SettingsRoute>() ||
                     destination.hasRoute<AiConfigRoute>() ||
                     destination.hasRoute<PasswordsRoute>() ||
@@ -361,50 +391,69 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<DiaryRoute>() ||
                     destination.hasRoute<NotificationTrackingRoute>() ||
                     destination.hasRoute<EmailTrackingRoute>() ||
+                    destination.hasRoute<GitHubActivityRoute>() ||
                     destination.hasRoute<ScheduledAiRequestsRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
                     destination.hasRoute<NotesRoute>() -> MainTab.NOTES
                     destination.hasRoute<ExamsRoute>() -> MainTab.EXAMS
-                    destination.hasRoute<PasswordsRoute>() -> MainTab.PASSWORDS
-                    destination.hasRoute<SettingsRoute>() ||
-                        destination.hasRoute<AiConfigRoute>() ||
+                    destination.hasRoute<ToolsRoute>() ||
+                        destination.hasRoute<PasswordsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
                         destination.hasRoute<NotificationTrackingRoute>() ||
                         destination.hasRoute<EmailTrackingRoute>() ||
-                        destination.hasRoute<ScheduledAiRequestsRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<GitHubActivityRoute>() ||
+                        destination.hasRoute<ScheduledAiRequestsRoute>() -> MainTab.TOOLS
+                    destination.hasRoute<SettingsRoute>() ||
+                        destination.hasRoute<AiConfigRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
                 val navigateToMainTab: (MainTab) -> Unit = { tab ->
-                    if (tab == MainTab.SETTINGS) {
-                        if (destination?.hasRoute<SettingsRoute>() != true) {
-                            if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
-                                navController.navigate(SettingsRoute) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                    when (tab) {
+                        MainTab.SETTINGS -> {
+                            if (destination?.hasRoute<SettingsRoute>() != true) {
+                                if (!navController.popBackStack<SettingsRoute>(inclusive = false)) {
+                                    navController.navigate(SettingsRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
                                     }
-                                    launchSingleTop = true
-                                    restoreState = false
                                 }
                             }
                         }
-                    } else {
-                        val targetRoute: Any = when (tab) {
-                            MainTab.TASKS -> TasksRoute
-                            MainTab.NOTES -> NotesRoute
-                            MainTab.EXAMS -> ExamsRoute
-                            MainTab.PASSWORDS -> PasswordsRoute
-                            MainTab.SETTINGS -> SettingsRoute
-                        }
-                        navController.navigate(targetRoute) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
+                        MainTab.TOOLS -> {
+                            if (destination?.hasRoute<ToolsRoute>() != true) {
+                                if (!navController.popBackStack<ToolsRoute>(inclusive = false)) {
+                                    navController.navigate(ToolsRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
+                                    }
+                                }
                             }
-                            launchSingleTop = true
-                            restoreState = true
+                        }
+                        else -> {
+                            val targetRoute: Any = when (tab) {
+                                MainTab.TASKS -> TasksRoute
+                                MainTab.NOTES -> NotesRoute
+                                MainTab.EXAMS -> ExamsRoute
+                                MainTab.TOOLS -> ToolsRoute
+                                MainTab.SETTINGS -> SettingsRoute
+                            }
+                            navController.navigate(targetRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
                         }
                     }
                 }
@@ -536,15 +585,22 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable<ToolsRoute> {
+                                ToolsScreen(
+                                    onOpenDiary = { navController.navigate(DiaryRoute) },
+                                    onOpenPasswords = { navController.navigate(PasswordsRoute) },
+                                    onOpenTransactions = { navController.navigate(TransactionsRoute) },
+                                    onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
+                                    onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
+                                    onOpenGitHubActivity = { navController.navigate(GitHubActivityRoute) },
+                                    onOpenScheduledAi = { navController.navigate(ScheduledAiRequestsRoute) },
+                                )
+                            }
+
                             composable<SettingsRoute> {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onOpenAiConfig = { navController.navigate(AiConfigRoute) },
-                                    onOpenScheduledAi = { navController.navigate(ScheduledAiRequestsRoute) },
-                                    onOpenTransactions = { navController.navigate(TransactionsRoute) },
-                                    onOpenDiary = { navController.navigate(DiaryRoute) },
-                                    onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
-                                    onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
                                 )
                             }
 
@@ -563,6 +619,20 @@ class MainActivity : ComponentActivity() {
                             composable<EmailTrackingRoute> {
                                 EmailTrackingScreen(
                                     viewModel = emailTrackingViewModel,
+                                )
+                            }
+
+                            composable<GitHubActivityRoute> {
+                                GitHubActivityScreen(
+                                    viewModel = gitHubActivityViewModel,
+                                    onOpenSettings = {
+                                        navController.navigate(SettingsRoute) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                        }
+                                    },
                                 )
                             }
 

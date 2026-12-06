@@ -50,6 +50,10 @@ class SecureConfigStore(context: Context) {
         private const val PREF_LAST_AUTO_EMAIL_ATTEMPT_AT = "last_auto_email_attempt_at"
         private const val PREF_LAST_MORNING_DIGEST_DATE = "last_morning_digest_7am_date"
         private const val PREF_REQUESTED_POST_NOTIFICATIONS = "requested_post_notifications"
+        private const val PREF_GITHUB_PAT = "enc_github_pat"
+        private const val PREF_GITHUB_USERNAME = "enc_github_username"
+        private const val PREF_LAST_GITHUB_SYNC_AT = "github_last_synced_at"
+        private const val PREF_LAST_AUTO_GITHUB_ATTEMPT_AT = "last_auto_github_attempt_at"
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
         const val MAX_SCHEDULED_AI_REQUESTS = 5
         const val MAX_SCHEDULED_AI_RUNS_PER_WEEK = 8
@@ -392,5 +396,58 @@ class SecureConfigStore(context: Context) {
 
     fun setRequestedPostNotifications(requested: Boolean) {
         prefs.edit().putBoolean(PREF_REQUESTED_POST_NOTIFICATIONS, requested).apply()
+    }
+
+    fun getGitHubToken(): String {
+        val stored = prefs.getString(PREF_GITHUB_PAT, null) ?: return ""
+        return runCatching { decrypt(stored) }.getOrDefault("")
+    }
+
+    fun setGitHubToken(token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(PREF_GITHUB_PAT).apply()
+        } else {
+            prefs.edit().putString(PREF_GITHUB_PAT, encrypt(clean)).apply()
+        }
+    }
+
+    fun getGitHubUsername(): String {
+        val stored = prefs.getString(PREF_GITHUB_USERNAME, null) ?: return ""
+        return runCatching { decrypt(stored) }.getOrDefault("")
+    }
+
+    fun setGitHubUsername(username: String) {
+        val clean = username.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(PREF_GITHUB_USERNAME).apply()
+        } else {
+            prefs.edit().putString(PREF_GITHUB_USERNAME, encrypt(clean)).apply()
+        }
+    }
+
+    fun getLastGitHubSyncAt(): Long = prefs.getLong(PREF_LAST_GITHUB_SYNC_AT, 0L)
+
+    fun setLastGitHubSyncAt(epochMillis: Long) {
+        if (epochMillis <= 0L) {
+            prefs.edit().remove(PREF_LAST_GITHUB_SYNC_AT).apply()
+        } else {
+            prefs.edit().putLong(PREF_LAST_GITHUB_SYNC_AT, epochMillis).apply()
+        }
+    }
+
+    fun getLastAutoGitHubAttemptAt(): Long = prefs.getLong(PREF_LAST_AUTO_GITHUB_ATTEMPT_AT, 0L)
+
+    fun setLastAutoGitHubAttemptAt(epochMillis: Long) {
+        prefs.edit().putLong(PREF_LAST_AUTO_GITHUB_ATTEMPT_AT, epochMillis).apply()
+    }
+
+    fun clearGitHubConfig() {
+        prefs.edit()
+            .remove(PREF_GITHUB_PAT)
+            .remove(PREF_GITHUB_USERNAME)
+            .remove(PREF_LAST_GITHUB_SYNC_AT)
+            .remove(PREF_LAST_AUTO_GITHUB_ATTEMPT_AT)
+            .apply()
     }
 }

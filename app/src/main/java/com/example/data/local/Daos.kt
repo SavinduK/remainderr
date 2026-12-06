@@ -488,3 +488,46 @@ interface ScheduledAiResultDao {
     @Query("DELETE FROM scheduled_ai_results")
     suspend fun deleteAll()
 }
+
+@Dao
+interface GitHubCommitDao {
+    @Query("SELECT * FROM github_commits ORDER BY committedAt DESC")
+    fun observeAll(): Flow<List<GitHubCommitEntity>>
+
+    @Query("SELECT * FROM github_commits ORDER BY committedAt DESC")
+    suspend fun getAllOnce(): List<GitHubCommitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(commits: List<GitHubCommitEntity>)
+
+    @Query("UPDATE github_commits SET isSummarized = 1 WHERE id IN (:ids)")
+    suspend fun markSummarized(ids: List<String>)
+
+    @Query("UPDATE github_commits SET isSummarized = 0")
+    suspend fun resetAllSummarized()
+
+    @Query("DELETE FROM github_commits WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM github_commits")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface GitHubDailySummaryDao {
+    @Query("SELECT * FROM github_daily_summaries ORDER BY dayIso DESC, createdAt DESC")
+    fun observeAll(): Flow<List<GitHubDailySummaryEntity>>
+
+    @Query("SELECT * FROM github_daily_summaries ORDER BY dayIso DESC, createdAt DESC")
+    suspend fun getAllOnce(): List<GitHubDailySummaryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(summary: GitHubDailySummaryEntity)
+
+    @Query("DELETE FROM github_daily_summaries WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM github_daily_summaries")
+    suspend fun deleteAll()
+}
+

@@ -245,3 +245,30 @@ data class ScheduledAiResultEntity(
     val modelId: String,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "github_commits")
+data class GitHubCommitEntity(
+    @PrimaryKey val id: String,
+    val sha: String,
+    val repoFullName: String,
+    val author: String,
+    val message: String,
+    val committedAt: Long,
+    val dayIso: String,
+    val htmlUrl: String = "",
+    val fetchedAt: Long = System.currentTimeMillis(),
+    val isSummarized: Boolean = false,
+)
+
+@Serializable
+@Entity(tableName = "github_daily_summaries")
+data class GitHubDailySummaryEntity(
+    @PrimaryKey val id: String,
+    val dayIso: String,
+    val commitCount: Int,
+    val repoSummary: String,
+    val summaryText: String,
+    val modelId: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+

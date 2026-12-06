@@ -29,8 +29,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DetectedExamRegistrationEntity::class,
         ScheduledAiRequestEntity::class,
         ScheduledAiResultEntity::class,
+        GitHubCommitEntity::class,
+        GitHubDailySummaryEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -54,6 +56,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun detectedExamRegistrationDao(): DetectedExamRegistrationDao
     abstract fun scheduledAiRequestDao(): ScheduledAiRequestDao
     abstract fun scheduledAiResultDao(): ScheduledAiResultDao
+    abstract fun gitHubCommitDao(): GitHubCommitDao
+    abstract fun gitHubDailySummaryDao(): GitHubDailySummaryDao
 
     companion object {
         @Volatile
@@ -310,6 +314,42 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `github_commits` (
+                        `id` TEXT NOT NULL,
+                        `sha` TEXT NOT NULL,
+                        `repoFullName` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `committedAt` INTEGER NOT NULL,
+                        `dayIso` TEXT NOT NULL,
+                        `htmlUrl` TEXT NOT NULL,
+                        `fetchedAt` INTEGER NOT NULL,
+                        `isSummarized` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `github_daily_summaries` (
+                        `id` TEXT NOT NULL,
+                        `dayIso` TEXT NOT NULL,
+                        `commitCount` INTEGER NOT NULL,
+                        `repoSummary` TEXT NOT NULL,
+                        `summaryText` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -327,6 +367,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
+                        MIGRATION_10_11,
                     )
                     .build()
                     .also { INSTANCE = it }

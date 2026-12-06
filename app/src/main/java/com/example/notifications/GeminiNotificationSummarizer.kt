@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.GitHubCommitEntity
 import com.example.data.local.TrackedEmailMessageEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -227,6 +228,33 @@ object GeminiNotificationSummarizer {
             Result.success(finalSummary)
         } else {
             Result.failure(IllegalStateException("Gemini returned an empty archive summary."))
+        }
+    }
+
+    suspend fun summarizeDailyGitHubCommits(
+        apiKey: String,
+        modelId: String,
+        dateLabel: String,
+        commits: List<GitHubCommitEntity>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Result<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Gemini API key is not configured in Settings."))
+        }
+        if (commits.isEmpty()) {
+            return Result.failure(IllegalStateException("No commits on $dateLabel to summarize."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val promptText = buildDailyGitHubCommitsPrompt(dateLabel, commits, zone)
+        return generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 500,
+        ).map { raw ->
+            sanitizeBulletSummary(raw, maxWords = 150)
         }
     }
 
@@ -546,6 +574,34 @@ object GeminiNotificationSummarizer {
 
             Older emails (${sortedLatestFirst.size}, newest first):
             $emailLines
+        """.trimIndent()
+    }
+
+    private fun buildDailyGitHubCommitsPrompt(
+        dateLabel: String,
+        commits: List<GitHubCommitEntity>,
+        zone: ZoneId,
+    ): String {
+        val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val sorted = commits.sortedByDescending { it.committedAt }.take(120)
+
+        val commitLines = sorted.joinToString("\n") { commit ->
+            val timeStr = Instant.ofEpochMilli(commit.committedAt).atZone(zone).format(timeFmt)
+            val msg = commit.message.replace(Regex("""\s+"""), " ").trim().take(260)
+            "- [$timeStr] [${commit.repoFullName}] (${commit.sha.take(7)}): $msg"
+        }
+
+        return """
+            Summarize ALL software changes and commits across GitHub repositories on $dateLabel in concise point form.
+            Strict rules:
+            - Maximum 150 words TOTAL across the entire summary.
+            - Group or mention the repository name concisely in each bullet (e.g. "• repo-name: ...").
+            - Include key features, fixes, refactors, and updates across every active repository from that day cleanly.
+            - Output ONLY bullet points starting with "• ".
+            - Do NOT include any title, date heading, section headers, intro/outro text, markdown (#), or bold (**).
+
+            Commits from $dateLabel (${sorted.size}):
+            $commitLines
         """.trimIndent()
     }
 

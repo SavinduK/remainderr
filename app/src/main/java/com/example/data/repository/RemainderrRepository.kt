@@ -16,6 +16,8 @@ import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
+import com.example.data.local.GitHubCommitEntity
+import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.ScheduledAiRequestEntity
@@ -647,5 +649,50 @@ class RemainderrRepository(
     suspend fun clearAllScheduledAiResults() {
         db.scheduledAiResultDao().deleteAll()
         refreshWidget()
+    }
+
+    // --- GITHUB REPO COMMITS & DAILY SUMMARIES (DEVICE-LOCAL) ---
+    val gitHubCommits: Flow<List<GitHubCommitEntity>> = db.gitHubCommitDao().observeAll()
+    val gitHubDailySummaries: Flow<List<GitHubDailySummaryEntity>> = db.gitHubDailySummaryDao().observeAll()
+
+    suspend fun getGitHubCommitsOnce(): List<GitHubCommitEntity> =
+        db.gitHubCommitDao().getAllOnce()
+
+    suspend fun saveGitHubCommits(commits: List<GitHubCommitEntity>) {
+        if (commits.isEmpty()) return
+        db.gitHubCommitDao().insertAll(commits)
+    }
+
+    suspend fun markGitHubCommitsSummarized(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.chunked(200).forEach { chunk ->
+            db.gitHubCommitDao().markSummarized(chunk)
+        }
+    }
+
+    suspend fun deleteGitHubCommit(id: String) {
+        db.gitHubCommitDao().deleteById(id)
+    }
+
+    suspend fun clearAllGitHubCommits() {
+        db.gitHubCommitDao().deleteAll()
+    }
+
+    suspend fun getGitHubDailySummariesOnce(): List<GitHubDailySummaryEntity> =
+        db.gitHubDailySummaryDao().getAllOnce()
+
+    suspend fun saveGitHubDailySummary(summary: GitHubDailySummaryEntity) {
+        db.gitHubDailySummaryDao().insert(summary)
+    }
+
+    suspend fun deleteGitHubDailySummary(id: String) {
+        db.gitHubDailySummaryDao().deleteById(id)
+    }
+
+    suspend fun clearAllGitHubDailySummaries() {
+        db.withTransaction {
+            db.gitHubDailySummaryDao().deleteAll()
+            db.gitHubCommitDao().resetAllSummarized()
+        }
     }
 }
