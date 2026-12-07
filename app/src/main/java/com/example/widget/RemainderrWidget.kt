@@ -2,11 +2,17 @@ package com.example.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -60,15 +66,19 @@ import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
+import com.example.data.local.GitHubCommitEntity
+import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.ScheduledAiRequestEntity
 import com.example.data.local.ScheduledAiResultEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TaskEntity
+import com.example.data.remote.GitHubActivityManager
 import com.example.notifications.DailySummaryCoordinator
 import com.example.notifications.DailySummaryOutcome
 import com.example.notifications.ScheduledAiCoordinator
 import com.example.ui.exams.ExamCalculations
 import com.example.ui.exams.ExamCardTone
+import androidx.glance.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -91,6 +101,8 @@ private data class InitialWidgetSnapshot(
     val academicSummaries: List<AcademicSummaryEntity>,
     val emailSummaries: List<EmailBatchSummaryEntity>,
     val scheduledResults: List<ScheduledAiResultEntity>,
+    val gitHubCommits: List<GitHubCommitEntity>,
+    val gitHubSummaries: List<GitHubDailySummaryEntity>,
 )
 
 class RemainderrWidget : GlanceAppWidget() {
@@ -100,14 +112,29 @@ class RemainderrWidget : GlanceAppWidget() {
         const val PAGE_EMAIL_SUMMARIES = 1
         const val PAGE_MSG_SUMMARIES = 2
         const val PAGE_SCHEDULED_AI = 3
-        const val PAGE_COUNT = 4
+        const val PAGE_GITHUB_SUMMARIES = 4
+        const val PAGE_COUNT = 5
 
         const val EXTRA_WIDGET_DESTINATION = "widget_destination"
         const val DEST_TASKS = "tasks"
         const val DEST_EXAMS = "exams"
         const val DEST_MSG_SUMMARIES = "msg_updates"
         const val DEST_EMAIL_TRACKING = "email_tracking"
+        const val DEST_GITHUB_ACTIVITY = "github_activity"
         const val DEST_SCHEDULED_AI = "scheduled_ai"
+
+        private val widgetRepoColors = listOf(
+            Color(0xFF3B82F6),
+            Color(0xFF10B981),
+            Color(0xFFF59E0B),
+            Color(0xFFA78BFA),
+            Color(0xFFF43F5E),
+            Color(0xFF06B6D4),
+            Color(0xFFFB923C),
+            Color(0xFF84CC16),
+            Color(0xFFEC4899),
+            Color(0xFF818CF8),
+        )
 
         val KEY_WIDGET_PAGE = intPreferencesKey("widget_page")
         val KEY_IS_REFRESHING = booleanPreferencesKey("widget_is_refreshing")
@@ -137,13 +164,23 @@ class RemainderrWidget : GlanceAppWidget() {
                 academicSummaries = db.academicSummaryDao().getAllOnce(),
                 emailSummaries = db.emailBatchSummaryDao().getAllOnce(),
                 scheduledResults = db.scheduledAiResultDao().getAllOnce(),
+                gitHubCommits = db.gitHubCommitDao().getAllOnce(),
+                gitHubSummaries = db.gitHubDailySummaryDao().getAllOnce(),
             )
+        }
+        val optionalTabs = SecureConfigStore(context).getWidgetOptionalTabs()
+        val visiblePages = buildList {
+            add(PAGE_TASKS)
+            add(PAGE_MSG_SUMMARIES)
+            if (SecureConfigStore.WIDGET_TAB_EMAIL in optionalTabs) add(PAGE_EMAIL_SUMMARIES)
+            if (SecureConfigStore.WIDGET_TAB_GITHUB in optionalTabs) add(PAGE_GITHUB_SUMMARIES)
+            if (SecureConfigStore.WIDGET_TAB_SCHEDULED in optionalTabs) add(PAGE_SCHEDULED_AI)
         }
 
         provideContent {
             val prefs = currentState<Preferences>()
             val rawPage = prefs[KEY_WIDGET_PAGE] ?: PAGE_TASKS
-            val currentPage = ((rawPage % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT
+            val currentPage = if (rawPage in visiblePages) rawPage else PAGE_TASKS
             val isRefreshing = prefs[KEY_IS_REFRESHING] ?: false
             val refreshStatus = prefs[KEY_REFRESH_STATUS].orEmpty()
 
@@ -152,6 +189,8 @@ class RemainderrWidget : GlanceAppWidget() {
             val academicSummaries by db.academicSummaryDao().observeAll().collectAsState(initial = initial.academicSummaries)
             val emailSummaries by db.emailBatchSummaryDao().observeAll().collectAsState(initial = initial.emailSummaries)
             val scheduledResults by db.scheduledAiResultDao().observeAll().collectAsState(initial = initial.scheduledResults)
+            val gitHubCommits by db.gitHubCommitDao().observeAll().collectAsState(initial = initial.gitHubCommits)
+            val gitHubSummaries by db.gitHubDailySummaryDao().observeAll().collectAsState(initial = initial.gitHubSummaries)
 
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
@@ -201,10 +240,15 @@ class RemainderrWidget : GlanceAppWidget() {
                 )
                 .take(8)
 
+            val latestGitHubSummaries = gitHubSummaries
+                .sortedByDescending { it.dayIso }
+                .take(8)
+
             val examSummary = buildExamSummary(registrations, today)
 
             WidgetRoot(
                 currentPage = currentPage,
+                visiblePages = visiblePages,
                 today = today,
                 headerTask = headerTask,
                 tasks = combinedTasks,
@@ -212,6 +256,8 @@ class RemainderrWidget : GlanceAppWidget() {
                 msgSummaries = latestMsgSummaries,
                 emailSummaries = latestEmailSummaries,
                 scheduledResults = latestScheduledResults,
+                gitHubCommits = gitHubCommits,
+                gitHubSummaries = latestGitHubSummaries,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
                 zone = zone,
@@ -265,6 +311,7 @@ class RemainderrWidget : GlanceAppWidget() {
     @Composable
     private fun WidgetRoot(
         currentPage: Int,
+        visiblePages: List<Int>,
         today: LocalDate,
         headerTask: TaskEntity?,
         tasks: List<TaskEntity>,
@@ -272,6 +319,8 @@ class RemainderrWidget : GlanceAppWidget() {
         msgSummaries: List<AcademicSummaryEntity>,
         emailSummaries: List<EmailBatchSummaryEntity>,
         scheduledResults: List<ScheduledAiResultEntity>,
+        gitHubCommits: List<GitHubCommitEntity>,
+        gitHubSummaries: List<GitHubDailySummaryEntity>,
         isRefreshing: Boolean,
         refreshStatus: String,
         zone: ZoneId,
@@ -301,6 +350,14 @@ class RemainderrWidget : GlanceAppWidget() {
                         refreshStatus = refreshStatus,
                         zone = zone,
                     )
+                    PAGE_GITHUB_SUMMARIES -> GitHubSummariesPage(
+                        today = today,
+                        commits = gitHubCommits,
+                        summaries = gitHubSummaries,
+                        isRefreshing = isRefreshing,
+                        refreshStatus = refreshStatus,
+                        zone = zone,
+                    )
                     PAGE_SCHEDULED_AI -> ScheduledAiPage(
                         results = scheduledResults,
                         isRefreshing = isRefreshing,
@@ -321,6 +378,7 @@ class RemainderrWidget : GlanceAppWidget() {
 
             WidgetBottomNavBar(
                 currentPage = currentPage,
+                visiblePages = visiblePages,
                 isRefreshing = isRefreshing,
             )
         }
@@ -778,6 +836,190 @@ class RemainderrWidget : GlanceAppWidget() {
     }
 
     @Composable
+    private fun GitHubSummariesPage(
+        today: LocalDate,
+        commits: List<GitHubCommitEntity>,
+        summaries: List<GitHubDailySummaryEntity>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+        zone: ZoneId,
+    ) {
+        val context = LocalContext.current
+        val openGitHubAction = actionStartActivity(buildOpenAppIntent(context, DEST_GITHUB_ACTIVITY))
+
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            SummaryPageHeader(
+                title = "GITHUB",
+                pillColor = Color(0x55064E63),
+                titleColor = Color(0xFF67E8F9),
+                destination = DEST_GITHUB_ACTIVITY,
+                isRefreshing = isRefreshing,
+                refreshStatus = refreshStatus,
+            )
+
+            if (commits.isEmpty() && summaries.isEmpty()) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(openGitHubAction),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No GitHub activity yet.\nAdd your token in Settings → GitHub Sync, then tap Refresh.",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            } else {
+                val dayIsoSet = (6 downTo 0).map { today.minusDays(it.toLong()).toString() }.toSet()
+                val activeRepos = commits
+                    .filter { commit ->
+                        val day = commit.dayIso.ifBlank {
+                            Instant.ofEpochMilli(commit.committedAt).atZone(zone).toLocalDate().toString()
+                        }
+                        day in dayIsoSet
+                    }
+                    .map { it.repoFullName }
+                    .distinct()
+                    .sorted()
+                val repoColors = activeRepos.mapIndexed { idx, repo ->
+                    repo to widgetRepoColors[idx % widgetRepoColors.size]
+                }.toMap()
+                val chartBitmap = renderGitHubActivityBitmap(
+                    today = today,
+                    commits = commits,
+                    repoColors = repoColors,
+                    zone = zone,
+                )
+
+                LazyColumn(
+                    modifier = GlanceModifier.fillMaxSize(),
+                ) {
+                    item {
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .cornerRadius(12.dp)
+                                    .background(Color(0x28FFFFFF))
+                                    .clickable(openGitHubAction)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = "Repo Activity",
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFF67E8F9)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = GlanceModifier.height(6.dp))
+                                Image(
+                                    provider = ImageProvider(chartBitmap),
+                                    contentDescription = "GitHub repository activity chart",
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .height(88.dp),
+                                )
+                                if (activeRepos.isNotEmpty()) {
+                                    Spacer(modifier = GlanceModifier.height(6.dp))
+                                    activeRepos.chunked(2).forEach { pair ->
+                                        Row(
+                                            modifier = GlanceModifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            pair.forEachIndexed { idx, repo ->
+                                                if (idx > 0) {
+                                                    Spacer(modifier = GlanceModifier.width(8.dp))
+                                                }
+                                                Row(
+                                                    modifier = GlanceModifier.defaultWeight(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Box(
+                                                        modifier = GlanceModifier
+                                                            .size(7.dp)
+                                                            .cornerRadius(4.dp)
+                                                            .background(repoColors[repo] ?: widgetRepoColors[0]),
+                                                    ) {}
+                                                    Spacer(modifier = GlanceModifier.width(4.dp))
+                                                    Text(
+                                                        text = repo.substringAfter('/'),
+                                                        style = TextStyle(
+                                                            color = ColorProvider(Color(0xFFD1D5DB)),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                        ),
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                            if (pair.size == 1) {
+                                                Spacer(modifier = GlanceModifier.defaultWeight())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(summaries) { item ->
+                        val dateLabel = formatWidgetGitHubDate(item.dayIso)
+                        val bodyText = sortSummaryBulletsAlphabetically(item.summaryText)
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        ) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .cornerRadius(12.dp)
+                                    .background(Color(0x28FFFFFF))
+                                    .clickable(openGitHubAction)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = dateLabel,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xFF67E8F9)),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = GlanceModifier.height(4.dp))
+                                Text(
+                                    text = bodyText,
+                                    style = TextStyle(
+                                        color = ColorProvider(Color.White),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    maxLines = 14,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun SummaryPageHeader(
         title: String,
         pillColor: Color,
@@ -862,10 +1104,12 @@ class RemainderrWidget : GlanceAppWidget() {
     @Composable
     private fun WidgetBottomNavBar(
         currentPage: Int,
+        visiblePages: List<Int>,
         isRefreshing: Boolean,
     ) {
-        val prevPage = (currentPage - 1 + PAGE_COUNT) % PAGE_COUNT
-        val nextPage = (currentPage + 1) % PAGE_COUNT
+        val currentIdx = visiblePages.indexOf(currentPage).takeIf { it >= 0 } ?: 0
+        val prevPage = visiblePages[(currentIdx - 1 + visiblePages.size) % visiblePages.size]
+        val nextPage = visiblePages[(currentIdx + 1) % visiblePages.size]
 
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
@@ -893,29 +1137,24 @@ class RemainderrWidget : GlanceAppWidget() {
 
             Spacer(modifier = GlanceModifier.defaultWeight())
 
-            PageTabChip(
-                label = "Tasks",
-                selected = currentPage == PAGE_TASKS,
-                targetPage = PAGE_TASKS,
-            )
-            Spacer(modifier = GlanceModifier.width(4.dp))
-            PageTabChip(
-                label = "Emails",
-                selected = currentPage == PAGE_EMAIL_SUMMARIES,
-                targetPage = PAGE_EMAIL_SUMMARIES,
-            )
-            Spacer(modifier = GlanceModifier.width(4.dp))
-            PageTabChip(
-                label = "Msgs",
-                selected = currentPage == PAGE_MSG_SUMMARIES,
-                targetPage = PAGE_MSG_SUMMARIES,
-            )
-            Spacer(modifier = GlanceModifier.width(4.dp))
-            PageTabChip(
-                label = "Scheduled",
-                selected = currentPage == PAGE_SCHEDULED_AI,
-                targetPage = PAGE_SCHEDULED_AI,
-            )
+            visiblePages.forEachIndexed { idx, page ->
+                if (idx > 0) {
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                }
+                val label = when (page) {
+                    PAGE_TASKS -> "Tasks"
+                    PAGE_MSG_SUMMARIES -> "Msgs"
+                    PAGE_EMAIL_SUMMARIES -> "Emails"
+                    PAGE_GITHUB_SUMMARIES -> "GitHub"
+                    PAGE_SCHEDULED_AI -> "Sched"
+                    else -> "Tab"
+                }
+                PageTabChip(
+                    label = label,
+                    selected = currentPage == page,
+                    targetPage = page,
+                )
+            }
 
             Spacer(modifier = GlanceModifier.defaultWeight())
 
@@ -1126,6 +1365,129 @@ class RemainderrWidget : GlanceAppWidget() {
         flushBullets()
         return result.joinToString("\n").trim()
     }
+
+    private fun formatWidgetGitHubDate(dayIso: String): String {
+        val parsed = runCatching { LocalDate.parse(dayIso) }.getOrNull() ?: return dayIso
+        return parsed.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
+    }
+
+    private fun renderGitHubActivityBitmap(
+        today: LocalDate,
+        commits: List<GitHubCommitEntity>,
+        repoColors: Map<String, Color>,
+        zone: ZoneId,
+    ): Bitmap {
+        val width = 720
+        val height = 210
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bitmap)
+
+        val dayDates = (6 downTo 0).map { today.minusDays(it.toLong()) }
+        val dayIsoSet = dayDates.map { it.toString() }.toSet()
+
+        val commitsByDayAndRepo = commits.filter { commit ->
+            val day = commit.dayIso.ifBlank {
+                Instant.ofEpochMilli(commit.committedAt).atZone(zone).toLocalDate().toString()
+            }
+            day in dayIsoSet
+        }.groupBy { commit ->
+            commit.dayIso.ifBlank {
+                Instant.ofEpochMilli(commit.committedAt).atZone(zone).toLocalDate().toString()
+            }
+        }.mapValues { (_, list) ->
+            list.groupBy { it.repoFullName }.mapValues { it.value.size }
+        }
+
+        val maxDayCommits = (commitsByDayAndRepo.values.maxOfOrNull { it.values.sum() } ?: 0).coerceAtLeast(1)
+
+        val leftAxisWidth = 42f
+        val topPad = 12f
+        val bottomPad = 34f
+        val chartWidth = width - leftAxisWidth - 8f
+        val chartHeight = height - topPad - bottomPad
+        val baseY = topPad + chartHeight
+
+        val yAxisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(185, 226, 232, 240)
+            textSize = 20f
+            textAlign = Paint.Align.RIGHT
+        }
+        val xAxisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(185, 226, 232, 240)
+            textSize = 20f
+            textAlign = Paint.Align.CENTER
+        }
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(64, 255, 255, 255)
+            strokeWidth = 2f
+            style = Paint.Style.STROKE
+        }
+        val dashedGridPaint = Paint(gridPaint).apply {
+            pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
+        }
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        val gridValues = listOf(0, (maxDayCommits + 1) / 2, maxDayCommits).distinct()
+        gridValues.forEach { value ->
+            val ratio = value.toFloat() / maxDayCommits.toFloat()
+            val y = baseY - (chartHeight * ratio)
+            canvas.drawLine(
+                leftAxisWidth,
+                y,
+                width.toFloat(),
+                y,
+                if (value == 0) gridPaint else dashedGridPaint,
+            )
+            canvas.drawText(
+                value.toString(),
+                leftAxisWidth - 10f,
+                y + 7f,
+                yAxisPaint,
+            )
+        }
+
+        val slotWidth = chartWidth / dayDates.size
+        val barWidth = (slotWidth * 0.44f).coerceIn(22f, 44f)
+        val segGap = 4f
+        val corner = 7f
+        val labelFmt = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+
+        dayDates.forEachIndexed { index, dayDate ->
+            val iso = dayDate.toString()
+            val centerX = leftAxisWidth + (index + 0.5f) * slotWidth
+            val leftX = centerX - (barWidth / 2f)
+            val repoCounts = commitsByDayAndRepo[iso].orEmpty()
+            val totalForDay = repoCounts.values.sum()
+
+            if (totalForDay == 0) {
+                barPaint.color = android.graphics.Color.argb(55, 255, 255, 255)
+                val rect = RectF(leftX, baseY - 7f, leftX + barWidth, baseY)
+                canvas.drawRoundRect(rect, corner, corner, barPaint)
+            } else {
+                val ordered = repoCounts.entries.sortedBy { it.key }
+                var currentBottom = baseY
+                val totalHeight = (totalForDay.toFloat() / maxDayCommits.toFloat()) * chartHeight
+                val totalGaps = ((ordered.size - 1).coerceAtLeast(0)) * segGap
+                val availableHeight = (totalHeight - totalGaps).coerceAtLeast(8f)
+
+                ordered.forEachIndexed { segIdx, (repoName, count) ->
+                    val segHeight = ((count.toFloat() / totalForDay.toFloat()) * availableHeight).coerceAtLeast(8f)
+                    val segTop = currentBottom - segHeight
+                    barPaint.color = (repoColors[repoName] ?: widgetRepoColors[0]).toArgb()
+                    val rect = RectF(leftX, segTop, leftX + barWidth, currentBottom)
+                    canvas.drawRoundRect(rect, corner, corner, barPaint)
+                    currentBottom = segTop - if (segIdx < ordered.lastIndex) segGap else 0f
+                }
+            }
+
+            val label = if (dayDate == today) "Today" else dayDate.format(labelFmt)
+            canvas.drawText(label, centerX, height - 6f, xAxisPaint)
+        }
+
+        return bitmap
+    }
 }
 
 class SwitchWidgetPageAction : ActionCallback {
@@ -1184,6 +1546,20 @@ class RefreshWidgetSummariesAction : ActionCallback {
                         app.container.gmailTrackingManager.summarizeIn14DayBatches()
                     }.getOrNull()
                     if (emailRes?.isSuccess == true && (emailRes.getOrNull()?.batchesGenerated ?: 0) > 0) {
+                        createdAny = true
+                    }
+                }
+            }
+
+            if (app != null && config.getGitHubToken().isNotBlank()) {
+                val ghFetch = runCatching {
+                    app.container.gitHubActivityManager.fetchRecentCommits(daysBack = GitHubActivityManager.AUTO_SYNC_DAYS)
+                }.getOrNull()
+                if (ghFetch?.isSuccess == true && config.getGeminiApiKey().isNotBlank()) {
+                    val ghSum = runCatching {
+                        app.container.gitHubActivityManager.summarizeUnsummarizedDays(forceRegenerateAll = false)
+                    }.getOrNull()
+                    if (ghSum?.isSuccess == true && (ghSum.getOrNull()?.daysSummarized ?: 0) > 0) {
                         createdAny = true
                     }
                 }

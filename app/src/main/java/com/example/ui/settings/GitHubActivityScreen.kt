@@ -537,9 +537,6 @@ private fun RepoActivityGraphCard(
         }
     }
 
-    val totalInWindow = remember(commitsByDayAndRepo) {
-        commitsByDayAndRepo.values.sumOf { repoCounts -> repoCounts.values.sum() }
-    }
     val maxDayCommits = remember(commitsByDayAndRepo) {
         (commitsByDayAndRepo.values.maxOfOrNull { it.values.sum() } ?: 0).coerceAtLeast(1)
     }
@@ -587,7 +584,7 @@ private fun RepoActivityGraphCard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "$totalInWindow commit(s) in last $daysWindow days",
+                        text = "Daily commits by repository",
                         color = palette.subtext,
                         fontSize = 12.sp,
                     )
@@ -624,11 +621,9 @@ private fun RepoActivityGraphCard(
             Spacer(modifier = Modifier.height(16.dp))
 
             val labelTextColor = palette.subtext.toArgb()
-            val countTextColor = palette.title.toArgb()
             val gridLineColor = palette.border.copy(alpha = 0.55f)
             val emptyBarColor = palette.secondarySurface.copy(alpha = 0.5f)
             val textSizePx = with(density) { 10.sp.toPx() }
-            val countSizePx = with(density) { 10.5.sp.toPx() }
 
             Canvas(
                 modifier = Modifier
@@ -636,7 +631,7 @@ private fun RepoActivityGraphCard(
                     .height(164.dp),
             ) {
                 val leftAxisWidth = 24.dp.toPx()
-                val topPad = 18.dp.toPx()
+                val topPad = 12.dp.toPx()
                 val bottomPad = 24.dp.toPx()
                 val chartWidth = (size.width - leftAxisWidth).coerceAtLeast(1f)
                 val chartHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
@@ -653,13 +648,6 @@ private fun RepoActivityGraphCard(
                     textSize = textSizePx
                     color = labelTextColor
                     textAlign = android.graphics.Paint.Align.CENTER
-                }
-                val countPaint = android.graphics.Paint().apply {
-                    isAntiAlias = true
-                    textSize = countSizePx
-                    color = countTextColor
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    isFakeBoldText = true
                 }
 
                 // Horizontal gridlines: max, mid, 0
@@ -725,13 +713,6 @@ private fun RepoActivityGraphCard(
                             )
                             currentBottom = segTop - if (segIndex < orderedRepos.lastIndex) segmentGap else 0f
                         }
-
-                        drawContext.canvas.nativeCanvas.drawText(
-                            totalForDay.toString(),
-                            centerX,
-                            (currentBottom - 5.dp.toPx()).coerceAtLeast(countSizePx),
-                            countPaint,
-                        )
                     }
 
                     // X-axis label
@@ -763,7 +744,7 @@ private fun RepoActivityGraphCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    activeReposInWindow.forEach { (repoName, count) ->
+                    activeReposInWindow.forEach { (repoName, _) ->
                         val color = repoColors[repoName] ?: repoChartPalette[0]
                         val isSelected = selectedRepoFilter.equals(repoName, ignoreCase = true)
                         Row(
@@ -789,7 +770,7 @@ private fun RepoActivityGraphCard(
                                     .background(color),
                             )
                             Text(
-                                text = "${repoName.substringAfter('/')} ($count)",
+                                text = repoName.substringAfter('/'),
                                 color = if (isSelected) palette.title else palette.text,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -831,32 +812,16 @@ private fun GitHubDailySummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.accent.copy(alpha = 0.16f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "Summary",
-                            color = palette.accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Text(
-                        text = "${summary.commitCount} commit(s) • ${summary.repoSummary}",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = dateHeader,
+                    color = palette.title,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 22.sp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                )
 
                 IconButton(
                     onClick = onDelete,
@@ -870,16 +835,6 @@ private fun GitHubDailySummaryCard(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = dateHeader,
-                color = palette.title,
-                fontSize = 16.5.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 22.sp,
-            )
 
             if (bulletLines.isNotEmpty()) {
                 bulletLines.forEachIndexed { index, line ->

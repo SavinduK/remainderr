@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubCommitEntity
 import com.example.data.local.TrackedEmailMessageEntity
 import kotlinx.coroutines.CancellationException
@@ -352,6 +353,68 @@ object GeminiNotificationSummarizer {
         )
     }
 
+    suspend fun askFocusedChat(
+        apiKey: String,
+        modelId: String,
+        question: String,
+        recentHistory: List<GeminiChatMessageEntity> = emptyList(),
+        enableWebSearch: Boolean = false,
+    ): Result<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Save a Gemini API key in Settings → AI Configuration first."))
+        }
+        val cleanQuestion = question.trim()
+        if (cleanQuestion.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a question to ask Gemini."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val systemInstruction = """
+            You are a focused, high-signal assistant inside a personal productivity app.
+            Every response MUST be concise, direct, and summarized:
+            1. Start with ONE short direct takeaway sentence (no greetings, no "Sure!", no filler).
+            2. Follow with 2 to 5 brief bullet points starting with "• " covering the essential facts, steps, or comparison.
+            3. Target 50 to 120 words total unless the user asks for an exact snippet or list.
+            4. Plain text only — avoid markdown # headers and ** bold markers.
+        """.trimIndent()
+
+        val historyPairs = recentHistory
+            .filter { it.content.isNotBlank() }
+            .takeLast(8)
+            .map { msg ->
+                val geminiRole = if (msg.role == GeminiChatMessageEntity.ROLE_USER) "user" else "model"
+                geminiRole to msg.content.trim().take(800)
+            }
+
+        val primary = generateFocusedChatResponse(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            systemInstruction = systemInstruction,
+            history = historyPairs,
+            currentQuestion = cleanQuestion,
+            maxOutputTokens = 420,
+            temperature = 0.25,
+            enableGoogleSearchTool = enableWebSearch,
+        )
+        val rawResult = if (primary.isFailure && enableWebSearch) {
+            generateFocusedChatResponse(
+                apiKey = cleanKey,
+                modelId = resolvedModel,
+                systemInstruction = systemInstruction,
+                history = historyPairs,
+                currentQuestion = cleanQuestion,
+                maxOutputTokens = 420,
+                temperature = 0.25,
+                enableGoogleSearchTool = false,
+            )
+        } else {
+            primary
+        }
+
+        return rawResult.map { sanitizeFocusedChatReply(it) }
+    }
+
     private fun parseExtractedExamRegistrations(
         rawText: String,
         fallbackGroup: String,
@@ -481,6 +544,135 @@ object GeminiNotificationSummarizer {
                 Result.failure(e)
             }
         }
+    }
+
+    private suspend fun generateFocusedChatResponse(
+        apiKey: String,
+        modelId: String,
+        systemInstruction: String,
+        history: List<Pair<String, String>>,
+        currentQuestion: String,
+        maxOutputTokens: Int,
+        temperature: Double = 0.25,
+        enableGoogleSearchTool: Boolean = false,
+    ): Result<String> {
+        return withContext(Dispatchers.IO) {
+            try {
+                withTimeout(50_000L) {
+                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 20_000
+                        readTimeout = 45_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        setRequestProperty("x-goog-api-key", apiKey)
+                    }
+
+                    val contentsArray = JSONArray().apply {
+                        history.forEach { (role, text) ->
+                            put(
+                                JSONObject().apply {
+                                    put("role", role)
+                                    put("parts", JSONArray().put(JSONObject().put("text", text)))
+                                },
+                            )
+                        }
+                        put(
+                            JSONObject().apply {
+                                put("role", "user")
+                                put("parts", JSONArray().put(JSONObject().put("text", currentQuestion)))
+                            },
+                        )
+                    }
+
+                    val payload = JSONObject().apply {
+                        put(
+                            "systemInstruction",
+                            JSONObject().apply {
+                                put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+                            },
+                        )
+                        put("contents", contentsArray)
+                        if (enableGoogleSearchTool) {
+                            put(
+                                "tools",
+                                JSONArray().put(JSONObject().put("google_search", JSONObject())),
+                            )
+                        }
+                        put(
+                            "generationConfig",
+                            JSONObject().apply {
+                                put("temperature", temperature)
+                                put("maxOutputTokens", maxOutputTokens)
+                            },
+                        )
+                    }
+
+                    conn.outputStream.use { out ->
+                        out.write(payload.toString().toByteArray(Charsets.UTF_8))
+                    }
+
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    conn.disconnect()
+
+                    if (code !in 200..299) {
+                        val errMsg = parseApiError(raw) ?: "Gemini API error (HTTP $code)"
+                        return@withTimeout Result.failure(IllegalStateException(errMsg))
+                    }
+
+                    val responseJson = JSONObject(raw)
+                    val candidates = responseJson.optJSONArray("candidates")
+                    val firstCandidate = candidates?.optJSONObject(0)
+                    val parts = firstCandidate?.optJSONObject("content")?.optJSONArray("parts")
+                    val text = buildString {
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val partText = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                if (partText.isNotBlank()) {
+                                    if (isNotEmpty()) append("\n")
+                                    append(partText.trim())
+                                }
+                            }
+                        }
+                    }.trim()
+
+                    if (text.isBlank()) {
+                        Result.failure(IllegalStateException("Gemini returned an empty reply."))
+                    } else {
+                        Result.success(text)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private fun sanitizeFocusedChatReply(raw: String): String {
+        val cleanedLines = raw.lines()
+            .map { line ->
+                line.replace("**", "")
+                    .replace(Regex("""^#{1,6}\s*"""), "")
+                    .trimEnd()
+            }
+            .filter { it.isNotBlank() }
+
+        val formatted = cleanedLines.map { line ->
+            val trimmed = line.trimStart()
+            when {
+                trimmed.startsWith("•") -> "• " + trimmed.removePrefix("•").trim()
+                trimmed.startsWith("- ") -> "• " + trimmed.removePrefix("- ").trim()
+                trimmed.startsWith("* ") -> "• " + trimmed.removePrefix("* ").trim()
+                trimmed.startsWith("– ") -> "• " + trimmed.removePrefix("– ").trim()
+                else -> trimmed
+            }
+        }
+        return formatted.joinToString("\n").trim()
     }
 
     private fun buildPrompt(

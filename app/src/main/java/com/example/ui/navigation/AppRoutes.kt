@@ -22,8 +22,11 @@ import kotlinx.serialization.Serializable
 @Serializable object ToolsRoute
 @Serializable object SettingsRoute
 @Serializable object AiConfigRoute
+@Serializable object GitHubConfigRoute
+@Serializable object WidgetCustomizeRoute
 @Serializable object NotificationTrackingRoute
 @Serializable object EmailTrackingRoute
 @Serializable object GitHubActivityRoute
 @Serializable object ScheduledAiRequestsRoute
+@Serializable object GeminiChatRoute
 @Serializable object PasswordsRoute

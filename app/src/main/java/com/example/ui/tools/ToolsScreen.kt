@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Email
@@ -48,6 +49,7 @@ fun ToolsScreen(
     onOpenDiary: () -> Unit,
     onOpenPasswords: () -> Unit,
     onOpenTransactions: () -> Unit,
+    onOpenGeminiChat: () -> Unit,
     onOpenNotificationTracking: () -> Unit,
     onOpenEmailTracking: () -> Unit,
     onOpenGitHubActivity: () -> Unit,
@@ -115,8 +117,17 @@ fun ToolsScreen(
             )
 
             ToolsSectionLabel(
-                text = "TRACKING & AUTOMATION",
+                text = "AI & AUTOMATION",
                 modifier = Modifier.padding(top = 8.dp),
+            )
+
+            ToolNavigationCard(
+                icon = Icons.Filled.AutoAwesome,
+                accentColor = Color(0xFF38BDF8),
+                title = stringResource(R.string.gemini_chat_title),
+                subtitle = "Ask focused questions & get concise replies",
+                testTag = "nav_gemini_chat",
+                onClick = onOpenGeminiChat,
             )
 
             ToolNavigationCard(

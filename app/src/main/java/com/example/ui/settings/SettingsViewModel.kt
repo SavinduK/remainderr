@@ -49,6 +49,7 @@ data class SettingsUiState(
     val isVerifyingGitHub: Boolean = false,
     val gitHubStatusMessage: String? = null,
     val isGitHubStatusError: Boolean = false,
+    val widgetOptionalTabs: List<String> = SecureConfigStore.DEFAULT_WIDGET_OPTIONAL_TABS,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -85,6 +86,7 @@ class SettingsViewModel(
                 selectedGeminiModelId = savedModelId,
                 gitHubUsername = savedGitHubUser,
                 isGitHubTokenSaved = savedGitHubToken.isNotBlank(),
+                widgetOptionalTabs = secureConfigStore.getWidgetOptionalTabs(),
             )
         }
     }
@@ -294,7 +296,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Sync Complete",
-                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries.",
+                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -336,7 +338,7 @@ class SettingsViewModel(
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Restore Complete",
-                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries.",
+                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -518,6 +520,21 @@ class SettingsViewModel(
                 gitHubStatusMessage = "GitHub Personal Access Token removed.",
                 isGitHubStatusError = false,
             )
+        }
+    }
+
+    fun toggleWidgetOptionalTab(tabKey: String) {
+        if (tabKey !in SecureConfigStore.ALLOWED_WIDGET_OPTIONAL_TABS) return
+        val current = _uiState.value.widgetOptionalTabs
+        val updated = if (tabKey in current) {
+            if (current.size <= 1) return else current - tabKey
+        } else {
+            if (current.size >= 2) current.drop(1) + tabKey else current + tabKey
+        }
+        secureConfigStore.setWidgetOptionalTabs(updated)
+        _uiState.update { it.copy(widgetOptionalTabs = updated) }
+        viewModelScope.launch {
+            repository.refreshWidget()
         }
     }
 

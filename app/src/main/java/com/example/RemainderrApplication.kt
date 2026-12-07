@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.data.local.DiaryFileStore
 import com.example.data.local.SecureConfigStore
+import com.example.data.remote.GeminiChatManager
 import com.example.data.remote.GitHubActivityManager
 import com.example.data.remote.GmailTrackingManager
 import com.example.data.remote.GoogleDriveSyncManager
@@ -22,6 +23,9 @@ class AppContainer(application: Application) {
     }
     val gitHubActivityManager: GitHubActivityManager by lazy {
         GitHubActivityManager(repository, secureConfigStore)
+    }
+    val geminiChatManager: GeminiChatManager by lazy {
+        GeminiChatManager(repository, secureConfigStore)
     }
 }
 

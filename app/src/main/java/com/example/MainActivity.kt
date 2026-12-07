@@ -71,7 +71,9 @@ import com.example.ui.navigation.EmailTrackingRoute
 import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
 import com.example.ui.navigation.ExamsRoute
+import com.example.ui.navigation.GeminiChatRoute
 import com.example.ui.navigation.GitHubActivityRoute
+import com.example.ui.navigation.GitHubConfigRoute
 import com.example.ui.navigation.NotesRoute
 import com.example.ui.navigation.NotificationTrackingRoute
 import com.example.ui.navigation.PasswordsRoute
@@ -80,6 +82,7 @@ import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.TasksRoute
 import com.example.ui.navigation.ToolsRoute
 import com.example.ui.navigation.TransactionsRoute
+import com.example.ui.navigation.WidgetCustomizeRoute
 import com.example.ui.notes.AddNoteScreen
 import com.example.ui.notes.NotesScreen
 import com.example.ui.notes.NotesViewModel
@@ -90,20 +93,25 @@ import com.example.ui.settings.EmailTrackingScreen
 import com.example.ui.settings.EmailTrackingViewModel
 import com.example.ui.settings.GitHubActivityScreen
 import com.example.ui.settings.GitHubActivityViewModel
+import com.example.ui.settings.GitHubConfigScreen
 import com.example.ui.settings.NotificationTrackingScreen
 import com.example.ui.settings.NotificationTrackingViewModel
 import com.example.ui.settings.ScheduledAiRequestsScreen
 import com.example.ui.settings.ScheduledAiRequestsViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
+import com.example.ui.settings.WidgetCustomizeScreen
 import com.example.ui.tasks.AddTaskScreen
 import com.example.ui.tasks.TasksScreen
 import com.example.ui.tasks.TasksViewModel
 import com.example.ui.theme.RemainderrTheme
+import com.example.ui.tools.GeminiChatScreen
+import com.example.ui.tools.GeminiChatViewModel
 import com.example.ui.tools.ToolsScreen
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
+import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 
 class MainActivity : ComponentActivity() {
@@ -195,6 +203,13 @@ class MainActivity : ComponentActivity() {
                         applicationContext,
                         container.repository,
                         container.secureConfigStore,
+                    ),
+                )
+                val geminiChatViewModel: GeminiChatViewModel = viewModel(
+                    factory = GeminiChatViewModel.Factory(
+                        container.repository,
+                        container.secureConfigStore,
+                        container.geminiChatManager,
                     ),
                 )
 
@@ -294,8 +309,24 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
+                        RemainderrWidget.DEST_GITHUB_ACTIVITY -> {
+                            navController.navigate(GitHubActivityRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
                         RemainderrWidget.DEST_SCHEDULED_AI -> {
                             navController.navigate(ScheduledAiRequestsRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
+                        GeminiChatWidget.DEST_GEMINI_CHAT -> {
+                            navController.navigate(GeminiChatRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
                                 }
@@ -357,7 +388,10 @@ class MainActivity : ComponentActivity() {
                                 DailySummaryScheduler.scheduleNext6Am(this@MainActivity)
                                 MorningDigestScheduler.scheduleNext7Am(this@MainActivity)
                                 ScheduledAiScheduler.scheduleDailyCheck(this@MainActivity)
-                                lifecycleScope.launch { container.repository.refreshWidget() }
+                                lifecycleScope.launch {
+                                    container.repository.refreshWidget()
+                                    container.repository.refreshChatWidget()
+                                }
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     runCatching { ScheduledAiCoordinator.runDueRequestsIfNeeded(applicationContext) }
                                 }
@@ -386,9 +420,12 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<ToolsRoute>() ||
                     destination.hasRoute<SettingsRoute>() ||
                     destination.hasRoute<AiConfigRoute>() ||
+                    destination.hasRoute<GitHubConfigRoute>() ||
+                    destination.hasRoute<WidgetCustomizeRoute>() ||
                     destination.hasRoute<PasswordsRoute>() ||
                     destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<DiaryRoute>() ||
+                    destination.hasRoute<GeminiChatRoute>() ||
                     destination.hasRoute<NotificationTrackingRoute>() ||
                     destination.hasRoute<EmailTrackingRoute>() ||
                     destination.hasRoute<GitHubActivityRoute>() ||
@@ -402,12 +439,15 @@ class MainActivity : ComponentActivity() {
                         destination.hasRoute<PasswordsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
+                        destination.hasRoute<GeminiChatRoute>() ||
                         destination.hasRoute<NotificationTrackingRoute>() ||
                         destination.hasRoute<EmailTrackingRoute>() ||
                         destination.hasRoute<GitHubActivityRoute>() ||
                         destination.hasRoute<ScheduledAiRequestsRoute>() -> MainTab.TOOLS
                     destination.hasRoute<SettingsRoute>() ||
-                        destination.hasRoute<AiConfigRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<AiConfigRoute>() ||
+                        destination.hasRoute<GitHubConfigRoute>() ||
+                        destination.hasRoute<WidgetCustomizeRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
@@ -590,6 +630,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenPasswords = { navController.navigate(PasswordsRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
+                                    onOpenGeminiChat = { navController.navigate(GeminiChatRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
                                     onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
                                     onOpenGitHubActivity = { navController.navigate(GitHubActivityRoute) },
@@ -601,12 +642,33 @@ class MainActivity : ComponentActivity() {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onOpenAiConfig = { navController.navigate(AiConfigRoute) },
+                                    onOpenGitHubConfig = { navController.navigate(GitHubConfigRoute) },
+                                    onOpenWidgetCustomize = { navController.navigate(WidgetCustomizeRoute) },
                                 )
                             }
 
                             composable<AiConfigRoute> {
                                 AiConfigScreen(
                                     viewModel = settingsViewModel,
+                                )
+                            }
+
+                            composable<GitHubConfigRoute> {
+                                GitHubConfigScreen(
+                                    viewModel = settingsViewModel,
+                                )
+                            }
+
+                            composable<WidgetCustomizeRoute> {
+                                WidgetCustomizeScreen(
+                                    viewModel = settingsViewModel,
+                                )
+                            }
+
+                            composable<GeminiChatRoute> {
+                                GeminiChatScreen(
+                                    viewModel = geminiChatViewModel,
+                                    onOpenAiSettings = { navController.navigate(AiConfigRoute) },
                                 )
                             }
 
@@ -626,7 +688,7 @@ class MainActivity : ComponentActivity() {
                                 GitHubActivityScreen(
                                     viewModel = gitHubActivityViewModel,
                                     onOpenSettings = {
-                                        navController.navigate(SettingsRoute) {
+                                        navController.navigate(GitHubConfigRoute) {
                                             popUpTo(navController.graph.findStartDestination().id) {
                                                 saveState = true
                                             }

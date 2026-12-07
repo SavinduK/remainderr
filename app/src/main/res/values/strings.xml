@@ -60,10 +60,14 @@
     <string name="notification_tracking_tab_groups">Tracked Groups</string>
     <string name="notification_tracking_tab_apps">App Messages</string>
     <string name="email_tracking_title">Email Tracking</string>
-    <string name="ai_config_title">AI Config</string>
+    <string name="ai_config_title">AI Configuration</string>
+    <string name="github_sync_title">GitHub Sync</string>
     <string name="github_pat_title">GitHub Access Token</string>
     <string name="github_activity_title">GitHub Activity</string>
+    <string name="widget_customize_title">Widget Customize</string>
     <string name="scheduled_ai_title">Scheduled AI</string>
+    <string name="gemini_chat_title">Gemini Chat</string>
+    <string name="gemini_chat_widget_description">Today\'s focused Gemini chat answers and quick question input</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 
     <!-- Passwords -->

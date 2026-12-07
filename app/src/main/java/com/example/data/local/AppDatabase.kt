@@ -31,8 +31,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScheduledAiResultEntity::class,
         GitHubCommitEntity::class,
         GitHubDailySummaryEntity::class,
+        GeminiChatMessageEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -58,6 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun scheduledAiResultDao(): ScheduledAiResultDao
     abstract fun gitHubCommitDao(): GitHubCommitDao
     abstract fun gitHubDailySummaryDao(): GitHubDailySummaryDao
+    abstract fun geminiChatMessageDao(): GeminiChatMessageDao
 
     companion object {
         @Volatile
@@ -350,6 +352,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `gemini_chat_messages` (
+                        `id` TEXT NOT NULL,
+                        `dayIso` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -368,6 +388,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
+                        MIGRATION_11_12,
                     )
                     .build()
                     .also { INSTANCE = it }

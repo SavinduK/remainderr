@@ -54,6 +54,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.tools.GeminiQuickAskActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Remainderr.Translucent" />
+
         <receiver
             android:name=".widget.RemainderrWidgetReceiver"
             android:exported="false">
@@ -63,6 +70,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/remainderr_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.GeminiChatWidgetReceiver"
+            android:exported="false"
+            android:label="@string/gemini_chat_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/gemini_chat_widget_info" />
         </receiver>
 
         <provider

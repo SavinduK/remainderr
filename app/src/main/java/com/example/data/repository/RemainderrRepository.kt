@@ -16,6 +16,7 @@ import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
+import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubCommitEntity
 import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.NoteEntity
@@ -27,6 +28,7 @@ import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
+import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -661,6 +663,7 @@ class RemainderrRepository(
     suspend fun saveGitHubCommits(commits: List<GitHubCommitEntity>) {
         if (commits.isEmpty()) return
         db.gitHubCommitDao().insertAll(commits)
+        refreshWidget()
     }
 
     suspend fun markGitHubCommitsSummarized(ids: List<String>) {
@@ -672,10 +675,12 @@ class RemainderrRepository(
 
     suspend fun deleteGitHubCommit(id: String) {
         db.gitHubCommitDao().deleteById(id)
+        refreshWidget()
     }
 
     suspend fun clearAllGitHubCommits() {
         db.gitHubCommitDao().deleteAll()
+        refreshWidget()
     }
 
     suspend fun getGitHubDailySummariesOnce(): List<GitHubDailySummaryEntity> =
@@ -683,10 +688,12 @@ class RemainderrRepository(
 
     suspend fun saveGitHubDailySummary(summary: GitHubDailySummaryEntity) {
         db.gitHubDailySummaryDao().insert(summary)
+        refreshWidget()
     }
 
     suspend fun deleteGitHubDailySummary(id: String) {
         db.gitHubDailySummaryDao().deleteById(id)
+        refreshWidget()
     }
 
     suspend fun clearAllGitHubDailySummaries() {
@@ -694,5 +701,55 @@ class RemainderrRepository(
             db.gitHubDailySummaryDao().deleteAll()
             db.gitHubCommitDao().resetAllSummarized()
         }
+        refreshWidget()
+    }
+
+    suspend fun replaceGitHubDailySummaries(summaries: List<GitHubDailySummaryEntity>) {
+        db.withTransaction {
+            db.gitHubDailySummaryDao().deleteAll()
+            if (summaries.isNotEmpty()) db.gitHubDailySummaryDao().insertAll(summaries)
+        }
+        refreshWidget()
+    }
+
+    // --- GEMINI FOCUSED CHAT (DEVICE-LOCAL) ---
+    val geminiChatMessages: Flow<List<GeminiChatMessageEntity>> =
+        db.geminiChatMessageDao().observeAll()
+
+    fun observeGeminiChatMessagesForDay(dayIso: String): Flow<List<GeminiChatMessageEntity>> =
+        db.geminiChatMessageDao().observeByDay(dayIso)
+
+    suspend fun getGeminiChatMessagesForDayOnce(dayIso: String): List<GeminiChatMessageEntity> =
+        db.geminiChatMessageDao().getByDayOnce(dayIso)
+
+    suspend fun saveGeminiChatMessage(message: GeminiChatMessageEntity) {
+        db.geminiChatMessageDao().insert(message)
+        refreshChatWidget()
+    }
+
+    suspend fun saveGeminiChatMessages(messages: List<GeminiChatMessageEntity>) {
+        if (messages.isEmpty()) return
+        db.geminiChatMessageDao().insertAll(messages)
+        refreshChatWidget()
+    }
+
+    suspend fun deleteGeminiChatMessage(id: String) {
+        db.geminiChatMessageDao().deleteById(id)
+        refreshChatWidget()
+    }
+
+    suspend fun deleteGeminiChatDay(dayIso: String) {
+        db.geminiChatMessageDao().deleteByDay(dayIso)
+        refreshChatWidget()
+    }
+
+    suspend fun clearAllGeminiChatMessages() {
+        db.geminiChatMessageDao().deleteAll()
+        refreshChatWidget()
+    }
+
+    suspend fun refreshChatWidget() {
+        runCatching { GeminiChatWidget().updateAll(context) }
     }
 }
+

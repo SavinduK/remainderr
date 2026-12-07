@@ -272,3 +272,19 @@ data class GitHubDailySummaryEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Serializable
+@Entity(tableName = "gemini_chat_messages")
+data class GeminiChatMessageEntity(
+    @PrimaryKey val id: String,
+    val dayIso: String,
+    val role: String,
+    val content: String,
+    val modelId: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val ROLE_USER = "USER"
+        const val ROLE_ASSISTANT = "ASSISTANT"
+    }
+}
+

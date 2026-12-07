@@ -54,6 +54,12 @@ class SecureConfigStore(context: Context) {
         private const val PREF_GITHUB_USERNAME = "enc_github_username"
         private const val PREF_LAST_GITHUB_SYNC_AT = "github_last_synced_at"
         private const val PREF_LAST_AUTO_GITHUB_ATTEMPT_AT = "last_auto_github_attempt_at"
+        private const val PREF_WIDGET_OPTIONAL_TABS = "widget_optional_tabs"
+        const val WIDGET_TAB_EMAIL = "EMAIL"
+        const val WIDGET_TAB_GITHUB = "GITHUB"
+        const val WIDGET_TAB_SCHEDULED = "SCHEDULED"
+        val ALLOWED_WIDGET_OPTIONAL_TABS = listOf(WIDGET_TAB_EMAIL, WIDGET_TAB_GITHUB, WIDGET_TAB_SCHEDULED)
+        val DEFAULT_WIDGET_OPTIONAL_TABS = listOf(WIDGET_TAB_EMAIL, WIDGET_TAB_GITHUB)
         const val DEFAULT_GEMINI_MODEL_ID = "gemini-2.5-flash-lite"
         const val MAX_SCHEDULED_AI_REQUESTS = 5
         const val MAX_SCHEDULED_AI_RUNS_PER_WEEK = 8
@@ -449,5 +455,27 @@ class SecureConfigStore(context: Context) {
             .remove(PREF_LAST_GITHUB_SYNC_AT)
             .remove(PREF_LAST_AUTO_GITHUB_ATTEMPT_AT)
             .apply()
+    }
+
+    fun getWidgetOptionalTabs(): List<String> {
+        val raw = prefs.getString(PREF_WIDGET_OPTIONAL_TABS, null)
+            ?: return DEFAULT_WIDGET_OPTIONAL_TABS
+        val parsed = runCatching { json.decodeFromString<List<String>>(raw) }
+            .getOrDefault(DEFAULT_WIDGET_OPTIONAL_TABS)
+        val cleaned = parsed
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it in ALLOWED_WIDGET_OPTIONAL_TABS }
+            .distinct()
+            .take(2)
+        return cleaned.ifEmpty { DEFAULT_WIDGET_OPTIONAL_TABS }
+    }
+
+    fun setWidgetOptionalTabs(tabs: List<String>) {
+        val cleaned = tabs
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it in ALLOWED_WIDGET_OPTIONAL_TABS }
+            .distinct()
+            .take(2)
+        prefs.edit().putString(PREF_WIDGET_OPTIONAL_TABS, json.encodeToString(cleaned)).apply()
     }
 }

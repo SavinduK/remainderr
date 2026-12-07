@@ -524,10 +524,43 @@ interface GitHubDailySummaryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(summary: GitHubDailySummaryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(summaries: List<GitHubDailySummaryEntity>)
+
     @Query("DELETE FROM github_daily_summaries WHERE id = :id")
     suspend fun deleteById(id: String)
 
     @Query("DELETE FROM github_daily_summaries")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface GeminiChatMessageDao {
+    @Query("SELECT * FROM gemini_chat_messages ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<GeminiChatMessageEntity>>
+
+    @Query("SELECT * FROM gemini_chat_messages WHERE dayIso = :dayIso ORDER BY createdAt ASC")
+    fun observeByDay(dayIso: String): Flow<List<GeminiChatMessageEntity>>
+
+    @Query("SELECT * FROM gemini_chat_messages WHERE dayIso = :dayIso ORDER BY createdAt ASC")
+    suspend fun getByDayOnce(dayIso: String): List<GeminiChatMessageEntity>
+
+    @Query("SELECT * FROM gemini_chat_messages ORDER BY createdAt ASC")
+    suspend fun getAllOnce(): List<GeminiChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: GeminiChatMessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(messages: List<GeminiChatMessageEntity>)
+
+    @Query("DELETE FROM gemini_chat_messages WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM gemini_chat_messages WHERE dayIso = :dayIso")
+    suspend fun deleteByDay(dayIso: String)
+
+    @Query("DELETE FROM gemini_chat_messages")
     suspend fun deleteAll()
 }
 
