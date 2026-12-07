@@ -280,6 +280,8 @@ data class GeminiChatMessageEntity(
     val role: String,
     val content: String,
     val modelId: String = "",
+    val imagePath: String? = null,
+    val category: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     companion object {

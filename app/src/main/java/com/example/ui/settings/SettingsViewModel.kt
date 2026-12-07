@@ -50,6 +50,8 @@ data class SettingsUiState(
     val gitHubStatusMessage: String? = null,
     val isGitHubStatusError: Boolean = false,
     val widgetOptionalTabs: List<String> = SecureConfigStore.DEFAULT_WIDGET_OPTIONAL_TABS,
+    val chatCategories: List<String> = SecureConfigStore.DEFAULT_CHAT_CATEGORIES,
+    val newChatCategoryInput: String = "",
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -87,6 +89,7 @@ class SettingsViewModel(
                 gitHubUsername = savedGitHubUser,
                 isGitHubTokenSaved = savedGitHubToken.isNotBlank(),
                 widgetOptionalTabs = secureConfigStore.getWidgetOptionalTabs(),
+                chatCategories = secureConfigStore.getChatCategories(),
             )
         }
     }
@@ -535,6 +538,34 @@ class SettingsViewModel(
         _uiState.update { it.copy(widgetOptionalTabs = updated) }
         viewModelScope.launch {
             repository.refreshWidget()
+        }
+    }
+
+    fun onNewChatCategoryChanged(value: String) {
+        _uiState.update { it.copy(newChatCategoryInput = value.take(32)) }
+    }
+
+    fun addChatCategory() {
+        val clean = _uiState.value.newChatCategoryInput.trim().take(32)
+        if (clean.isBlank()) return
+        val updated = secureConfigStore.addChatCategory(clean)
+        _uiState.update {
+            it.copy(
+                chatCategories = updated,
+                newChatCategoryInput = "",
+            )
+        }
+    }
+
+    fun removeChatCategory(category: String) {
+        if (category.equals(SecureConfigStore.DEFAULT_CHAT_CATEGORY, ignoreCase = true)) return
+        val updated = secureConfigStore.removeChatCategory(category)
+        _uiState.update { it.copy(chatCategories = updated) }
+        viewModelScope.launch {
+            repository.reassignGeminiChatCategory(
+                oldCategory = category,
+                fallbackCategory = SecureConfigStore.DEFAULT_CHAT_CATEGORY,
+            )
         }
     }
 

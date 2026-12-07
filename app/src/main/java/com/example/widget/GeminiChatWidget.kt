@@ -62,6 +62,8 @@ import java.util.Locale
 private data class WidgetChatTurn(
     val id: String,
     val question: String,
+    val hasImage: Boolean,
+    val category: String,
     val answer: String?,
     val createdAt: Long,
 )
@@ -125,11 +127,14 @@ class GeminiChatWidget : GlanceAppWidget() {
         val sorted = messages.sortedBy { it.createdAt }
         val turns = mutableListOf<WidgetChatTurn>()
         for (msg in sorted) {
+            val cat = msg.category.trim()
             if (msg.role == GeminiChatMessageEntity.ROLE_USER) {
                 turns.add(
                     WidgetChatTurn(
                         id = msg.id,
                         question = msg.content.trim(),
+                        hasImage = !msg.imagePath.isNullOrBlank(),
+                        category = cat,
                         answer = null,
                         createdAt = msg.createdAt,
                     ),
@@ -138,12 +143,17 @@ class GeminiChatWidget : GlanceAppWidget() {
                 val lastIdx = turns.lastIndex
                 if (lastIdx >= 0 && turns[lastIdx].answer == null) {
                     val prev = turns[lastIdx]
-                    turns[lastIdx] = prev.copy(answer = msg.content.trim())
+                    turns[lastIdx] = prev.copy(
+                        answer = msg.content.trim(),
+                        category = cat.ifBlank { prev.category },
+                    )
                 } else {
                     turns.add(
                         WidgetChatTurn(
                             id = msg.id,
                             question = "",
+                            hasImage = false,
+                            category = cat,
                             answer = msg.content.trim(),
                             createdAt = msg.createdAt,
                         ),
@@ -275,13 +285,24 @@ class GeminiChatWidget : GlanceAppWidget() {
                                         .clickable(openChatAction)
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
-                                    if (turn.question.isNotBlank()) {
+                                    if (turn.question.isNotBlank() || turn.hasImage) {
+                                        val qPrefix = if (turn.hasImage) "Q [Photo]: " else "Q: "
+                                        val qText = turn.question.ifBlank { "Shared image" }
+                                        val metaLabel = buildString {
+                                            if (turn.category.isNotBlank()) {
+                                                append(turn.category)
+                                            }
+                                            if (timeStr.isNotBlank()) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append(timeStr)
+                                            }
+                                        }
                                         Row(
                                             modifier = GlanceModifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = "Q: ${turn.question}",
+                                                text = "$qPrefix$qText",
                                                 style = TextStyle(
                                                     color = ColorProvider(Color(0xFF93C5FD)),
                                                     fontSize = 11.5.sp,
@@ -290,12 +311,12 @@ class GeminiChatWidget : GlanceAppWidget() {
                                                 modifier = GlanceModifier.defaultWeight(),
                                                 maxLines = 2,
                                             )
-                                            if (timeStr.isNotBlank()) {
+                                            if (metaLabel.isNotBlank()) {
                                                 Spacer(modifier = GlanceModifier.width(6.dp))
                                                 Text(
-                                                    text = timeStr,
+                                                    text = metaLabel,
                                                     style = TextStyle(
-                                                        color = ColorProvider(Color(0x88FFFFFF)),
+                                                        color = ColorProvider(Color(0xA6FFFFFF)),
                                                         fontSize = 9.5.sp,
                                                         fontWeight = FontWeight.Medium,
                                                     ),

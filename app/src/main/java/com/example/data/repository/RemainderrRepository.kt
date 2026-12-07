@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.room.withTransaction
@@ -734,18 +736,70 @@ class RemainderrRepository(
     }
 
     suspend fun deleteGeminiChatMessage(id: String) {
+        val existing = db.geminiChatMessageDao().getById(id)
         db.geminiChatMessageDao().deleteById(id)
+        deleteChatImageFile(existing?.imagePath)
         refreshChatWidget()
     }
 
     suspend fun deleteGeminiChatDay(dayIso: String) {
+        val dayMsgs = db.geminiChatMessageDao().getByDayOnce(dayIso)
         db.geminiChatMessageDao().deleteByDay(dayIso)
+        dayMsgs.forEach { deleteChatImageFile(it.imagePath) }
+        refreshChatWidget()
+    }
+
+    suspend fun reassignGeminiChatCategory(oldCategory: String, fallbackCategory: String) {
+        db.geminiChatMessageDao().reassignCategory(oldCategory, fallbackCategory)
         refreshChatWidget()
     }
 
     suspend fun clearAllGeminiChatMessages() {
+        val all = db.geminiChatMessageDao().getAllOnce()
         db.geminiChatMessageDao().deleteAll()
+        all.forEach { deleteChatImageFile(it.imagePath) }
         refreshChatWidget()
+    }
+
+    suspend fun saveChatImageFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "gemini_chat_images").apply { mkdirs() }
+            val dest = File(dir, "chat_img_${UUID.randomUUID()}.jpg")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return@withContext null
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            if (decoded != null) {
+                val maxDim = 1280
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val finalBmp = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it != decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+                dest.outputStream().use { out ->
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+                finalBmp.recycle()
+            } else {
+                dest.outputStream().use { out -> out.write(rawBytes) }
+            }
+            if (dest.exists() && dest.length() > 0L) dest.absolutePath else null
+        }.getOrNull()
+    }
+
+    fun deleteChatImageFile(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val file = File(path)
+            val chatDir = File(context.filesDir, "gemini_chat_images").absolutePath
+            if (file.absolutePath.startsWith(chatDir)) {
+                file.delete()
+            }
+        }
     }
 
     suspend fun refreshChatWidget() {

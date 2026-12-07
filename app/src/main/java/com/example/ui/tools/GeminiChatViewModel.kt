@@ -1,5 +1,6 @@
 package com.example.ui.tools
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -15,15 +16,24 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
 
+enum class GeminiChatTab {
+    ALL,
+    CATEGORIES,
+}
+
 data class GeminiChatUiState(
     val messages: List<GeminiChatMessageEntity> = emptyList(),
     val inputText: String = "",
+    val selectedImageUri: Uri? = null,
     val isSending: Boolean = false,
     val webSearchEnabled: Boolean = false,
     val errorMessage: String? = null,
     val hasApiKey: Boolean = false,
     val modelId: String = SecureConfigStore.DEFAULT_GEMINI_MODEL_ID,
     val todayIso: String = LocalDate.now().toString(),
+    val categories: List<String> = SecureConfigStore.DEFAULT_CHAT_CATEGORIES,
+    val activeTab: GeminiChatTab = GeminiChatTab.ALL,
+    val selectedCategoryFilter: String? = null,
 ) {
     val hasTodayMessages: Boolean
         get() = messages.any { it.dayIso == todayIso }
@@ -56,18 +66,36 @@ class GeminiChatViewModel(
     fun refreshConfig() {
         val hasKey = secureConfigStore.getGeminiApiKey().isNotBlank()
         val model = secureConfigStore.getGeminiModelId()
+        val categories = secureConfigStore.getChatCategories()
         val today = LocalDate.now(ZoneId.systemDefault()).toString()
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val validFilter = state.selectedCategoryFilter?.takeIf { filter ->
+                categories.any { it.equals(filter, ignoreCase = true) }
+            }
+            state.copy(
                 hasApiKey = hasKey,
                 modelId = model,
+                categories = categories,
+                selectedCategoryFilter = validFilter,
                 todayIso = today,
             )
         }
     }
 
+    fun setTab(tab: GeminiChatTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun selectCategoryFilter(category: String?) {
+        _uiState.update { it.copy(selectedCategoryFilter = category) }
+    }
+
     fun onInputChanged(value: String) {
         _uiState.update { it.copy(inputText = value, errorMessage = null) }
+    }
+
+    fun onImageSelected(uri: Uri?) {
+        _uiState.update { it.copy(selectedImageUri = uri, errorMessage = null) }
     }
 
     fun toggleWebSearch() {
@@ -82,11 +110,13 @@ class GeminiChatViewModel(
         val current = _uiState.value
         if (current.isSending) return
         val prompt = (overridePrompt ?: current.inputText).trim()
-        if (prompt.isBlank()) return
+        val imageUri = if (overridePrompt == null) current.selectedImageUri else null
+        if (prompt.isBlank() && imageUri == null) return
 
         _uiState.update {
             it.copy(
                 inputText = if (overridePrompt == null) "" else it.inputText,
+                selectedImageUri = if (overridePrompt == null) null else it.selectedImageUri,
                 isSending = true,
                 errorMessage = null,
             )
@@ -96,6 +126,7 @@ class GeminiChatViewModel(
             val result = geminiChatManager.askQuestion(
                 question = prompt,
                 enableWebSearch = current.webSearchEnabled,
+                imageUri = imageUri,
             )
             result.onSuccess {
                 _uiState.update { it.copy(isSending = false) }
@@ -103,6 +134,7 @@ class GeminiChatViewModel(
                 _uiState.update {
                     it.copy(
                         inputText = if (it.inputText.isBlank()) prompt else it.inputText,
+                        selectedImageUri = if (it.selectedImageUri == null) imageUri else it.selectedImageUri,
                         isSending = false,
                         errorMessage = err.message ?: "Failed to get Gemini response.",
                     )
@@ -114,6 +146,13 @@ class GeminiChatViewModel(
     fun deleteMessage(id: String) {
         viewModelScope.launch {
             repository.deleteGeminiChatMessage(id)
+        }
+    }
+
+    fun deleteTurnMessages(ids: List<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            ids.forEach { repository.deleteGeminiChatMessage(it) }
         }
     }
 

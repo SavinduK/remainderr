@@ -1,9 +1,13 @@
 package com.example.ui.tools
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Public
@@ -57,11 +62,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.RemainderrApplication
 import com.example.ui.theme.RemainderrTheme
 import com.example.widget.GeminiChatWidget
@@ -82,10 +89,11 @@ class GeminiQuickAskActivity : ComponentActivity() {
                 QuickAskOverlay(
                     hasApiKey = hasApiKey,
                     modelId = modelId,
-                    onAsk = { question, webSearch ->
+                    onAsk = { question, webSearch, imageUri ->
                         container.geminiChatManager.askQuestion(
                             question = question,
                             enableWebSearch = webSearch,
+                            imageUri = imageUri,
                         )
                     },
                     onOpenFullChat = {
@@ -103,7 +111,7 @@ class GeminiQuickAskActivity : ComponentActivity() {
 private fun QuickAskOverlay(
     hasApiKey: Boolean,
     modelId: String,
-    onAsk: suspend (String, Boolean) -> Result<Pair<com.example.data.local.GeminiChatMessageEntity, com.example.data.local.GeminiChatMessageEntity>>,
+    onAsk: suspend (String, Boolean, Uri?) -> Result<Pair<com.example.data.local.GeminiChatMessageEntity, com.example.data.local.GeminiChatMessageEntity>>,
     onOpenFullChat: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -112,11 +120,22 @@ private fun QuickAskOverlay(
     val focusRequester = remember { FocusRequester() }
 
     var inputText by remember { mutableStateOf("") }
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var webSearchEnabled by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lastQuestion by remember { mutableStateOf<String?>(null) }
     var lastReply by remember { mutableStateOf<String?>(null) }
+    var lastCategory by remember { mutableStateOf<String?>(null) }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            selectedImageUri = uri
+            errorMessage = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -124,18 +143,22 @@ private fun QuickAskOverlay(
 
     fun submitQuestion() {
         val clean = inputText.trim()
-        if (clean.isEmpty() || isSending) return
+        val uri = selectedImageUri
+        if ((clean.isEmpty() && uri == null) || isSending) return
         isSending = true
         errorMessage = null
-        lastQuestion = clean
+        lastQuestion = clean.ifBlank { "Image question" }
         lastReply = null
+        lastCategory = null
         inputText = ""
+        selectedImageUri = null
 
         scope.launch {
-            val res = onAsk(clean, webSearchEnabled)
+            val res = onAsk(clean, webSearchEnabled, uri)
             res.onSuccess { (_, assistantMsg) ->
                 isSending = false
                 lastReply = assistantMsg.content
+                lastCategory = assistantMsg.category
             }.onFailure { err ->
                 isSending = false
                 errorMessage = err.message ?: "Failed to ask Gemini."
@@ -205,7 +228,7 @@ private fun QuickAskOverlay(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "$modelId • Focused summary",
+                                text = "$modelId • Focused & categorized",
                                 color = palette.subtext,
                                 fontSize = 11.5.sp,
                             )
@@ -277,13 +300,36 @@ private fun QuickAskOverlay(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        lastQuestion?.let { q ->
-                            Text(
-                                text = "Q: $q",
-                                color = palette.accent,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            lastQuestion?.let { q ->
+                                Text(
+                                    text = "Q: $q",
+                                    color = palette.accent,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            lastCategory?.takeIf { it.isNotBlank() }?.let { cat ->
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = cat,
+                                        color = palette.accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
                         }
                         if (isSending) {
                             Row(
@@ -320,13 +366,81 @@ private fun QuickAskOverlay(
                     }
                 }
 
+                selectedImageUri?.let { uri ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box {
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = "Selected image preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .clickable { selectedImageUri = null },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove attached image",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Image attached",
+                            color = palette.subtext,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    IconButton(
+                        onClick = {
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selectedImageUri != null) palette.accent.copy(alpha = 0.18f) else palette.background,
+                            )
+                            .border(
+                                1.dp,
+                                if (selectedImageUri != null) palette.accent else palette.border,
+                                CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddPhotoAlternate,
+                            contentDescription = "Attach image",
+                            tint = if (selectedImageUri != null) palette.accent else palette.subtext,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
                     IconButton(
                         onClick = { webSearchEnabled = !webSearchEnabled },
                         modifier = Modifier
@@ -357,7 +471,7 @@ private fun QuickAskOverlay(
                         },
                         placeholder = {
                             Text(
-                                text = "Ask a focused question…",
+                                text = if (selectedImageUri != null) "Ask about this image…" else "Ask a focused question…",
                                 color = palette.subtext,
                                 fontSize = 14.sp,
                             )
@@ -380,7 +494,7 @@ private fun QuickAskOverlay(
                             .testTag("quick_ask_input"),
                     )
 
-                    val sendEnabled = inputText.isNotBlank() && !isSending
+                    val sendEnabled = (inputText.isNotBlank() || selectedImageUri != null) && !isSending
                     IconButton(
                         onClick = { submitQuestion() },
                         enabled = sendEnabled,

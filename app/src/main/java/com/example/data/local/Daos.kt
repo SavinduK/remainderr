@@ -554,6 +554,12 @@ interface GeminiChatMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(messages: List<GeminiChatMessageEntity>)
 
+    @Query("SELECT * FROM gemini_chat_messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): GeminiChatMessageEntity?
+
+    @Query("UPDATE gemini_chat_messages SET category = :fallback WHERE category = :oldCategory")
+    suspend fun reassignCategory(oldCategory: String, fallback: String)
+
     @Query("DELETE FROM gemini_chat_messages WHERE id = :id")
     suspend fun deleteById(id: String)
 

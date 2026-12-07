@@ -669,6 +669,14 @@ class MainActivity : ComponentActivity() {
                                 GeminiChatScreen(
                                     viewModel = geminiChatViewModel,
                                     onOpenAiSettings = { navController.navigate(AiConfigRoute) },
+                                    onOpenCategorySettings = {
+                                        navController.navigate(SettingsRoute) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                        }
+                                    },
                                 )
                             }
 

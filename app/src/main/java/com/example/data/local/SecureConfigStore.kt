@@ -55,6 +55,9 @@ class SecureConfigStore(context: Context) {
         private const val PREF_LAST_GITHUB_SYNC_AT = "github_last_synced_at"
         private const val PREF_LAST_AUTO_GITHUB_ATTEMPT_AT = "last_auto_github_attempt_at"
         private const val PREF_WIDGET_OPTIONAL_TABS = "widget_optional_tabs"
+        private const val PREF_CHAT_CATEGORIES = "gemini_chat_categories"
+        const val DEFAULT_CHAT_CATEGORY = "General"
+        val DEFAULT_CHAT_CATEGORIES = listOf(DEFAULT_CHAT_CATEGORY, "Study", "Coding", "Work", "Ideas")
         const val WIDGET_TAB_EMAIL = "EMAIL"
         const val WIDGET_TAB_GITHUB = "GITHUB"
         const val WIDGET_TAB_SCHEDULED = "SCHEDULED"
@@ -477,5 +480,51 @@ class SecureConfigStore(context: Context) {
             .distinct()
             .take(2)
         prefs.edit().putString(PREF_WIDGET_OPTIONAL_TABS, json.encodeToString(cleaned)).apply()
+    }
+
+    fun getChatCategories(): List<String> {
+        val raw = prefs.getString(PREF_CHAT_CATEGORIES, null)
+            ?: return DEFAULT_CHAT_CATEGORIES
+        val parsed = runCatching { json.decodeFromString<List<String>>(raw) }
+            .getOrDefault(DEFAULT_CHAT_CATEGORIES)
+        val cleaned = buildList {
+            add(DEFAULT_CHAT_CATEGORY)
+            parsed.map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals(DEFAULT_CHAT_CATEGORY, ignoreCase = true) }
+                .forEach { cat ->
+                    if (none { it.equals(cat, ignoreCase = true) }) add(cat)
+                }
+        }
+        return cleaned
+    }
+
+    fun saveChatCategories(categories: List<String>): List<String> {
+        val cleaned = buildList {
+            add(DEFAULT_CHAT_CATEGORY)
+            categories.map { it.trim().take(32) }
+                .filter { it.isNotBlank() && !it.equals(DEFAULT_CHAT_CATEGORY, ignoreCase = true) }
+                .forEach { cat ->
+                    if (none { it.equals(cat, ignoreCase = true) }) add(cat)
+                }
+        }
+        prefs.edit().putString(PREF_CHAT_CATEGORIES, json.encodeToString(cleaned)).apply()
+        return cleaned
+    }
+
+    fun addChatCategory(name: String): List<String> {
+        val clean = name.trim().take(32)
+        if (clean.isBlank()) return getChatCategories()
+        val current = getChatCategories()
+        if (current.any { it.equals(clean, ignoreCase = true) }) return current
+        return saveChatCategories(current + clean)
+    }
+
+    fun removeChatCategory(name: String): List<String> {
+        val clean = name.trim()
+        if (clean.isBlank() || clean.equals(DEFAULT_CHAT_CATEGORY, ignoreCase = true)) {
+            return getChatCategories()
+        }
+        val updated = getChatCategories().filterNot { it.equals(clean, ignoreCase = true) }
+        return saveChatCategories(updated)
     }
 }

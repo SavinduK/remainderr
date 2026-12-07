@@ -1,5 +1,6 @@
 package com.example.notifications
 
+import android.util.Base64
 import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubCommitEntity
@@ -10,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
@@ -30,6 +32,11 @@ data class ExtractedExamRegistration(
     val deadlineDate: String = "",
     val details: String = "",
     val sourceGroup: String = "",
+)
+
+data class FocusedChatReply(
+    val text: String,
+    val category: String,
 )
 
 object GeminiNotificationSummarizer {
@@ -359,24 +366,43 @@ object GeminiNotificationSummarizer {
         question: String,
         recentHistory: List<GeminiChatMessageEntity> = emptyList(),
         enableWebSearch: Boolean = false,
-    ): Result<String> {
+        imagePath: String? = null,
+        availableCategories: List<String> = emptyList(),
+    ): Result<FocusedChatReply> {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return Result.failure(IllegalStateException("Save a Gemini API key in Settings → AI Configuration first."))
         }
         val cleanQuestion = question.trim()
+            .ifBlank { if (!imagePath.isNullOrBlank()) "Analyze this image and summarize the key points." else "" }
         if (cleanQuestion.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter a question to ask Gemini."))
+            return Result.failure(IllegalArgumentException("Enter a question or attach an image to ask Gemini."))
+        }
+
+        val resolvedCategories = availableCategories
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { listOf("General") }
+        val fallbackCategory = resolvedCategories.first()
+
+        val encodedImageBase64 = withContext(Dispatchers.IO) {
+            val file = imagePath?.takeIf { it.isNotBlank() }?.let(::File)
+            if (file != null && file.exists() && file.length() > 0L) {
+                runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull()
+            } else {
+                null
+            }
         }
 
         val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
         val systemInstruction = """
             You are a focused, high-signal assistant inside a personal productivity app.
-            Every response MUST be concise, direct, and summarized:
-            1. Start with ONE short direct takeaway sentence (no greetings, no "Sure!", no filler).
-            2. Follow with 2 to 5 brief bullet points starting with "• " covering the essential facts, steps, or comparison.
-            3. Target 50 to 120 words total unless the user asks for an exact snippet or list.
-            4. Plain text only — avoid markdown # headers and ** bold markers.
+            Every response MUST follow this exact format:
+            1. First line MUST be strictly: CATEGORY: <best matching category from [${resolvedCategories.joinToString(", ")}]>
+            2. Next line: ONE short direct takeaway sentence answering the question or image (no greetings, no "Sure!", no filler).
+            3. Follow with 2 to 5 brief bullet points starting with "• " covering the essential facts, steps, or comparison.
+            4. Target 50 to 120 words total unless the user asks for an exact snippet or list.
+            5. Plain text only — avoid markdown # headers and ** bold markers.
         """.trimIndent()
 
         val historyPairs = recentHistory
@@ -393,7 +419,8 @@ object GeminiNotificationSummarizer {
             systemInstruction = systemInstruction,
             history = historyPairs,
             currentQuestion = cleanQuestion,
-            maxOutputTokens = 420,
+            imageBase64 = encodedImageBase64,
+            maxOutputTokens = 440,
             temperature = 0.25,
             enableGoogleSearchTool = enableWebSearch,
         )
@@ -404,7 +431,8 @@ object GeminiNotificationSummarizer {
                 systemInstruction = systemInstruction,
                 history = historyPairs,
                 currentQuestion = cleanQuestion,
-                maxOutputTokens = 420,
+                imageBase64 = encodedImageBase64,
+                maxOutputTokens = 440,
                 temperature = 0.25,
                 enableGoogleSearchTool = false,
             )
@@ -412,7 +440,13 @@ object GeminiNotificationSummarizer {
             primary
         }
 
-        return rawResult.map { sanitizeFocusedChatReply(it) }
+        return rawResult.map { raw ->
+            parseFocusedChatReply(
+                raw = raw,
+                allowedCategories = resolvedCategories,
+                fallbackCategory = fallbackCategory,
+            )
+        }
     }
 
     private fun parseExtractedExamRegistrations(
@@ -552,6 +586,8 @@ object GeminiNotificationSummarizer {
         systemInstruction: String,
         history: List<Pair<String, String>>,
         currentQuestion: String,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg",
         maxOutputTokens: Int,
         temperature: Double = 0.25,
         enableGoogleSearchTool: Boolean = false,
@@ -569,6 +605,21 @@ object GeminiNotificationSummarizer {
                         setRequestProperty("x-goog-api-key", apiKey)
                     }
 
+                    val currentParts = JSONArray().apply {
+                        put(JSONObject().put("text", currentQuestion))
+                        if (!imageBase64.isNullOrBlank()) {
+                            put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject().apply {
+                                        put("mimeType", imageMimeType)
+                                        put("data", imageBase64)
+                                    },
+                                ),
+                            )
+                        }
+                    }
+
                     val contentsArray = JSONArray().apply {
                         history.forEach { (role, text) ->
                             put(
@@ -581,7 +632,7 @@ object GeminiNotificationSummarizer {
                         put(
                             JSONObject().apply {
                                 put("role", "user")
-                                put("parts", JSONArray().put(JSONObject().put("text", currentQuestion)))
+                                put("parts", currentParts)
                             },
                         )
                     }
@@ -651,6 +702,42 @@ object GeminiNotificationSummarizer {
                 Result.failure(e)
             }
         }
+    }
+
+    private fun parseFocusedChatReply(
+        raw: String,
+        allowedCategories: List<String>,
+        fallbackCategory: String,
+    ): FocusedChatReply {
+        val rawLines = raw.lines()
+        var detectedCategory: String? = null
+        val remainingLines = mutableListOf<String>()
+
+        for (line in rawLines) {
+            val cleaned = line.replace("**", "").trim()
+            if (detectedCategory == null && remainingLines.isEmpty()) {
+                val match = Regex("""^(?:\[\[)?CATEGORY\s*:\s*([^\]\n]+)(?:\]\])?$""", RegexOption.IGNORE_CASE)
+                    .find(cleaned)
+                if (match != null) {
+                    val candidate = match.groupValues[1].trim()
+                    detectedCategory = allowedCategories.firstOrNull {
+                        it.equals(candidate, ignoreCase = true)
+                    } ?: allowedCategories.firstOrNull {
+                        candidate.contains(it, ignoreCase = true) || it.contains(candidate, ignoreCase = true)
+                    }
+                    continue
+                }
+            }
+            remainingLines.add(line)
+        }
+
+        val resolvedCategory = detectedCategory ?: fallbackCategory
+        val sanitizedText = sanitizeFocusedChatReply(remainingLines.joinToString("\n"))
+            .ifBlank { sanitizeFocusedChatReply(raw) }
+        return FocusedChatReply(
+            text = sanitizedText,
+            category = resolvedCategory,
+        )
     }
 
     private fun sanitizeFocusedChatReply(raw: String): String {
