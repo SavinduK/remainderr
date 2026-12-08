@@ -56,6 +56,27 @@ class SecureConfigStore(context: Context) {
         private const val PREF_LAST_AUTO_GITHUB_ATTEMPT_AT = "last_auto_github_attempt_at"
         private const val PREF_WIDGET_OPTIONAL_TABS = "widget_optional_tabs"
         private const val PREF_CHAT_CATEGORIES = "gemini_chat_categories"
+        private const val PREF_DRIVE_SYNC_ENABLED_ITEMS = "drive_sync_enabled_items"
+        const val SYNC_KEY_NOTES = "NOTES"
+        const val SYNC_KEY_TASKS = "TASKS"
+        const val SYNC_KEY_TRANSACTIONS = "TRANSACTIONS"
+        const val SYNC_KEY_PASSWORDS = "PASSWORDS"
+        const val SYNC_KEY_EXAMS = "EXAMS"
+        const val SYNC_KEY_ACADEMIC_SUMMARIES = "ACADEMIC_SUMMARIES"
+        const val SYNC_KEY_EMAIL_SUMMARIES = "EMAIL_SUMMARIES"
+        const val SYNC_KEY_GITHUB_SUMMARIES = "GITHUB_SUMMARIES"
+        const val SYNC_KEY_GEMINI_CHAT = "GEMINI_CHAT"
+        val ALL_DRIVE_SYNC_KEYS = listOf(
+            SYNC_KEY_NOTES,
+            SYNC_KEY_TASKS,
+            SYNC_KEY_TRANSACTIONS,
+            SYNC_KEY_PASSWORDS,
+            SYNC_KEY_EXAMS,
+            SYNC_KEY_ACADEMIC_SUMMARIES,
+            SYNC_KEY_EMAIL_SUMMARIES,
+            SYNC_KEY_GITHUB_SUMMARIES,
+            SYNC_KEY_GEMINI_CHAT,
+        )
         const val DEFAULT_CHAT_CATEGORY = "General"
         val DEFAULT_CHAT_CATEGORIES = listOf(DEFAULT_CHAT_CATEGORY, "Study", "Coding", "Work", "Ideas")
         const val WIDGET_TAB_EMAIL = "EMAIL"
@@ -526,5 +547,23 @@ class SecureConfigStore(context: Context) {
         }
         val updated = getChatCategories().filterNot { it.equals(clean, ignoreCase = true) }
         return saveChatCategories(updated)
+    }
+
+    fun getEnabledDriveSyncItems(): Set<String> {
+        val raw = prefs.getString(PREF_DRIVE_SYNC_ENABLED_ITEMS, null)
+            ?: return ALL_DRIVE_SYNC_KEYS.toSet()
+        val parsed = runCatching { json.decodeFromString<List<String>>(raw) }
+            .getOrDefault(ALL_DRIVE_SYNC_KEYS)
+        return parsed.map { it.trim().uppercase(Locale.US) }
+            .filter { it in ALL_DRIVE_SYNC_KEYS }
+            .toSet()
+    }
+
+    fun setEnabledDriveSyncItems(items: Set<String>): Set<String> {
+        val cleaned = items.map { it.trim().uppercase(Locale.US) }
+            .filter { it in ALL_DRIVE_SYNC_KEYS }
+            .toSet()
+        prefs.edit().putString(PREF_DRIVE_SYNC_ENABLED_ITEMS, json.encodeToString(cleaned.toList())).apply()
+        return cleaned
     }
 }

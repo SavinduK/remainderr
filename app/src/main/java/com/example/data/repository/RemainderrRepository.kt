@@ -724,6 +724,17 @@ class RemainderrRepository(
     suspend fun getGeminiChatMessagesForDayOnce(dayIso: String): List<GeminiChatMessageEntity> =
         db.geminiChatMessageDao().getByDayOnce(dayIso)
 
+    suspend fun getGeminiChatMessagesOnce(): List<GeminiChatMessageEntity> =
+        db.geminiChatMessageDao().getAllOnce()
+
+    suspend fun replaceGeminiChatMessages(messages: List<GeminiChatMessageEntity>) {
+        db.withTransaction {
+            db.geminiChatMessageDao().deleteAll()
+            if (messages.isNotEmpty()) db.geminiChatMessageDao().insertAll(messages)
+        }
+        refreshChatWidget()
+    }
+
     suspend fun saveGeminiChatMessage(message: GeminiChatMessageEntity) {
         db.geminiChatMessageDao().insert(message)
         refreshChatWidget()

@@ -12,6 +12,7 @@ import com.example.data.local.ExamResultEntity
 import com.example.data.local.ExamStreamEntity
 import com.example.data.local.ExamSubjectMarkEntity
 import com.example.data.local.ExamYearConfigEntity
+import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
@@ -65,6 +66,12 @@ data class ExamsSyncPayload(
     val yearConfigs: List<ExamYearConfigEntity> = emptyList(),
 )
 
+@Serializable
+data class GeminiChatSyncPayload(
+    val messages: List<GeminiChatMessageEntity> = emptyList(),
+    val categories: List<String> = emptyList(),
+)
+
 data class DriveSyncSummary(
     val email: String,
     val folderId: String,
@@ -76,6 +83,7 @@ data class DriveSyncSummary(
     val academicSummariesCount: Int = 0,
     val emailSummariesCount: Int = 0,
     val gitHubSummariesCount: Int = 0,
+    val geminiChatCount: Int = 0,
     val uploadedFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
     val syncedAt: Long,
@@ -107,6 +115,7 @@ class GoogleDriveSyncManager(
         private const val FILE_ACADEMIC_SUMMARIES = "academic_summaries.json"
         private const val FILE_EMAIL_SUMMARIES = "email_summaries.json"
         private const val FILE_GITHUB_SUMMARIES = "github_summaries.json"
+        private const val FILE_GEMINI_CHAT_SUMMARIES = "gemini_chat_summaries.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.file"),
@@ -162,6 +171,11 @@ class GoogleDriveSyncManager(
 
     suspend fun syncAll(accessToken: String): Result<DriveSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
+            val enabledItems = secureConfigStore.getEnabledDriveSyncItems()
+            if (enabledItems.isEmpty()) {
+                throw IllegalStateException("No items selected for Google Drive sync. Open Drive Sync Items in Settings to choose what to sync.")
+            }
+
             val email = fetchUserEmail(accessToken).also {
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
@@ -201,269 +215,355 @@ class GoogleDriveSyncManager(
 
             // 1. Notes + Categories
             val localNotes = repository.getNotesOnce()
-            val localCategories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
-            val localNotesJson = json.encodeToString(NotesSyncPayload(notes = localNotes, categories = localCategories))
-            val remoteNotesFile = remoteFiles[FILE_NOTES]
-            val mergedNotes: List<NoteEntity>
-            if (isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
-                remoteNotesFile?.md5Checksum?.equals(md5Hex(localNotesJson), ignoreCase = true) == true
-            ) {
-                mergedNotes = localNotes
-                updatedHashes[FILE_NOTES] = remoteNotesFile.md5Checksum!!
-                skippedFiles++
+            val mergedNotes: List<NoteEntity> = if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
+                val localCategories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
+                val localNotesJson = json.encodeToString(NotesSyncPayload(notes = localNotes, categories = localCategories))
+                val remoteNotesFile = remoteFiles[FILE_NOTES]
+                if (isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
+                    remoteNotesFile?.md5Checksum?.equals(md5Hex(localNotesJson), ignoreCase = true) == true
+                ) {
+                    updatedHashes[FILE_NOTES] = remoteNotesFile.md5Checksum!!
+                    skippedFiles++
+                    localNotes
+                } else {
+                    val remoteNotesText = remoteNotesFile?.let { readFileTextById(accessToken, it.id) }
+                    val remoteNotesPayload = remoteNotesText?.let { decodeNotesPayload(it) }
+                    val merged = mergeById(localNotes, remoteNotesPayload?.notes.orEmpty()) { a, b ->
+                        val aTime = runCatching { Instant.parse(a.createdAt).toEpochMilli() }.getOrDefault(0L)
+                        val bTime = runCatching { Instant.parse(b.createdAt).toEpochMilli() }.getOrDefault(0L)
+                        if (bTime > aTime) b else a
+                    }
+                    val normalizedMergedNotes = merged.map { n ->
+                        if (n.category.isNullOrBlank()) n.copy(category = RemainderrRepository.OTHER_CATEGORY) else n
+                    }
+                    val mergedCategories = (localCategories + remoteNotesPayload?.categories.orEmpty() + listOf(RemainderrRepository.OTHER_CATEGORY))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .ifEmpty { RemainderrRepository.defaultNoteCategories }
+                    repository.replaceNotesAndCategories(normalizedMergedNotes, mergedCategories)
+                    val mergedNotesJson = json.encodeToString(NotesSyncPayload(notes = normalizedMergedNotes, categories = mergedCategories))
+                    uploadIfNeeded(FILE_NOTES, remoteNotesFile, mergedNotesJson, remoteNotesText)
+                    merged
+                }
             } else {
-                val remoteNotesText = remoteNotesFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteNotesPayload = remoteNotesText?.let { decodeNotesPayload(it) }
-                mergedNotes = mergeById(localNotes, remoteNotesPayload?.notes.orEmpty()) { a, b ->
-                    val aTime = runCatching { Instant.parse(a.createdAt).toEpochMilli() }.getOrDefault(0L)
-                    val bTime = runCatching { Instant.parse(b.createdAt).toEpochMilli() }.getOrDefault(0L)
-                    if (bTime > aTime) b else a
-                }
-                val normalizedMergedNotes = mergedNotes.map { n ->
-                    if (n.category.isNullOrBlank()) n.copy(category = RemainderrRepository.OTHER_CATEGORY) else n
-                }
-                val mergedCategories = (localCategories + remoteNotesPayload?.categories.orEmpty() + listOf(RemainderrRepository.OTHER_CATEGORY))
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                    .ifEmpty { RemainderrRepository.defaultNoteCategories }
-                repository.replaceNotesAndCategories(normalizedMergedNotes, mergedCategories)
-                val mergedNotesJson = json.encodeToString(NotesSyncPayload(notes = normalizedMergedNotes, categories = mergedCategories))
-                uploadIfNeeded(FILE_NOTES, remoteNotesFile, mergedNotesJson, remoteNotesText)
+                localNotes
             }
 
             // 2. Tasks (only pinned / header-pinned tasks sync to Google Drive)
             val localTasks = repository.getTasksOnce()
             val localPinnedTasks = localTasks.filter { it.isPinned || it.isHeaderPinned }
-            val localUnpinnedTasks = localTasks.filter { !it.isPinned && !it.isHeaderPinned }
-            val localTasksJson = json.encodeToString(localPinnedTasks)
-            val remoteTasksFile = remoteFiles[FILE_TASKS]
-            val mergedPinnedTasks: List<TaskEntity>
-            if (isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
-                remoteTasksFile?.md5Checksum?.equals(md5Hex(localTasksJson), ignoreCase = true) == true
-            ) {
-                mergedPinnedTasks = localPinnedTasks
-                updatedHashes[FILE_TASKS] = remoteTasksFile.md5Checksum!!
-                skippedFiles++
-            } else {
-                val remoteTasksText = remoteTasksFile?.let { readFileTextById(accessToken, it.id) }
-                val remotePinnedTasks = remoteTasksText?.let { decodeTasks(it) }.orEmpty()
-                    .filter { it.isPinned || it.isHeaderPinned }
-                val rawMerged = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
-                var seenHeader = false
-                mergedPinnedTasks = rawMerged.map { task ->
-                    if (task.isHeaderPinned) {
-                        if (!seenHeader) {
-                            seenHeader = true
-                            task
+            val mergedPinnedTasks: List<TaskEntity> = if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
+                val localUnpinnedTasks = localTasks.filter { !it.isPinned && !it.isHeaderPinned }
+                val localTasksJson = json.encodeToString(localPinnedTasks)
+                val remoteTasksFile = remoteFiles[FILE_TASKS]
+                if (isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
+                    remoteTasksFile?.md5Checksum?.equals(md5Hex(localTasksJson), ignoreCase = true) == true
+                ) {
+                    updatedHashes[FILE_TASKS] = remoteTasksFile.md5Checksum!!
+                    skippedFiles++
+                    localPinnedTasks
+                } else {
+                    val remoteTasksText = remoteTasksFile?.let { readFileTextById(accessToken, it.id) }
+                    val remotePinnedTasks = remoteTasksText?.let { decodeTasks(it) }.orEmpty()
+                        .filter { it.isPinned || it.isHeaderPinned }
+                    val rawMerged = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
+                    var seenHeader = false
+                    val resolved = rawMerged.map { task ->
+                        if (task.isHeaderPinned) {
+                            if (!seenHeader) {
+                                seenHeader = true
+                                task
+                            } else {
+                                task.copy(isHeaderPinned = false)
+                            }
                         } else {
-                            task.copy(isHeaderPinned = false)
+                            task
                         }
-                    } else {
-                        task
                     }
+                    val mergedPinnedIds = resolved.map { it.id }.toSet()
+                    val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + resolved
+                    repository.replaceTasks(combinedTasks)
+                    uploadIfNeeded(FILE_TASKS, remoteTasksFile, json.encodeToString(resolved), remoteTasksText)
+                    resolved
                 }
-                val mergedPinnedIds = mergedPinnedTasks.map { it.id }.toSet()
-                val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + mergedPinnedTasks
-                repository.replaceTasks(combinedTasks)
-                uploadIfNeeded(FILE_TASKS, remoteTasksFile, json.encodeToString(mergedPinnedTasks), remoteTasksText)
+            } else {
+                localPinnedTasks
             }
 
             // 3. Transactions (+ Credit Cards)
             val localTxs = repository.getTransactionsOnce()
-            val localCards = repository.getCreditCardsOnce()
-            val localTxJson = json.encodeToString(TransactionsSyncPayload(transactions = localTxs, creditCards = localCards))
-            val remoteTxFile = remoteFiles[FILE_TRANSACTIONS]
-            val mergedTxs: List<TransactionEntity>
-            if (isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
-                remoteTxFile?.md5Checksum?.equals(md5Hex(localTxJson), ignoreCase = true) == true
-            ) {
-                mergedTxs = localTxs
-                updatedHashes[FILE_TRANSACTIONS] = remoteTxFile.md5Checksum!!
-                skippedFiles++
+            val mergedTxs: List<TransactionEntity> = if (SecureConfigStore.SYNC_KEY_TRANSACTIONS in enabledItems) {
+                val localCards = repository.getCreditCardsOnce()
+                val localTxJson = json.encodeToString(TransactionsSyncPayload(transactions = localTxs, creditCards = localCards))
+                val remoteTxFile = remoteFiles[FILE_TRANSACTIONS]
+                if (isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
+                    remoteTxFile?.md5Checksum?.equals(md5Hex(localTxJson), ignoreCase = true) == true
+                ) {
+                    updatedHashes[FILE_TRANSACTIONS] = remoteTxFile.md5Checksum!!
+                    skippedFiles++
+                    localTxs
+                } else {
+                    val remoteTxText = remoteTxFile?.let { readFileTextById(accessToken, it.id) }
+                    val remoteTxPayload = remoteTxText?.let { decodeTransactionsPayload(it) }
+                    val merged = mergeById(localTxs, remoteTxPayload?.transactions.orEmpty()) { _, b -> b }
+                    val mergedCards = mergeById(localCards, remoteTxPayload?.creditCards.orEmpty()) { _, b -> b }
+                    repository.replaceTransactionsAndCards(merged, mergedCards)
+                    val mergedTxJson = json.encodeToString(TransactionsSyncPayload(transactions = merged, creditCards = mergedCards))
+                    uploadIfNeeded(FILE_TRANSACTIONS, remoteTxFile, mergedTxJson, remoteTxText)
+                    merged
+                }
             } else {
-                val remoteTxText = remoteTxFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteTxPayload = remoteTxText?.let { decodeTransactionsPayload(it) }
-                mergedTxs = mergeById(localTxs, remoteTxPayload?.transactions.orEmpty()) { _, b -> b }
-                val mergedCards = mergeById(localCards, remoteTxPayload?.creditCards.orEmpty()) { _, b -> b }
-                repository.replaceTransactionsAndCards(mergedTxs, mergedCards)
-                val mergedTxJson = json.encodeToString(TransactionsSyncPayload(transactions = mergedTxs, creditCards = mergedCards))
-                uploadIfNeeded(FILE_TRANSACTIONS, remoteTxFile, mergedTxJson, remoteTxText)
+                localTxs
             }
 
             // 4. Passwords
             val localPasswords = repository.getPasswordsOnce()
-            val localPasswordsJson = json.encodeToString(localPasswords)
-            val remotePasswordsFile = remoteFiles[FILE_PASSWORDS]
-            val mergedPasswords: List<PasswordEntity>
-            if (isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
-                remotePasswordsFile?.md5Checksum?.equals(md5Hex(localPasswordsJson), ignoreCase = true) == true
-            ) {
-                mergedPasswords = localPasswords
-                updatedHashes[FILE_PASSWORDS] = remotePasswordsFile.md5Checksum!!
-                skippedFiles++
+            val mergedPasswords: List<PasswordEntity> = if (SecureConfigStore.SYNC_KEY_PASSWORDS in enabledItems) {
+                val localPasswordsJson = json.encodeToString(localPasswords)
+                val remotePasswordsFile = remoteFiles[FILE_PASSWORDS]
+                if (isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
+                    remotePasswordsFile?.md5Checksum?.equals(md5Hex(localPasswordsJson), ignoreCase = true) == true
+                ) {
+                    updatedHashes[FILE_PASSWORDS] = remotePasswordsFile.md5Checksum!!
+                    skippedFiles++
+                    localPasswords
+                } else {
+                    val remotePasswordsText = remotePasswordsFile?.let { readFileTextById(accessToken, it.id) }
+                    val remotePasswords = remotePasswordsText?.let { decodePasswords(it) }.orEmpty()
+                    val merged = mergeById(localPasswords, remotePasswords) { _, b -> b }
+                    repository.replacePasswords(merged)
+                    uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, json.encodeToString(merged), remotePasswordsText)
+                    merged
+                }
             } else {
-                val remotePasswordsText = remotePasswordsFile?.let { readFileTextById(accessToken, it.id) }
-                val remotePasswords = remotePasswordsText?.let { decodePasswords(it) }.orEmpty()
-                mergedPasswords = mergeById(localPasswords, remotePasswords) { _, b -> b }
-                repository.replacePasswords(mergedPasswords)
-                uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, json.encodeToString(mergedPasswords), remotePasswordsText)
+                localPasswords
             }
 
             // 5. Exams (registrations, streams, results, subject marks, year configs)
             val localRegs = repository.getExamRegistrationsOnce()
-            val localStreams = repository.getExamStreamsOnce()
             val localResults = repository.getExamResultsOnce()
-            val localMarks = repository.getExamSubjectMarksOnce()
-            val localYearConfigs = repository.getExamYearConfigsOnce()
-            val localExamsJson = json.encodeToString(
-                ExamsSyncPayload(
-                    registrations = localRegs,
-                    streams = localStreams,
-                    results = localResults,
-                    subjectMarks = localMarks,
-                    yearConfigs = localYearConfigs,
-                ),
-            )
-            val remoteExamsFile = remoteFiles[FILE_EXAMS]
             val mergedRegs: List<ExamRegistrationEntity>
             val mergedResults: List<ExamResultEntity>
-            if (isRemoteUnchanged(FILE_EXAMS, remoteExamsFile) &&
-                remoteExamsFile?.md5Checksum?.equals(md5Hex(localExamsJson), ignoreCase = true) == true
-            ) {
-                mergedRegs = localRegs
-                mergedResults = localResults
-                updatedHashes[FILE_EXAMS] = remoteExamsFile.md5Checksum!!
-                skippedFiles++
-            } else {
-                val remoteExamsText = remoteExamsFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteExams = remoteExamsText?.let { decodeExamsPayload(it) }
-                mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
-                    val chosen = if (b.updatedAt > a.updatedAt) b else a
-                    if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
-                        chosen.copy(receiptPath = a.receiptPath)
-                    } else {
-                        chosen
-                    }
-                }
-                val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
-                    if (b.updatedAt > a.updatedAt) b else a
-                }
-                mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
-                    if (b.updatedAt > a.updatedAt) b else a
-                }
-                val validResultIds = mergedResults.map { it.id }.toSet()
-                val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
-                    if (b.updatedAt > a.updatedAt) b else a
-                }.filter { it.examResultId in validResultIds }
-                val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
-                    if (b.updatedAt > a.updatedAt) b else a
-                }
-                repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
-                val mergedExamsJson = json.encodeToString(
+            if (SecureConfigStore.SYNC_KEY_EXAMS in enabledItems) {
+                val localStreams = repository.getExamStreamsOnce()
+                val localMarks = repository.getExamSubjectMarksOnce()
+                val localYearConfigs = repository.getExamYearConfigsOnce()
+                val localExamsJson = json.encodeToString(
                     ExamsSyncPayload(
-                        registrations = mergedRegs,
-                        streams = mergedStreams,
-                        results = mergedResults,
-                        subjectMarks = mergedMarks,
-                        yearConfigs = mergedYearConfigs,
+                        registrations = localRegs,
+                        streams = localStreams,
+                        results = localResults,
+                        subjectMarks = localMarks,
+                        yearConfigs = localYearConfigs,
                     ),
                 )
-                uploadIfNeeded(FILE_EXAMS, remoteExamsFile, mergedExamsJson, remoteExamsText)
+                val remoteExamsFile = remoteFiles[FILE_EXAMS]
+                if (isRemoteUnchanged(FILE_EXAMS, remoteExamsFile) &&
+                    remoteExamsFile?.md5Checksum?.equals(md5Hex(localExamsJson), ignoreCase = true) == true
+                ) {
+                    mergedRegs = localRegs
+                    mergedResults = localResults
+                    updatedHashes[FILE_EXAMS] = remoteExamsFile.md5Checksum!!
+                    skippedFiles++
+                } else {
+                    val remoteExamsText = remoteExamsFile?.let { readFileTextById(accessToken, it.id) }
+                    val remoteExams = remoteExamsText?.let { decodeExamsPayload(it) }
+                    mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
+                        val chosen = if (b.updatedAt > a.updatedAt) b else a
+                        if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
+                            chosen.copy(receiptPath = a.receiptPath)
+                        } else {
+                            chosen
+                        }
+                    }
+                    val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
+                        if (b.updatedAt > a.updatedAt) b else a
+                    }
+                    mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
+                        if (b.updatedAt > a.updatedAt) b else a
+                    }
+                    val validResultIds = mergedResults.map { it.id }.toSet()
+                    val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
+                        if (b.updatedAt > a.updatedAt) b else a
+                    }.filter { it.examResultId in validResultIds }
+                    val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
+                        if (b.updatedAt > a.updatedAt) b else a
+                    }
+                    repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
+                    val mergedExamsJson = json.encodeToString(
+                        ExamsSyncPayload(
+                            registrations = mergedRegs,
+                            streams = mergedStreams,
+                            results = mergedResults,
+                            subjectMarks = mergedMarks,
+                            yearConfigs = mergedYearConfigs,
+                        ),
+                    )
+                    uploadIfNeeded(FILE_EXAMS, remoteExamsFile, mergedExamsJson, remoteExamsText)
+                }
+            } else {
+                mergedRegs = localRegs
+                mergedResults = localResults
             }
 
             // 6. Exam Section Updates Summaries (notifications remain device-local)
             val localSummaries = repository.getAcademicSummariesOnce()
-            val localSummariesJson = json.encodeToString(localSummaries)
-            val remoteSummariesFile = remoteFiles[FILE_ACADEMIC_SUMMARIES]
-            val mergedSummaries: List<AcademicSummaryEntity>
-            if (isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
-                remoteSummariesFile?.md5Checksum?.equals(md5Hex(localSummariesJson), ignoreCase = true) == true
-            ) {
-                mergedSummaries = localSummaries
-                updatedHashes[FILE_ACADEMIC_SUMMARIES] = remoteSummariesFile.md5Checksum!!
-                skippedFiles++
-            } else {
-                val remoteSummariesText = remoteSummariesFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteSummaries = remoteSummariesText?.let { decodeAcademicSummaries(it) }.orEmpty()
-                mergedSummaries = mergeById(localSummaries, remoteSummaries) { a, b ->
-                    when {
-                        b.createdAt > a.createdAt -> b
-                        a.createdAt > b.createdAt -> a
-                        b.summaryText.length > a.summaryText.length -> b
-                        else -> a
+            val mergedSummaries: List<AcademicSummaryEntity> =
+                if (SecureConfigStore.SYNC_KEY_ACADEMIC_SUMMARIES in enabledItems) {
+                    val localSummariesJson = json.encodeToString(localSummaries)
+                    val remoteSummariesFile = remoteFiles[FILE_ACADEMIC_SUMMARIES]
+                    if (isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
+                        remoteSummariesFile?.md5Checksum?.equals(md5Hex(localSummariesJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_ACADEMIC_SUMMARIES] = remoteSummariesFile.md5Checksum!!
+                        skippedFiles++
+                        localSummaries
+                    } else {
+                        val remoteSummariesText = remoteSummariesFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteSummaries = remoteSummariesText?.let { decodeAcademicSummaries(it) }.orEmpty()
+                        val merged = mergeById(localSummaries, remoteSummaries) { a, b ->
+                            when {
+                                b.createdAt > a.createdAt -> b
+                                a.createdAt > b.createdAt -> a
+                                b.summaryText.length > a.summaryText.length -> b
+                                else -> a
+                            }
+                        }
+                        repository.replaceAcademicSummaries(merged)
+                        uploadIfNeeded(
+                            FILE_ACADEMIC_SUMMARIES,
+                            remoteSummariesFile,
+                            json.encodeToString(merged),
+                            remoteSummariesText,
+                        )
+                        merged
                     }
+                } else {
+                    localSummaries
                 }
-                repository.replaceAcademicSummaries(mergedSummaries)
-                uploadIfNeeded(
-                    FILE_ACADEMIC_SUMMARIES,
-                    remoteSummariesFile,
-                    json.encodeToString(mergedSummaries),
-                    remoteSummariesText,
-                )
-            }
 
             // 7. Email Tracking Summaries (raw emails remain device-local)
             val localEmailSummaries = repository.getEmailBatchSummariesOnce()
-            val localEmailSummariesJson = json.encodeToString(localEmailSummaries)
-            val remoteEmailSummariesFile = remoteFiles[FILE_EMAIL_SUMMARIES]
-            val mergedEmailSummaries: List<EmailBatchSummaryEntity>
-            if (isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
-                remoteEmailSummariesFile?.md5Checksum?.equals(md5Hex(localEmailSummariesJson), ignoreCase = true) == true
-            ) {
-                mergedEmailSummaries = localEmailSummaries
-                updatedHashes[FILE_EMAIL_SUMMARIES] = remoteEmailSummariesFile.md5Checksum!!
-                skippedFiles++
-            } else {
-                val remoteEmailSummariesText = remoteEmailSummariesFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteEmailSummaries = remoteEmailSummariesText?.let { decodeEmailSummaries(it) }.orEmpty()
-                mergedEmailSummaries = mergeById(localEmailSummaries, remoteEmailSummaries) { a, b ->
-                    when {
-                        b.createdAt > a.createdAt -> b
-                        a.createdAt > b.createdAt -> a
-                        b.summaryText.length > a.summaryText.length -> b
-                        else -> a
+            val mergedEmailSummaries: List<EmailBatchSummaryEntity> =
+                if (SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES in enabledItems) {
+                    val localEmailSummariesJson = json.encodeToString(localEmailSummaries)
+                    val remoteEmailSummariesFile = remoteFiles[FILE_EMAIL_SUMMARIES]
+                    if (isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
+                        remoteEmailSummariesFile?.md5Checksum?.equals(md5Hex(localEmailSummariesJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_EMAIL_SUMMARIES] = remoteEmailSummariesFile.md5Checksum!!
+                        skippedFiles++
+                        localEmailSummaries
+                    } else {
+                        val remoteEmailSummariesText = remoteEmailSummariesFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteEmailSummaries = remoteEmailSummariesText?.let { decodeEmailSummaries(it) }.orEmpty()
+                        val merged = mergeById(localEmailSummaries, remoteEmailSummaries) { a, b ->
+                            when {
+                                b.createdAt > a.createdAt -> b
+                                a.createdAt > b.createdAt -> a
+                                b.summaryText.length > a.summaryText.length -> b
+                                else -> a
+                            }
+                        }
+                        repository.replaceEmailBatchSummaries(merged)
+                        uploadIfNeeded(
+                            FILE_EMAIL_SUMMARIES,
+                            remoteEmailSummariesFile,
+                            json.encodeToString(merged),
+                            remoteEmailSummariesText,
+                        )
+                        merged
                     }
+                } else {
+                    localEmailSummaries
                 }
-                repository.replaceEmailBatchSummaries(mergedEmailSummaries)
-                uploadIfNeeded(
-                    FILE_EMAIL_SUMMARIES,
-                    remoteEmailSummariesFile,
-                    json.encodeToString(mergedEmailSummaries),
-                    remoteEmailSummariesText,
-                )
-            }
 
             // 8. GitHub Activity Summaries (raw commits remain device-local)
             val localGitHubSummaries = repository.getGitHubDailySummariesOnce()
-            val localGitHubSummariesJson = json.encodeToString(localGitHubSummaries)
-            val remoteGitHubSummariesFile = remoteFiles[FILE_GITHUB_SUMMARIES]
-            val mergedGitHubSummaries: List<GitHubDailySummaryEntity>
-            if (isRemoteUnchanged(FILE_GITHUB_SUMMARIES, remoteGitHubSummariesFile) &&
-                remoteGitHubSummariesFile?.md5Checksum?.equals(md5Hex(localGitHubSummariesJson), ignoreCase = true) == true
-            ) {
-                mergedGitHubSummaries = localGitHubSummaries
-                updatedHashes[FILE_GITHUB_SUMMARIES] = remoteGitHubSummariesFile.md5Checksum!!
-                skippedFiles++
-            } else {
-                val remoteGitHubText = remoteGitHubSummariesFile?.let { readFileTextById(accessToken, it.id) }
-                val remoteGitHubSummaries = remoteGitHubText?.let { decodeGitHubSummaries(it) }.orEmpty()
-                mergedGitHubSummaries = mergeById(localGitHubSummaries, remoteGitHubSummaries) { a, b ->
-                    when {
-                        b.createdAt > a.createdAt -> b
-                        a.createdAt > b.createdAt -> a
-                        b.summaryText.length > a.summaryText.length -> b
-                        else -> a
+            val mergedGitHubSummaries: List<GitHubDailySummaryEntity> =
+                if (SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES in enabledItems) {
+                    val localGitHubSummariesJson = json.encodeToString(localGitHubSummaries)
+                    val remoteGitHubSummariesFile = remoteFiles[FILE_GITHUB_SUMMARIES]
+                    if (isRemoteUnchanged(FILE_GITHUB_SUMMARIES, remoteGitHubSummariesFile) &&
+                        remoteGitHubSummariesFile?.md5Checksum?.equals(md5Hex(localGitHubSummariesJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_GITHUB_SUMMARIES] = remoteGitHubSummariesFile.md5Checksum!!
+                        skippedFiles++
+                        localGitHubSummaries
+                    } else {
+                        val remoteGitHubText = remoteGitHubSummariesFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteGitHubSummaries = remoteGitHubText?.let { decodeGitHubSummaries(it) }.orEmpty()
+                        val merged = mergeById(localGitHubSummaries, remoteGitHubSummaries) { a, b ->
+                            when {
+                                b.createdAt > a.createdAt -> b
+                                a.createdAt > b.createdAt -> a
+                                b.summaryText.length > a.summaryText.length -> b
+                                else -> a
+                            }
+                        }
+                        repository.replaceGitHubDailySummaries(merged)
+                        uploadIfNeeded(
+                            FILE_GITHUB_SUMMARIES,
+                            remoteGitHubSummariesFile,
+                            json.encodeToString(merged),
+                            remoteGitHubText,
+                        )
+                        merged
                     }
+                } else {
+                    localGitHubSummaries
                 }
-                repository.replaceGitHubDailySummaries(mergedGitHubSummaries)
-                uploadIfNeeded(
-                    FILE_GITHUB_SUMMARIES,
-                    remoteGitHubSummariesFile,
-                    json.encodeToString(mergedGitHubSummaries),
-                    remoteGitHubText,
-                )
-            }
+
+            // 9. AI Chat Summaries (Gemini Chat messages + categories)
+            val localGeminiChat = repository.getGeminiChatMessagesOnce()
+            val mergedGeminiChat: List<GeminiChatMessageEntity> =
+                if (SecureConfigStore.SYNC_KEY_GEMINI_CHAT in enabledItems) {
+                    val localChatCategories = secureConfigStore.getChatCategories()
+                    val localChatJson = json.encodeToString(
+                        GeminiChatSyncPayload(messages = localGeminiChat, categories = localChatCategories),
+                    )
+                    val remoteChatFile = remoteFiles[FILE_GEMINI_CHAT_SUMMARIES]
+                    if (isRemoteUnchanged(FILE_GEMINI_CHAT_SUMMARIES, remoteChatFile) &&
+                        remoteChatFile?.md5Checksum?.equals(md5Hex(localChatJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_GEMINI_CHAT_SUMMARIES] = remoteChatFile.md5Checksum!!
+                        skippedFiles++
+                        localGeminiChat
+                    } else {
+                        val remoteChatText = remoteChatFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteChatPayload = remoteChatText?.let { decodeGeminiChatPayload(it) }
+                        val mergedMsgs = mergeById(localGeminiChat, remoteChatPayload?.messages.orEmpty()) { a, b ->
+                            val chosen = when {
+                                b.createdAt > a.createdAt -> b
+                                a.createdAt > b.createdAt -> a
+                                b.content.length > a.content.length -> b
+                                else -> a
+                            }
+                            if (chosen.imagePath.isNullOrBlank() && !a.imagePath.isNullOrBlank()) {
+                                chosen.copy(imagePath = a.imagePath)
+                            } else {
+                                chosen
+                            }
+                        }.sortedBy { it.createdAt }
+                        val mergedChatCategories = secureConfigStore.saveChatCategories(
+                            localChatCategories + remoteChatPayload?.categories.orEmpty(),
+                        )
+                        repository.replaceGeminiChatMessages(mergedMsgs)
+                        val mergedChatJson = json.encodeToString(
+                            GeminiChatSyncPayload(messages = mergedMsgs, categories = mergedChatCategories),
+                        )
+                        uploadIfNeeded(
+                            FILE_GEMINI_CHAT_SUMMARIES,
+                            remoteChatFile,
+                            mergedChatJson,
+                            remoteChatText,
+                        )
+                        mergedMsgs
+                    }
+                } else {
+                    localGeminiChat
+                }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
@@ -480,6 +580,7 @@ class GoogleDriveSyncManager(
                 academicSummariesCount = mergedSummaries.size,
                 emailSummariesCount = mergedEmailSummaries.size,
                 gitHubSummariesCount = mergedGitHubSummaries.size,
+                geminiChatCount = mergedGeminiChat.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -489,6 +590,11 @@ class GoogleDriveSyncManager(
 
     suspend fun uploadAll(accessToken: String): Result<DriveSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
+            val enabledItems = secureConfigStore.getEnabledDriveSyncItems()
+            if (enabledItems.isEmpty()) {
+                throw IllegalStateException("No items selected for Google Drive sync. Open Drive Sync Items in Settings to choose what to sync.")
+            }
+
             val email = fetchUserEmail(accessToken).also {
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
@@ -513,25 +619,52 @@ class GoogleDriveSyncManager(
             val summaries = repository.getAcademicSummariesOnce()
             val emailSummaries = repository.getEmailBatchSummariesOnce()
             val gitHubSummaries = repository.getGitHubDailySummariesOnce()
+            val geminiChatMessages = repository.getGeminiChatMessagesOnce()
+            val geminiChatCategories = secureConfigStore.getChatCategories()
 
-            val payloads = listOf(
-                FILE_NOTES to json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)),
-                FILE_TASKS to json.encodeToString(tasks),
-                FILE_TRANSACTIONS to json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)),
-                FILE_PASSWORDS to json.encodeToString(passwords),
-                FILE_EXAMS to json.encodeToString(
-                    ExamsSyncPayload(
-                        registrations = regs,
-                        streams = streams,
-                        results = results,
-                        subjectMarks = marks,
-                        yearConfigs = yearConfigs,
-                    ),
-                ),
-                FILE_ACADEMIC_SUMMARIES to json.encodeToString(summaries),
-                FILE_EMAIL_SUMMARIES to json.encodeToString(emailSummaries),
-                FILE_GITHUB_SUMMARIES to json.encodeToString(gitHubSummaries),
-            )
+            val payloads = buildList {
+                if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
+                    add(FILE_NOTES to json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)))
+                }
+                if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
+                    add(FILE_TASKS to json.encodeToString(tasks))
+                }
+                if (SecureConfigStore.SYNC_KEY_TRANSACTIONS in enabledItems) {
+                    add(FILE_TRANSACTIONS to json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)))
+                }
+                if (SecureConfigStore.SYNC_KEY_PASSWORDS in enabledItems) {
+                    add(FILE_PASSWORDS to json.encodeToString(passwords))
+                }
+                if (SecureConfigStore.SYNC_KEY_EXAMS in enabledItems) {
+                    add(
+                        FILE_EXAMS to json.encodeToString(
+                            ExamsSyncPayload(
+                                registrations = regs,
+                                streams = streams,
+                                results = results,
+                                subjectMarks = marks,
+                                yearConfigs = yearConfigs,
+                            ),
+                        ),
+                    )
+                }
+                if (SecureConfigStore.SYNC_KEY_ACADEMIC_SUMMARIES in enabledItems) {
+                    add(FILE_ACADEMIC_SUMMARIES to json.encodeToString(summaries))
+                }
+                if (SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES in enabledItems) {
+                    add(FILE_EMAIL_SUMMARIES to json.encodeToString(emailSummaries))
+                }
+                if (SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES in enabledItems) {
+                    add(FILE_GITHUB_SUMMARIES to json.encodeToString(gitHubSummaries))
+                }
+                if (SecureConfigStore.SYNC_KEY_GEMINI_CHAT in enabledItems) {
+                    add(
+                        FILE_GEMINI_CHAT_SUMMARIES to json.encodeToString(
+                            GeminiChatSyncPayload(messages = geminiChatMessages, categories = geminiChatCategories),
+                        ),
+                    )
+                }
+            }
 
             for ((fileName, payload) in payloads) {
                 val payloadMd5 = md5Hex(payload)
@@ -566,6 +699,7 @@ class GoogleDriveSyncManager(
                 academicSummariesCount = summaries.size,
                 emailSummariesCount = emailSummaries.size,
                 gitHubSummariesCount = gitHubSummaries.size,
+                geminiChatCount = geminiChatMessages.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -575,56 +709,42 @@ class GoogleDriveSyncManager(
 
     suspend fun restoreAll(accessToken: String): Result<DriveSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
+            val enabledItems = secureConfigStore.getEnabledDriveSyncItems()
+            if (enabledItems.isEmpty()) {
+                throw IllegalStateException("No items selected for Google Drive sync. Open Drive Sync Items in Settings to choose what to sync.")
+            }
+
             val email = fetchUserEmail(accessToken).also {
                 if (it.isNotBlank()) secureConfigStore.setDriveEmail(it)
             }
             val folderId = ensureSyncFolder(accessToken)
             val remoteFiles = listSyncFolderFiles(accessToken, folderId)
-            val updatedHashes = mutableMapOf<String, String>()
+            val updatedHashes = secureConfigStore.getDriveUploadedHashes().toMutableMap()
 
-            val notesText = remoteFiles[FILE_NOTES]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_NOTES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val tasksText = remoteFiles[FILE_TASKS]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_TASKS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val txsText = remoteFiles[FILE_TRANSACTIONS]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_TRANSACTIONS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val passwordsText = remoteFiles[FILE_PASSWORDS]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_PASSWORDS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val examsText = remoteFiles[FILE_EXAMS]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_EXAMS] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val summariesText = remoteFiles[FILE_ACADEMIC_SUMMARIES]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_ACADEMIC_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val emailSummariesText = remoteFiles[FILE_EMAIL_SUMMARIES]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_EMAIL_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
-                }
-            }
-            val gitHubSummariesText = remoteFiles[FILE_GITHUB_SUMMARIES]?.let { f ->
-                readFileTextById(accessToken, f.id).also { txt ->
-                    updatedHashes[FILE_GITHUB_SUMMARIES] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+            fun readRemoteIfEnabled(key: String, fileName: String): String? {
+                if (key !in enabledItems) return null
+                return remoteFiles[fileName]?.let { f ->
+                    readFileTextById(accessToken, f.id).also { txt ->
+                        updatedHashes[fileName] = f.md5Checksum?.takeIf { it.isNotBlank() } ?: md5Hex(txt)
+                    }
                 }
             }
 
-            if (notesText == null && tasksText == null && txsText == null && passwordsText == null && examsText == null && summariesText == null && emailSummariesText == null && gitHubSummariesText == null) {
-                throw IllegalStateException("No synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
+            val notesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_NOTES, FILE_NOTES)
+            val tasksText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_TASKS, FILE_TASKS)
+            val txsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_TRANSACTIONS, FILE_TRANSACTIONS)
+            val passwordsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_PASSWORDS, FILE_PASSWORDS)
+            val examsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_EXAMS, FILE_EXAMS)
+            val summariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_ACADEMIC_SUMMARIES, FILE_ACADEMIC_SUMMARIES)
+            val emailSummariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES, FILE_EMAIL_SUMMARIES)
+            val gitHubSummariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES, FILE_GITHUB_SUMMARIES)
+            val geminiChatText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GEMINI_CHAT, FILE_GEMINI_CHAT_SUMMARIES)
+
+            if (notesText == null && tasksText == null && txsText == null && passwordsText == null &&
+                examsText == null && summariesText == null && emailSummariesText == null &&
+                gitHubSummariesText == null && geminiChatText == null
+            ) {
+                throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
 
             var notesCount = repository.getNotesOnce().size
@@ -635,6 +755,7 @@ class GoogleDriveSyncManager(
             var summariesCount = repository.getAcademicSummariesOnce().size
             var emailSummariesCount = repository.getEmailBatchSummariesOnce().size
             var gitHubSummariesCount = repository.getGitHubDailySummariesOnce().size
+            var geminiChatCount = repository.getGeminiChatMessagesOnce().size
 
             notesText?.let {
                 val payload = decodeNotesPayload(it)
@@ -684,6 +805,12 @@ class GoogleDriveSyncManager(
                 repository.replaceGitHubDailySummaries(gitHubSummaries)
                 gitHubSummariesCount = gitHubSummaries.size
             }
+            geminiChatText?.let {
+                val payload = decodeGeminiChatPayload(it)
+                secureConfigStore.saveChatCategories(payload.categories)
+                repository.replaceGeminiChatMessages(payload.messages.sortedBy { msg -> msg.createdAt })
+                geminiChatCount = payload.messages.size
+            }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
@@ -700,6 +827,7 @@ class GoogleDriveSyncManager(
                 academicSummariesCount = summariesCount,
                 emailSummariesCount = emailSummariesCount,
                 gitHubSummariesCount = gitHubSummariesCount,
+                geminiChatCount = geminiChatCount,
                 syncedAt = now,
             )
         }
@@ -747,6 +875,13 @@ class GoogleDriveSyncManager(
         return runCatching { json.decodeFromString<List<GitHubDailySummaryEntity>>(text) }.getOrDefault(emptyList())
     }
 
+    private fun decodeGeminiChatPayload(text: String): GeminiChatSyncPayload {
+        return runCatching { json.decodeFromString<GeminiChatSyncPayload>(text) }.getOrElse {
+            val msgs = runCatching { json.decodeFromString<List<GeminiChatMessageEntity>>(text) }.getOrDefault(emptyList())
+            GeminiChatSyncPayload(messages = msgs, categories = emptyList())
+        }
+    }
+
     private fun <T : Any> mergeById(
         local: List<T>,
         remote: List<T>,
@@ -776,6 +911,7 @@ class GoogleDriveSyncManager(
         is AcademicSummaryEntity -> item.id
         is EmailBatchSummaryEntity -> item.id
         is GitHubDailySummaryEntity -> item.id
+        is GeminiChatMessageEntity -> item.id
         else -> item.hashCode().toString()
     }
 

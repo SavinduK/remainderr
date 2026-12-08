@@ -66,11 +66,13 @@ import com.example.ui.navigation.AddTaskRoute
 import com.example.ui.navigation.AddTransactionRoute
 import com.example.ui.navigation.AiConfigRoute
 import com.example.ui.navigation.DiaryRoute
+import com.example.ui.navigation.DriveSyncOptionsRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
 import com.example.ui.navigation.EmailTrackingRoute
 import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
 import com.example.ui.navigation.ExamsRoute
+import com.example.ui.navigation.GeminiChatCategoriesRoute
 import com.example.ui.navigation.GeminiChatRoute
 import com.example.ui.navigation.GitHubActivityRoute
 import com.example.ui.navigation.GitHubConfigRoute
@@ -89,8 +91,10 @@ import com.example.ui.notes.NotesViewModel
 import com.example.ui.passwords.PasswordsScreen
 import com.example.ui.passwords.PasswordsViewModel
 import com.example.ui.settings.AiConfigScreen
+import com.example.ui.settings.DriveSyncOptionsScreen
 import com.example.ui.settings.EmailTrackingScreen
 import com.example.ui.settings.EmailTrackingViewModel
+import com.example.ui.settings.GeminiChatCategoriesScreen
 import com.example.ui.settings.GitHubActivityScreen
 import com.example.ui.settings.GitHubActivityViewModel
 import com.example.ui.settings.GitHubConfigScreen
@@ -419,9 +423,11 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<ExamsRoute>() ||
                     destination.hasRoute<ToolsRoute>() ||
                     destination.hasRoute<SettingsRoute>() ||
+                    destination.hasRoute<DriveSyncOptionsRoute>() ||
                     destination.hasRoute<AiConfigRoute>() ||
                     destination.hasRoute<GitHubConfigRoute>() ||
                     destination.hasRoute<WidgetCustomizeRoute>() ||
+                    destination.hasRoute<GeminiChatCategoriesRoute>() ||
                     destination.hasRoute<PasswordsRoute>() ||
                     destination.hasRoute<TransactionsRoute>() ||
                     destination.hasRoute<DiaryRoute>() ||
@@ -445,9 +451,11 @@ class MainActivity : ComponentActivity() {
                         destination.hasRoute<GitHubActivityRoute>() ||
                         destination.hasRoute<ScheduledAiRequestsRoute>() -> MainTab.TOOLS
                     destination.hasRoute<SettingsRoute>() ||
+                        destination.hasRoute<DriveSyncOptionsRoute>() ||
                         destination.hasRoute<AiConfigRoute>() ||
                         destination.hasRoute<GitHubConfigRoute>() ||
-                        destination.hasRoute<WidgetCustomizeRoute>() -> MainTab.SETTINGS
+                        destination.hasRoute<WidgetCustomizeRoute>() ||
+                        destination.hasRoute<GeminiChatCategoriesRoute>() -> MainTab.SETTINGS
                     else -> null
                 }
 
@@ -641,9 +649,17 @@ class MainActivity : ComponentActivity() {
                             composable<SettingsRoute> {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
+                                    onOpenDriveSyncOptions = { navController.navigate(DriveSyncOptionsRoute) },
                                     onOpenAiConfig = { navController.navigate(AiConfigRoute) },
                                     onOpenGitHubConfig = { navController.navigate(GitHubConfigRoute) },
                                     onOpenWidgetCustomize = { navController.navigate(WidgetCustomizeRoute) },
+                                    onOpenChatCategories = { navController.navigate(GeminiChatCategoriesRoute) },
+                                )
+                            }
+
+                            composable<DriveSyncOptionsRoute> {
+                                DriveSyncOptionsScreen(
+                                    viewModel = settingsViewModel,
                                 )
                             }
 
@@ -665,15 +681,18 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable<GeminiChatCategoriesRoute> {
+                                GeminiChatCategoriesScreen(
+                                    viewModel = settingsViewModel,
+                                )
+                            }
+
                             composable<GeminiChatRoute> {
                                 GeminiChatScreen(
                                     viewModel = geminiChatViewModel,
                                     onOpenAiSettings = { navController.navigate(AiConfigRoute) },
                                     onOpenCategorySettings = {
-                                        navController.navigate(SettingsRoute) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
+                                        navController.navigate(GeminiChatCategoriesRoute) {
                                             launchSingleTop = true
                                         }
                                     },

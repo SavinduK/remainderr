@@ -52,6 +52,7 @@ data class SettingsUiState(
     val widgetOptionalTabs: List<String> = SecureConfigStore.DEFAULT_WIDGET_OPTIONAL_TABS,
     val chatCategories: List<String> = SecureConfigStore.DEFAULT_CHAT_CATEGORIES,
     val newChatCategoryInput: String = "",
+    val enabledDriveSyncItems: Set<String> = SecureConfigStore.ALL_DRIVE_SYNC_KEYS.toSet(),
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -90,6 +91,7 @@ class SettingsViewModel(
                 isGitHubTokenSaved = savedGitHubToken.isNotBlank(),
                 widgetOptionalTabs = secureConfigStore.getWidgetOptionalTabs(),
                 chatCategories = secureConfigStore.getChatCategories(),
+                enabledDriveSyncItems = secureConfigStore.getEnabledDriveSyncItems(),
             )
         }
     }
@@ -114,6 +116,7 @@ class SettingsViewModel(
                         it.copy(
                             connectedEmail = summary.email,
                             lastSyncedAt = summary.syncedAt,
+                            chatCategories = secureConfigStore.getChatCategories(),
                             isSyncing = false,
                         )
                     }
@@ -296,10 +299,11 @@ class SettingsViewModel(
                         it.copy(
                             connectedEmail = summary.email,
                             lastSyncedAt = summary.syncedAt,
+                            chatCategories = secureConfigStore.getChatCategories(),
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Sync Complete",
-                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries.",
+                            alertMessage = "$diffDetail\n\nTotals: ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries, ${summary.geminiChatCount} AI chat summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -338,10 +342,11 @@ class SettingsViewModel(
                         it.copy(
                             connectedEmail = summary.email,
                             lastSyncedAt = summary.syncedAt,
+                            chatCategories = secureConfigStore.getChatCategories(),
                             isSyncing = false,
                             pendingAction = null,
                             alertTitle = "Restore Complete",
-                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries.",
+                            alertMessage = "Restored from \"${GoogleDriveSyncManager.SYNC_FOLDER_NAME}\": ${summary.notesCount} notes, ${summary.tasksCount} tasks, ${summary.transactionsCount} transactions, ${summary.passwordsCount} passwords, ${summary.examsCount} exams, ${summary.academicSummariesCount} message summaries, ${summary.emailSummariesCount} email summaries, ${summary.gitHubSummariesCount} GitHub summaries, ${summary.geminiChatCount} AI chat summaries.",
                         )
                     }
                 }.onFailure { err ->
@@ -567,6 +572,24 @@ class SettingsViewModel(
                 fallbackCategory = SecureConfigStore.DEFAULT_CHAT_CATEGORY,
             )
         }
+    }
+
+    fun toggleDriveSyncItem(key: String) {
+        if (key !in SecureConfigStore.ALL_DRIVE_SYNC_KEYS) return
+        val current = _uiState.value.enabledDriveSyncItems
+        val updated = if (key in current) current - key else current + key
+        val saved = secureConfigStore.setEnabledDriveSyncItems(updated)
+        _uiState.update { it.copy(enabledDriveSyncItems = saved) }
+    }
+
+    fun selectAllDriveSyncItems() {
+        val saved = secureConfigStore.setEnabledDriveSyncItems(SecureConfigStore.ALL_DRIVE_SYNC_KEYS.toSet())
+        _uiState.update { it.copy(enabledDriveSyncItems = saved) }
+    }
+
+    fun clearAllDriveSyncItems() {
+        val saved = secureConfigStore.setEnabledDriveSyncItems(emptySet())
+        _uiState.update { it.copy(enabledDriveSyncItems = saved) }
     }
 
     class Factory(

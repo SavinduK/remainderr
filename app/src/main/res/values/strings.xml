@@ -68,6 +68,7 @@
     <string name="scheduled_ai_title">Scheduled AI</string>
     <string name="gemini_chat_title">Gemini Chat</string>
     <string name="gemini_chat_categories_title">Gemini Chat Categories</string>
+    <string name="drive_sync_options_title">Drive Sync Items</string>
     <string name="gemini_chat_widget_description">Today\'s focused Gemini chat answers and quick question input</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 

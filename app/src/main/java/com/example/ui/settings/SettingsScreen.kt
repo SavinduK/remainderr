@@ -13,8 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,19 +25,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Widgets
@@ -50,10 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,7 +60,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,9 +78,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onOpenDriveSyncOptions: () -> Unit,
     onOpenAiConfig: () -> Unit,
     onOpenGitHubConfig: () -> Unit,
     onOpenWidgetCustomize: () -> Unit,
+    onOpenChatCategories: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -341,6 +333,21 @@ fun SettingsScreen(
                 }
             }
 
+            // Drive Sync Options Navigation Card (opens separate screen)
+            val totalSyncItems = SecureConfigStore.ALL_DRIVE_SYNC_KEYS.size
+            val enabledSyncCount = state.enabledDriveSyncItems.size
+            SettingsNavigationCard(
+                icon = Icons.Filled.CloudSync,
+                title = stringResource(R.string.drive_sync_options_title),
+                subtitle = if (enabledSyncCount == totalSyncItems) {
+                    "All $totalSyncItems data types enabled"
+                } else {
+                    "$enabledSyncCount of $totalSyncItems data types selected"
+                },
+                testTag = "nav_drive_sync_options",
+                onClick = onOpenDriveSyncOptions,
+            )
+
             // AI Configuration Navigation Card
             SettingsNavigationCard(
                 icon = Icons.Filled.AutoAwesome,
@@ -386,13 +393,13 @@ fun SettingsScreen(
                 onClick = onOpenWidgetCustomize,
             )
 
-            // Gemini Chat Categories Management Card
-            GeminiChatCategoriesCard(
-                categories = state.chatCategories,
-                newCategoryInput = state.newChatCategoryInput,
-                onNewCategoryChanged = viewModel::onNewChatCategoryChanged,
-                onAddCategory = viewModel::addChatCategory,
-                onRemoveCategory = viewModel::removeChatCategory,
+            // Gemini Chat Categories Navigation Card (opens separate screen)
+            SettingsNavigationCard(
+                icon = Icons.Filled.Category,
+                title = stringResource(R.string.gemini_chat_categories_title),
+                subtitle = "${state.chatCategories.size} categories configured",
+                testTag = "nav_gemini_chat_categories",
+                onClick = onOpenChatCategories,
             )
         }
     }
@@ -527,194 +534,3 @@ private fun SettingsNavigationCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun GeminiChatCategoriesCard(
-    categories: List<String>,
-    newCategoryInput: String,
-    onNewCategoryChanged: (String) -> Unit,
-    onAddCategory: () -> Unit,
-    onRemoveCategory: (String) -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    val categoryColors = listOf(
-        Color(0xFF3B82F6),
-        Color(0xFF10B981),
-        Color(0xFFF59E0B),
-        Color(0xFFA78BFA),
-        Color(0xFFEC4899),
-        Color(0xFF06B6D4),
-    )
-
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = palette.card),
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("gemini_chat_categories_card"),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(palette.accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Category,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Column {
-                    Text(
-                        text = stringResource(R.string.gemini_chat_categories_title),
-                        color = palette.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Auto-sort Gemini chats into your custom topics",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                categories.forEachIndexed { index, category ->
-                    val isDefault = category.equals(
-                        SecureConfigStore.DEFAULT_CHAT_CATEGORY,
-                        ignoreCase = true,
-                    )
-                    val dotColor = if (isDefault) {
-                        Color(0xFF64748B)
-                    } else {
-                        categoryColors[index % categoryColors.size]
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(dotColor.copy(alpha = 0.14f))
-                            .padding(
-                                start = 12.dp,
-                                end = if (isDefault) 12.dp else 4.dp,
-                                top = 4.dp,
-                                bottom = 4.dp,
-                            )
-                            .testTag("settings_chat_category_chip_$category"),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = category,
-                            color = palette.title,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (isDefault) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Default",
-                                color = palette.subtext,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        } else {
-                            IconButton(
-                                onClick = { onRemoveCategory(category) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("remove_chat_category_$category"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Remove $category",
-                                    tint = palette.subtext,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = newCategoryInput,
-                    onValueChange = onNewCategoryChanged,
-                    placeholder = {
-                        Text(
-                            text = "Add category (e.g. Research)",
-                            color = palette.subtext,
-                            fontSize = 13.sp,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onAddCategory() }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = palette.title,
-                        unfocusedTextColor = palette.title,
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.border,
-                        cursorColor = palette.accent,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("new_chat_category_input"),
-                )
-                Button(
-                    onClick = onAddCategory,
-                    enabled = newCategoryInput.trim().isNotBlank(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("add_chat_category_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.action_add),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-    }
-}
