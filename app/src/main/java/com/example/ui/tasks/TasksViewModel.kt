@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.TaskEntity
 import com.example.data.repository.RemainderrRepository
+import com.example.ui.notes.toggleMarkdownCheckboxAtLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -99,6 +100,14 @@ class TasksViewModel(
     fun toggleComplete(task: TaskEntity) {
         viewModelScope.launch {
             repository.toggleTaskCompleted(task.id, task.completed)
+        }
+    }
+
+    fun toggleTaskCheckboxLine(task: TaskEntity, lineIndex: Int) {
+        val updatedDescription = toggleMarkdownCheckboxAtLine(task.description, lineIndex)
+        if (updatedDescription == task.description) return
+        viewModelScope.launch {
+            repository.updateTask(task.copy(description = updatedDescription))
         }
     }
 

@@ -412,6 +412,7 @@ fun NotesScreen(
                         categoryColor = noteCategoryColor,
                         onEdit = { onEditNoteClick(note.id) },
                         onToggleCompleted = { viewModel.toggleNoteCompleted(note.id, note.isCompleted) },
+                        onToggleCheckboxLine = { lineIndex -> viewModel.toggleNoteCheckboxLine(note, lineIndex) },
                         onPickCategory = {
                             isCategoryEditMode = false
                             categoryModalNote = note
@@ -593,6 +594,7 @@ private fun NoteListCard(
     categoryColor: Color?,
     onEdit: () -> Unit,
     onToggleCompleted: () -> Unit,
+    onToggleCheckboxLine: (Int) -> Unit,
     onPickCategory: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -668,20 +670,20 @@ private fun NoteListCard(
                         }
                     }
                     val baseTextColor = if (note.isCompleted) palette.subtext else palette.title
-                    val renderedMarkdown = remember(displayBody, baseTextColor, categoryColor, palette.accent) {
-                        parseMarkdownAnnotatedString(
-                            markdown = displayBody,
-                            textColor = baseTextColor,
-                            accentColor = categoryColor ?: palette.accent,
-                        )
-                    }
-                    Text(
-                        text = renderedMarkdown,
-                        color = baseTextColor,
+                    val resolvedAccent = categoryColor ?: palette.accent
+                    MarkdownBlockContent(
+                        markdown = displayBody,
+                        textColor = baseTextColor,
+                        accentColor = resolvedAccent,
+                        checkedColor = palette.subtext.copy(alpha = 0.6f),
+                        checkboxBorderColor = palette.subtext.copy(alpha = 0.55f),
+                        checkedFillColor = resolvedAccent,
                         fontSize = 15.sp,
                         lineHeight = 22.sp,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
+                        maxBlocks = 6,
+                        blockSpacing = 3.dp,
+                        onToggleCheckbox = onToggleCheckboxLine,
+                        testTagPrefix = "note_card_${note.id}",
                     )
                 }
                 NoteCardMenuButton(

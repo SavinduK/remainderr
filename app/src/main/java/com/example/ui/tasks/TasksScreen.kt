@@ -38,16 +38,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
@@ -102,6 +106,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.TaskEntity
+import com.example.ui.notes.MarkdownBlockContent
+import com.example.ui.notes.MarkdownEditorVisualTransformation
+import com.example.ui.notes.parseMarkdownInlineAnnotatedString
 import com.example.ui.theme.RemainderrTheme
 import java.time.Instant
 import java.time.LocalDate
@@ -521,6 +528,9 @@ fun TasksScreen(
                                 task = task,
                                 isEditMode = state.isEditMode,
                                 onToggle = { viewModel.toggleComplete(task) },
+                                onToggleDescriptionCheckbox = { lineIdx ->
+                                    viewModel.toggleTaskCheckboxLine(task, lineIdx)
+                                },
                                 onTogglePin = { viewModel.togglePin(task) },
                                 onEdit = { editingTask = task },
                                 onDelete = { viewModel.requestDelete(task.id) },
@@ -784,6 +794,7 @@ private fun TaskRow(
     task: TaskEntity,
     isEditMode: Boolean,
     onToggle: () -> Unit,
+    onToggleDescriptionCheckbox: (Int) -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -840,17 +851,26 @@ private fun TaskRow(
                 .weight(1f)
                 .padding(end = 8.dp),
         ) {
+            val renderedTitle = remember(task.title, task.completed, palette.title, palette.taskBlue) {
+                parseMarkdownInlineAnnotatedString(
+                    text = task.title,
+                    textColor = palette.title,
+                    accentColor = palette.taskBlue,
+                    baseWeight = FontWeight.SemiBold,
+                    boldWeight = FontWeight.ExtraBold,
+                    baseDecoration = if (task.completed) TextDecoration.LineThrough else null,
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = task.title,
+                    text = renderedTitle,
                     color = palette.title,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
-                    maxLines = 1,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -873,15 +893,20 @@ private fun TaskRow(
                 }
             }
             if (task.description.isNotBlank()) {
-                Text(
-                    text = task.description,
-                    color = palette.subtext,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .alpha(0.6f),
+                MarkdownBlockContent(
+                    markdown = task.description,
+                    textColor = palette.subtext.copy(alpha = if (task.completed) 0.45f else 0.85f),
+                    accentColor = palette.taskBlue,
+                    checkedColor = palette.subtext.copy(alpha = 0.48f),
+                    checkboxBorderColor = palette.subtext.copy(alpha = 0.55f),
+                    checkedFillColor = palette.taskBlue,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    maxBlocks = 5,
+                    blockSpacing = 2.dp,
+                    onToggleCheckbox = if (!isEditMode) onToggleDescriptionCheckbox else null,
+                    testTagPrefix = "task_card_${task.id}",
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
@@ -1015,6 +1040,14 @@ private fun EditTaskDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val editMarkdownTransform = remember(palette.title, palette.subtext, palette.accent) {
+                    MarkdownEditorVisualTransformation(
+                        textColor = palette.title,
+                        accentColor = palette.accent,
+                        checkedColor = palette.subtext.copy(alpha = 0.6f),
+                        useGlyphForCheckboxes = true,
+                    )
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = {
@@ -1023,6 +1056,7 @@ private fun EditTaskDialog(
                     },
                     label = { Text("Title") },
                     singleLine = true,
+                    visualTransformation = editMarkdownTransform,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = palette.accent,
@@ -1086,7 +1120,8 @@ private fun EditTaskDialog(
                     onValueChange = { description = it },
                     label = { Text("Description") },
                     minLines = 2,
-                    maxLines = 4,
+                    maxLines = 5,
+                    visualTransformation = editMarkdownTransform,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = palette.accent,
@@ -1096,6 +1131,39 @@ private fun EditTaskDialog(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    IconButton(
+                        onClick = { description = "${description}**bold**" },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.Filled.FormatBold, contentDescription = "Bold", tint = palette.subtext, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { description = "${description}*italic*" },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.Filled.FormatItalic, contentDescription = "Italic", tint = palette.subtext, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            description = description + if (description.isEmpty() || description.endsWith("\n")) "- " else "\n- "
+                        },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Bullet list", tint = palette.subtext, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            description = description + if (description.isEmpty() || description.endsWith("\n")) "- [ ] " else "\n- [ ] "
+                        },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.Filled.CheckBox, contentDescription = "Checkbox", tint = palette.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
 
                 // Normal Pin Toggle
                 Row(

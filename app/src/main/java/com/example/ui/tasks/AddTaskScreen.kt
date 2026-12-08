@@ -24,11 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.Flag
@@ -58,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.notes.MarkdownEditorVisualTransformation
 import com.example.ui.theme.RemainderrTheme
 import java.time.LocalDate
 import java.time.LocalTime
@@ -174,6 +179,15 @@ fun AddTaskScreen(
             }
         }
 
+        val taskMarkdownTransform = remember(palette.title, palette.subtext, palette.accent) {
+            MarkdownEditorVisualTransformation(
+                textColor = palette.title,
+                accentColor = palette.accent,
+                checkedColor = palette.subtext.copy(alpha = 0.6f),
+                useGlyphForCheckboxes = true,
+            )
+        }
+
         Column(modifier = Modifier.padding(horizontal = 20.dp)) {
             FieldLabel("Title")
             OutlinedTextField(
@@ -181,6 +195,7 @@ fun AddTaskScreen(
                 onValueChange = { title = it },
                 placeholder = { Text("What's on your mind?", color = palette.subtext.copy(alpha = 0.5f)) },
                 singleLine = true,
+                visualTransformation = taskMarkdownTransform,
                 shape = RoundedCornerShape(15.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = palette.card,
@@ -250,6 +265,7 @@ fun AddTaskScreen(
                 onValueChange = { description = it },
                 placeholder = { Text("Tap to add notes...", color = palette.subtext.copy(alpha = 0.5f)) },
                 minLines = 4,
+                visualTransformation = taskMarkdownTransform,
                 shape = RoundedCornerShape(15.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = palette.card,
@@ -263,6 +279,41 @@ fun AddTaskScreen(
                     .fillMaxWidth()
                     .testTag("task_description_input"),
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(
+                    onClick = { description = "${description}**bold**" },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Filled.FormatBold, contentDescription = "Bold", tint = palette.subtext)
+                }
+                IconButton(
+                    onClick = { description = "${description}*italic*" },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Filled.FormatItalic, contentDescription = "Italic", tint = palette.subtext)
+                }
+                IconButton(
+                    onClick = {
+                        description = description + if (description.isEmpty() || description.endsWith("\n")) "- " else "\n- "
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Bullet list", tint = palette.subtext)
+                }
+                IconButton(
+                    onClick = {
+                        description = description + if (description.isEmpty() || description.endsWith("\n")) "- [ ] " else "\n- [ ] "
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Filled.CheckBox, contentDescription = "Checkbox", tint = palette.accent)
+                }
+            }
 
             Spacer(modifier = Modifier.height(18.dp))
 

@@ -104,6 +104,26 @@ class NotesViewModel(
         viewModelScope.launch { repository.toggleNoteCompleted(noteId, currentCompleted) }
     }
 
+    fun toggleNoteCheckboxLine(note: NoteEntity, lineIndex: Int) {
+        val displayBody = when {
+            note.content.isNotBlank() && note.title.isNotBlank() && note.title != "Untitled Note" ->
+                "${note.title}\n${note.content}"
+            note.content.isNotBlank() -> note.content
+            note.title != "Untitled Note" -> note.title
+            else -> ""
+        }
+        val updatedBody = toggleMarkdownCheckboxAtLine(displayBody, lineIndex)
+        if (updatedBody == displayBody) return
+        viewModelScope.launch {
+            repository.saveNote(
+                note.copy(
+                    title = "",
+                    content = updatedBody,
+                ),
+            )
+        }
+    }
+
     fun deleteNote(noteId: String) {
         viewModelScope.launch { repository.deleteNote(noteId) }
     }
