@@ -75,6 +75,7 @@
     <!-- Passwords -->
     <string name="passwords_title">Passwords</string>
     <string name="new_password_entry">New Entry</string>
+    <string name="edit_password_entry">Edit Entry</string>
     <string name="delete_credential_title">Delete Credential?</string>
     <string name="delete_credential_subtext">This action cannot be undone.</string>
 

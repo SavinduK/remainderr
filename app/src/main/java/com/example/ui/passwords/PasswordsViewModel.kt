@@ -16,6 +16,7 @@ data class PasswordsUiState(
     val passwords: List<PasswordEntity> = emptyList(),
     val visiblePasswordIds: Set<String> = emptySet(),
     val deleteTargetId: String? = null,
+    val editTarget: PasswordEntity? = null,
 )
 
 class PasswordsViewModel(
@@ -24,16 +25,19 @@ class PasswordsViewModel(
 
     private val visiblePasswordIds = MutableStateFlow<Set<String>>(emptySet())
     private val deleteTargetId = MutableStateFlow<String?>(null)
+    private val editTarget = MutableStateFlow<PasswordEntity?>(null)
 
     val uiState: StateFlow<PasswordsUiState> = combine(
         repository.passwords,
         visiblePasswordIds,
         deleteTargetId,
-    ) { list, visibleIds, delId ->
+        editTarget,
+    ) { list, visibleIds, delId, editing ->
         PasswordsUiState(
             passwords = list,
             visiblePasswordIds = visibleIds,
             deleteTargetId = delId,
+            editTarget = editing,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -44,6 +48,14 @@ class PasswordsViewModel(
     fun togglePasswordVisibility(id: String) {
         val current = visiblePasswordIds.value
         visiblePasswordIds.value = if (id in current) current - id else current + id
+    }
+
+    fun requestEdit(entry: PasswordEntity) {
+        editTarget.value = entry
+    }
+
+    fun dismissEdit() {
+        editTarget.value = null
     }
 
     fun requestDelete(id: String) {
@@ -57,6 +69,10 @@ class PasswordsViewModel(
     fun confirmDelete() {
         val id = deleteTargetId.value ?: return
         deleteTargetId.value = null
+        visiblePasswordIds.value = visiblePasswordIds.value - id
+        if (editTarget.value?.id == id) {
+            editTarget.value = null
+        }
         viewModelScope.launch {
             repository.deletePassword(id)
         }
@@ -72,6 +88,20 @@ class PasswordsViewModel(
         )
         viewModelScope.launch {
             repository.addPassword(entry)
+        }
+    }
+
+    fun updatePassword(id: String, site: String, username: String, password: String) {
+        if (site.isBlank() || username.isBlank() || password.isBlank()) return
+        editTarget.value = null
+        val updated = PasswordEntity(
+            id = id,
+            site = site.trim(),
+            username = username.trim(),
+            password = password,
+        )
+        viewModelScope.launch {
+            repository.updatePassword(updated)
         }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonOutline
@@ -135,7 +136,7 @@ fun PasswordsScreen(
             )
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(palette.accent)
                     .clickable { addDialogVisible = true }
@@ -183,6 +184,7 @@ fun PasswordsScreen(
                         item = item,
                         isPasswordShown = item.id in state.visiblePasswordIds,
                         onToggleVisibility = { viewModel.togglePasswordVisibility(item.id) },
+                        onEdit = { viewModel.requestEdit(item) },
                         onCopyUsername = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Username", item.username))
@@ -200,11 +202,23 @@ fun PasswordsScreen(
     }
 
     if (addDialogVisible) {
-        AddPasswordDialog(
+        PasswordEntryDialog(
+            initialEntry = null,
             onDismiss = { addDialogVisible = false },
             onSave = { site, user, pass ->
                 viewModel.addPassword(site, user, pass)
                 addDialogVisible = false
+            },
+        )
+    }
+
+    val editTarget = state.editTarget
+    if (editTarget != null) {
+        PasswordEntryDialog(
+            initialEntry = editTarget,
+            onDismiss = { viewModel.dismissEdit() },
+            onSave = { site, user, pass ->
+                viewModel.updatePassword(editTarget.id, site, user, pass)
             },
         )
     }
@@ -248,6 +262,7 @@ private fun PasswordCard(
     item: PasswordEntity,
     isPasswordShown: Boolean,
     onToggleVisibility: () -> Unit,
+    onEdit: () -> Unit,
     onCopyUsername: () -> Unit,
     onCopyPassword: () -> Unit,
     onDelete: () -> Unit,
@@ -260,7 +275,11 @@ private fun PasswordCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = palette.card),
         border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onEdit)
+            .testTag("password_card_${item.id}"),
     ) {
         Row(
             modifier = Modifier
@@ -303,6 +322,17 @@ private fun PasswordCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (item.username.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = item.username,
+                        color = palette.subtext,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (isPasswordShown) item.password else "●●●●●●●●",
@@ -310,6 +340,8 @@ private fun PasswordCard(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 1.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -349,6 +381,26 @@ private fun PasswordCard(
                         containerColor = palette.card,
                     ) {
                         DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.action_edit),
+                                    color = palette.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = { menuOpen = false; onEdit() },
+                            modifier = Modifier.testTag("edit_password_${item.id}"),
+                        )
+                        DropdownMenuItem(
                             text = { Text("Copy Username", color = palette.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
                             leadingIcon = { Icon(Icons.Filled.PersonOutline, contentDescription = null, tint = palette.title, modifier = Modifier.size(16.dp)) },
                             onClick = { menuOpen = false; onCopyUsername() },
@@ -372,14 +424,19 @@ private fun PasswordCard(
 }
 
 @Composable
-private fun AddPasswordDialog(
+private fun PasswordEntryDialog(
+    initialEntry: PasswordEntity?,
     onDismiss: () -> Unit,
     onSave: (site: String, username: String, password: String) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    var site by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val isEditing = initialEntry != null
+    var site by remember(initialEntry?.id) { mutableStateOf(initialEntry?.site.orEmpty()) }
+    var username by remember(initialEntry?.id) { mutableStateOf(initialEntry?.username.orEmpty()) }
+    var password by remember(initialEntry?.id) { mutableStateOf(initialEntry?.password.orEmpty()) }
+    var passwordVisible by remember(initialEntry?.id) { mutableStateOf(false) }
+
+    val canSave = site.isNotBlank() && username.isNotBlank() && password.isNotBlank()
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -397,7 +454,9 @@ private fun AddPasswordDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.new_password_entry),
+                        text = stringResource(
+                            if (isEditing) R.string.edit_password_entry else R.string.new_password_entry,
+                        ),
                         color = palette.title,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -423,27 +482,45 @@ private fun AddPasswordDialog(
                         .padding(horizontal = 15.dp),
                 ) {
                     VaultField(
+                        label = "Site / App",
                         value = site,
                         onValueChange = { site = it },
-                        placeholder = "Site / App",
+                        placeholder = "e.g. GitHub, Gmail",
                         visualTransformation = VisualTransformation.None,
                         testTag = "password_site_input",
                     )
                     HorizontalDivider(color = palette.border)
                     VaultField(
+                        label = "Name / Username",
                         value = username,
                         onValueChange = { username = it },
-                        placeholder = "Username",
+                        placeholder = "e.g. alex@example.com",
                         visualTransformation = VisualTransformation.None,
                         testTag = "password_user_input",
                     )
                     HorizontalDivider(color = palette.border)
                     VaultField(
+                        label = "Password",
                         value = password,
                         onValueChange = { password = it },
-                        placeholder = "Password",
-                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = "Enter password",
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         testTag = "password_pass_input",
+                        trailingContent = {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("toggle_dialog_password_visibility"),
+                            ) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = palette.subtext,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        },
                     )
                 }
 
@@ -454,19 +531,21 @@ private fun AddPasswordDialog(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 50.dp)
                         .clip(RoundedCornerShape(15.dp))
-                        .background(palette.accentLight)
-                        .border(2.dp, palette.accent, RoundedCornerShape(15.dp))
-                        .clickable {
-                            if (site.isNotBlank() && username.isNotBlank() && password.isNotBlank()) {
-                                onSave(site, username, password)
-                            }
+                        .background(if (canSave) palette.accentLight else palette.card)
+                        .border(
+                            2.dp,
+                            if (canSave) palette.accent else palette.border,
+                            RoundedCornerShape(15.dp),
+                        )
+                        .clickable(enabled = canSave) {
+                            onSave(site, username, password)
                         }
                         .testTag("save_password_button"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = stringResource(R.string.action_save),
-                        color = palette.accent,
+                        color = if (canSave) palette.accent else palette.subtext,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
@@ -478,36 +557,56 @@ private fun AddPasswordDialog(
 
 @Composable
 private fun VaultField(
+    label: String,
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     visualTransformation: VisualTransformation,
     testTag: String,
+    trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val palette = RemainderrTheme.palette
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp),
-        contentAlignment = Alignment.CenterStart,
+            .defaultMinSize(minHeight = 58.dp)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (value.isEmpty()) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = placeholder,
+                text = label,
                 color = palette.subtext,
-                fontSize = 16.sp,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
             )
+            Spacer(modifier = Modifier.height(2.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = palette.subtext.copy(alpha = 0.7f),
+                        fontSize = 15.sp,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    visualTransformation = visualTransformation,
+                    textStyle = TextStyle(color = palette.text, fontSize = 15.sp),
+                    cursorBrush = SolidColor(palette.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(testTag),
+                )
+            }
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            visualTransformation = visualTransformation,
-            textStyle = TextStyle(color = palette.text, fontSize = 16.sp),
-            cursorBrush = SolidColor(palette.accent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(testTag),
-        )
+        if (trailingContent != null) {
+            trailingContent()
+        }
     }
 }

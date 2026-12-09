@@ -284,6 +284,10 @@ class RemainderrRepository(
         db.passwordDao().insert(entry)
     }
 
+    suspend fun updatePassword(entry: PasswordEntity) {
+        db.passwordDao().insert(entry)
+    }
+
     suspend fun deletePassword(id: String) {
         db.passwordDao().deleteById(id)
     }
