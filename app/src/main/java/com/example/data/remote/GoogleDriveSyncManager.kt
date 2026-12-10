@@ -17,6 +17,8 @@ import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.SecureConfigStore
+import com.example.data.local.SyncTombstoneStore
+import com.example.data.local.SyncTombstonesPayload
 import com.example.data.local.TaskEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.repository.RemainderrRepository
@@ -116,12 +118,15 @@ class GoogleDriveSyncManager(
         private const val FILE_EMAIL_SUMMARIES = "email_summaries.json"
         private const val FILE_GITHUB_SUMMARIES = "github_summaries.json"
         private const val FILE_GEMINI_CHAT_SUMMARIES = "gemini_chat_summaries.json"
+        private const val FILE_TOMBSTONES = "sync_tombstones.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.file"),
             Scope("https://www.googleapis.com/auth/userinfo.email"),
         )
     }
+
+    private val tombstoneStore = SyncTombstoneStore(context)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -213,13 +218,39 @@ class GoogleDriveSyncManager(
                 }
             }
 
+            val remoteTombstonesFile = remoteFiles[FILE_TOMBSTONES]
+            val remoteTombstonesText = if (remoteTombstonesFile != null &&
+                !isRemoteUnchanged(FILE_TOMBSTONES, remoteTombstonesFile)
+            ) {
+                readFileTextById(accessToken, remoteTombstonesFile.id)
+            } else {
+                null
+            }
+            val remoteTombstonesPayload = remoteTombstonesText?.let { decodeTombstonesPayload(it) }
+            val mergedTombstones = tombstoneStore.mergeWithRemote(remoteTombstonesPayload)
+
             // 1. Notes + Categories
             val localNotes = repository.getNotesOnce()
             val mergedNotes: List<NoteEntity> = if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
+                val activeNoteDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_NOTES,
+                )
+                val activeNoteCatDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_NOTE_CATEGORIES,
+                )
                 val localCategories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
+                val hasLocalTombstoned = localNotes.any {
+                    tombstoneStore.isDeleted(activeNoteDeletions, it.id, parseIsoEpochMillis(it.createdAt))
+                } || localCategories.any { cat ->
+                    !cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true) &&
+                        SyncTombstoneStore.normalizeCategoryKey(cat) in activeNoteCatDeletions
+                }
                 val localNotesJson = json.encodeToString(NotesSyncPayload(notes = localNotes, categories = localCategories))
                 val remoteNotesFile = remoteFiles[FILE_NOTES]
-                if (isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
+                if (!hasLocalTombstoned &&
+                    isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
                     remoteNotesFile?.md5Checksum?.equals(md5Hex(localNotesJson), ignoreCase = true) == true
                 ) {
                     updatedHashes[FILE_NOTES] = remoteNotesFile.md5Checksum!!
@@ -228,15 +259,29 @@ class GoogleDriveSyncManager(
                 } else {
                     val remoteNotesText = remoteNotesFile?.let { readFileTextById(accessToken, it.id) }
                     val remoteNotesPayload = remoteNotesText?.let { decodeNotesPayload(it) }
-                    val merged = mergeById(localNotes, remoteNotesPayload?.notes.orEmpty()) { a, b ->
-                        val aTime = runCatching { Instant.parse(a.createdAt).toEpochMilli() }.getOrDefault(0L)
-                        val bTime = runCatching { Instant.parse(b.createdAt).toEpochMilli() }.getOrDefault(0L)
+                    val filteredLocalNotes = localNotes.filterNot {
+                        tombstoneStore.isDeleted(activeNoteDeletions, it.id, parseIsoEpochMillis(it.createdAt))
+                    }
+                    val filteredRemoteNotes = remoteNotesPayload?.notes.orEmpty().filterNot {
+                        tombstoneStore.isDeleted(activeNoteDeletions, it.id, parseIsoEpochMillis(it.createdAt))
+                    }
+                    val merged = mergeById(filteredLocalNotes, filteredRemoteNotes) { a, b ->
+                        val aTime = parseIsoEpochMillis(a.createdAt)
+                        val bTime = parseIsoEpochMillis(b.createdAt)
                         if (bTime > aTime) b else a
                     }
                     val normalizedMergedNotes = merged.map { n ->
                         if (n.category.isNullOrBlank()) n.copy(category = RemainderrRepository.OTHER_CATEGORY) else n
                     }
-                    val mergedCategories = (localCategories + remoteNotesPayload?.categories.orEmpty() + listOf(RemainderrRepository.OTHER_CATEGORY))
+                    val filteredLocalCats = localCategories.filter { cat ->
+                        cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true) ||
+                            SyncTombstoneStore.normalizeCategoryKey(cat) !in activeNoteCatDeletions
+                    }
+                    val filteredRemoteCats = remoteNotesPayload?.categories.orEmpty().filter { cat ->
+                        cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true) ||
+                            SyncTombstoneStore.normalizeCategoryKey(cat) !in activeNoteCatDeletions
+                    }
+                    val mergedCategories = (filteredLocalCats + filteredRemoteCats + listOf(RemainderrRepository.OTHER_CATEGORY))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
                         .distinct()
@@ -244,7 +289,7 @@ class GoogleDriveSyncManager(
                     repository.replaceNotesAndCategories(normalizedMergedNotes, mergedCategories)
                     val mergedNotesJson = json.encodeToString(NotesSyncPayload(notes = normalizedMergedNotes, categories = mergedCategories))
                     uploadIfNeeded(FILE_NOTES, remoteNotesFile, mergedNotesJson, remoteNotesText)
-                    merged
+                    normalizedMergedNotes
                 }
             } else {
                 localNotes
@@ -254,10 +299,21 @@ class GoogleDriveSyncManager(
             val localTasks = repository.getTasksOnce()
             val localPinnedTasks = localTasks.filter { it.isPinned || it.isHeaderPinned }
             val mergedPinnedTasks: List<TaskEntity> = if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
+                val activeTaskDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_TASKS,
+                )
+                val activeTaskUnpinned = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_TASKS_UNPINNED,
+                )
                 val localUnpinnedTasks = localTasks.filter { !it.isPinned && !it.isHeaderPinned }
+                val hasLocalTombstoned = localTasks.any { it.id in activeTaskDeletions } ||
+                    localPinnedTasks.any { it.id in activeTaskUnpinned }
                 val localTasksJson = json.encodeToString(localPinnedTasks)
                 val remoteTasksFile = remoteFiles[FILE_TASKS]
-                if (isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
+                if (!hasLocalTombstoned &&
+                    isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
                     remoteTasksFile?.md5Checksum?.equals(md5Hex(localTasksJson), ignoreCase = true) == true
                 ) {
                     updatedHashes[FILE_TASKS] = remoteTasksFile.md5Checksum!!
@@ -267,7 +323,10 @@ class GoogleDriveSyncManager(
                     val remoteTasksText = remoteTasksFile?.let { readFileTextById(accessToken, it.id) }
                     val remotePinnedTasks = remoteTasksText?.let { decodeTasks(it) }.orEmpty()
                         .filter { it.isPinned || it.isHeaderPinned }
-                    val rawMerged = mergeById(localPinnedTasks, remotePinnedTasks) { local, _ -> local }
+                        .filterNot { it.id in activeTaskDeletions || it.id in activeTaskUnpinned }
+                    val filteredLocalPinned = localPinnedTasks
+                        .filterNot { it.id in activeTaskDeletions || it.id in activeTaskUnpinned }
+                    val rawMerged = mergeById(filteredLocalPinned, remotePinnedTasks) { local, _ -> local }
                     var seenHeader = false
                     val resolved = rawMerged.map { task ->
                         if (task.isHeaderPinned) {
@@ -282,7 +341,8 @@ class GoogleDriveSyncManager(
                         }
                     }
                     val mergedPinnedIds = resolved.map { it.id }.toSet()
-                    val combinedTasks = localUnpinnedTasks.filter { it.id !in mergedPinnedIds } + resolved
+                    val filteredLocalUnpinned = localUnpinnedTasks.filterNot { it.id in activeTaskDeletions }
+                    val combinedTasks = filteredLocalUnpinned.filter { it.id !in mergedPinnedIds } + resolved
                     repository.replaceTasks(combinedTasks)
                     uploadIfNeeded(FILE_TASKS, remoteTasksFile, json.encodeToString(resolved), remoteTasksText)
                     resolved
@@ -294,10 +354,21 @@ class GoogleDriveSyncManager(
             // 3. Transactions (+ Credit Cards)
             val localTxs = repository.getTransactionsOnce()
             val mergedTxs: List<TransactionEntity> = if (SecureConfigStore.SYNC_KEY_TRANSACTIONS in enabledItems) {
+                val activeTxDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_TRANSACTIONS,
+                )
+                val activeCardDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_CREDIT_CARDS,
+                )
                 val localCards = repository.getCreditCardsOnce()
+                val hasLocalTombstoned = localTxs.any { it.id in activeTxDeletions } ||
+                    localCards.any { it.id in activeCardDeletions }
                 val localTxJson = json.encodeToString(TransactionsSyncPayload(transactions = localTxs, creditCards = localCards))
                 val remoteTxFile = remoteFiles[FILE_TRANSACTIONS]
-                if (isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
+                if (!hasLocalTombstoned &&
+                    isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
                     remoteTxFile?.md5Checksum?.equals(md5Hex(localTxJson), ignoreCase = true) == true
                 ) {
                     updatedHashes[FILE_TRANSACTIONS] = remoteTxFile.md5Checksum!!
@@ -306,8 +377,12 @@ class GoogleDriveSyncManager(
                 } else {
                     val remoteTxText = remoteTxFile?.let { readFileTextById(accessToken, it.id) }
                     val remoteTxPayload = remoteTxText?.let { decodeTransactionsPayload(it) }
-                    val merged = mergeById(localTxs, remoteTxPayload?.transactions.orEmpty()) { _, b -> b }
-                    val mergedCards = mergeById(localCards, remoteTxPayload?.creditCards.orEmpty()) { _, b -> b }
+                    val filteredLocalTxs = localTxs.filterNot { it.id in activeTxDeletions }
+                    val filteredRemoteTxs = remoteTxPayload?.transactions.orEmpty().filterNot { it.id in activeTxDeletions }
+                    val filteredLocalCards = localCards.filterNot { it.id in activeCardDeletions }
+                    val filteredRemoteCards = remoteTxPayload?.creditCards.orEmpty().filterNot { it.id in activeCardDeletions }
+                    val merged = mergeById(filteredLocalTxs, filteredRemoteTxs) { _, b -> b }
+                    val mergedCards = mergeById(filteredLocalCards, filteredRemoteCards) { _, b -> b }
                     repository.replaceTransactionsAndCards(merged, mergedCards)
                     val mergedTxJson = json.encodeToString(TransactionsSyncPayload(transactions = merged, creditCards = mergedCards))
                     uploadIfNeeded(FILE_TRANSACTIONS, remoteTxFile, mergedTxJson, remoteTxText)
@@ -320,9 +395,15 @@ class GoogleDriveSyncManager(
             // 4. Passwords
             val localPasswords = repository.getPasswordsOnce()
             val mergedPasswords: List<PasswordEntity> = if (SecureConfigStore.SYNC_KEY_PASSWORDS in enabledItems) {
+                val activePassDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_PASSWORDS,
+                )
+                val hasLocalTombstoned = localPasswords.any { it.id in activePassDeletions }
                 val localPasswordsJson = json.encodeToString(localPasswords)
                 val remotePasswordsFile = remoteFiles[FILE_PASSWORDS]
-                if (isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
+                if (!hasLocalTombstoned &&
+                    isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
                     remotePasswordsFile?.md5Checksum?.equals(md5Hex(localPasswordsJson), ignoreCase = true) == true
                 ) {
                     updatedHashes[FILE_PASSWORDS] = remotePasswordsFile.md5Checksum!!
@@ -331,7 +412,9 @@ class GoogleDriveSyncManager(
                 } else {
                     val remotePasswordsText = remotePasswordsFile?.let { readFileTextById(accessToken, it.id) }
                     val remotePasswords = remotePasswordsText?.let { decodePasswords(it) }.orEmpty()
-                    val merged = mergeById(localPasswords, remotePasswords) { _, b -> b }
+                        .filterNot { it.id in activePassDeletions }
+                    val filteredLocalPasswords = localPasswords.filterNot { it.id in activePassDeletions }
+                    val merged = mergeById(filteredLocalPasswords, remotePasswords) { _, b -> b }
                     repository.replacePasswords(merged)
                     uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, json.encodeToString(merged), remotePasswordsText)
                     merged
@@ -346,9 +429,35 @@ class GoogleDriveSyncManager(
             val mergedRegs: List<ExamRegistrationEntity>
             val mergedResults: List<ExamResultEntity>
             if (SecureConfigStore.SYNC_KEY_EXAMS in enabledItems) {
+                val activeRegDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_EXAM_REGISTRATIONS,
+                )
+                val activeStreamDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_EXAM_STREAMS,
+                )
+                val activeResultDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_EXAM_RESULTS,
+                )
+                val activeMarkDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS,
+                )
+                val activeYearConfigDeletions = tombstoneStore.activeDeletedMap(
+                    mergedTombstones,
+                    SyncTombstoneStore.BUCKET_EXAM_YEAR_CONFIGS,
+                )
                 val localStreams = repository.getExamStreamsOnce()
                 val localMarks = repository.getExamSubjectMarksOnce()
                 val localYearConfigs = repository.getExamYearConfigsOnce()
+                val hasLocalTombstoned =
+                    localRegs.any { tombstoneStore.isDeleted(activeRegDeletions, it.id, it.updatedAt) } ||
+                        localStreams.any { tombstoneStore.isDeleted(activeStreamDeletions, it.id, it.updatedAt) } ||
+                        localResults.any { tombstoneStore.isDeleted(activeResultDeletions, it.id, it.updatedAt) } ||
+                        localMarks.any { tombstoneStore.isDeleted(activeMarkDeletions, it.id, it.updatedAt) } ||
+                        localYearConfigs.any { tombstoneStore.isDeleted(activeYearConfigDeletions, "year_${it.year}", it.updatedAt) }
                 val localExamsJson = json.encodeToString(
                     ExamsSyncPayload(
                         registrations = localRegs,
@@ -359,7 +468,8 @@ class GoogleDriveSyncManager(
                     ),
                 )
                 val remoteExamsFile = remoteFiles[FILE_EXAMS]
-                if (isRemoteUnchanged(FILE_EXAMS, remoteExamsFile) &&
+                if (!hasLocalTombstoned &&
+                    isRemoteUnchanged(FILE_EXAMS, remoteExamsFile) &&
                     remoteExamsFile?.md5Checksum?.equals(md5Hex(localExamsJson), ignoreCase = true) == true
                 ) {
                     mergedRegs = localRegs
@@ -369,7 +479,10 @@ class GoogleDriveSyncManager(
                 } else {
                     val remoteExamsText = remoteExamsFile?.let { readFileTextById(accessToken, it.id) }
                     val remoteExams = remoteExamsText?.let { decodeExamsPayload(it) }
-                    mergedRegs = mergeById(localRegs, remoteExams?.registrations.orEmpty()) { a, b ->
+                    mergedRegs = mergeById(
+                        localRegs.filterNot { tombstoneStore.isDeleted(activeRegDeletions, it.id, it.updatedAt) },
+                        remoteExams?.registrations.orEmpty().filterNot { tombstoneStore.isDeleted(activeRegDeletions, it.id, it.updatedAt) },
+                    ) { a, b ->
                         val chosen = if (b.updatedAt > a.updatedAt) b else a
                         if (chosen.receiptPath.isNullOrBlank() && !a.receiptPath.isNullOrBlank()) {
                             chosen.copy(receiptPath = a.receiptPath)
@@ -377,17 +490,29 @@ class GoogleDriveSyncManager(
                             chosen
                         }
                     }
-                    val mergedStreams = mergeById(localStreams, remoteExams?.streams.orEmpty()) { a, b ->
+                    val mergedStreams = mergeById(
+                        localStreams.filterNot { tombstoneStore.isDeleted(activeStreamDeletions, it.id, it.updatedAt) },
+                        remoteExams?.streams.orEmpty().filterNot { tombstoneStore.isDeleted(activeStreamDeletions, it.id, it.updatedAt) },
+                    ) { a, b ->
                         if (b.updatedAt > a.updatedAt) b else a
                     }
-                    mergedResults = mergeById(localResults, remoteExams?.results.orEmpty()) { a, b ->
+                    mergedResults = mergeById(
+                        localResults.filterNot { tombstoneStore.isDeleted(activeResultDeletions, it.id, it.updatedAt) },
+                        remoteExams?.results.orEmpty().filterNot { tombstoneStore.isDeleted(activeResultDeletions, it.id, it.updatedAt) },
+                    ) { a, b ->
                         if (b.updatedAt > a.updatedAt) b else a
                     }
                     val validResultIds = mergedResults.map { it.id }.toSet()
-                    val mergedMarks = mergeById(localMarks, remoteExams?.subjectMarks.orEmpty()) { a, b ->
+                    val mergedMarks = mergeById(
+                        localMarks.filterNot { tombstoneStore.isDeleted(activeMarkDeletions, it.id, it.updatedAt) },
+                        remoteExams?.subjectMarks.orEmpty().filterNot { tombstoneStore.isDeleted(activeMarkDeletions, it.id, it.updatedAt) },
+                    ) { a, b ->
                         if (b.updatedAt > a.updatedAt) b else a
                     }.filter { it.examResultId in validResultIds }
-                    val mergedYearConfigs = mergeById(localYearConfigs, remoteExams?.yearConfigs.orEmpty()) { a, b ->
+                    val mergedYearConfigs = mergeById(
+                        localYearConfigs.filterNot { tombstoneStore.isDeleted(activeYearConfigDeletions, "year_${it.year}", it.updatedAt) },
+                        remoteExams?.yearConfigs.orEmpty().filterNot { tombstoneStore.isDeleted(activeYearConfigDeletions, "year_${it.year}", it.updatedAt) },
+                    ) { a, b ->
                         if (b.updatedAt > a.updatedAt) b else a
                     }
                     repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
@@ -411,9 +536,17 @@ class GoogleDriveSyncManager(
             val localSummaries = repository.getAcademicSummariesOnce()
             val mergedSummaries: List<AcademicSummaryEntity> =
                 if (SecureConfigStore.SYNC_KEY_ACADEMIC_SUMMARIES in enabledItems) {
+                    val activeAcademicDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES,
+                    )
+                    val hasLocalTombstoned = localSummaries.any {
+                        tombstoneStore.isDeleted(activeAcademicDeletions, it.id, it.createdAt)
+                    }
                     val localSummariesJson = json.encodeToString(localSummaries)
                     val remoteSummariesFile = remoteFiles[FILE_ACADEMIC_SUMMARIES]
-                    if (isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
+                    if (!hasLocalTombstoned &&
+                        isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
                         remoteSummariesFile?.md5Checksum?.equals(md5Hex(localSummariesJson), ignoreCase = true) == true
                     ) {
                         updatedHashes[FILE_ACADEMIC_SUMMARIES] = remoteSummariesFile.md5Checksum!!
@@ -422,7 +555,10 @@ class GoogleDriveSyncManager(
                     } else {
                         val remoteSummariesText = remoteSummariesFile?.let { readFileTextById(accessToken, it.id) }
                         val remoteSummaries = remoteSummariesText?.let { decodeAcademicSummaries(it) }.orEmpty()
-                        val merged = mergeById(localSummaries, remoteSummaries) { a, b ->
+                            .filterNot { tombstoneStore.isDeleted(activeAcademicDeletions, it.id, it.createdAt) }
+                        val filteredLocalSummaries = localSummaries
+                            .filterNot { tombstoneStore.isDeleted(activeAcademicDeletions, it.id, it.createdAt) }
+                        val merged = mergeById(filteredLocalSummaries, remoteSummaries) { a, b ->
                             when {
                                 b.createdAt > a.createdAt -> b
                                 a.createdAt > b.createdAt -> a
@@ -447,9 +583,17 @@ class GoogleDriveSyncManager(
             val localEmailSummaries = repository.getEmailBatchSummariesOnce()
             val mergedEmailSummaries: List<EmailBatchSummaryEntity> =
                 if (SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES in enabledItems) {
+                    val activeEmailDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES,
+                    )
+                    val hasLocalTombstoned = localEmailSummaries.any {
+                        tombstoneStore.isDeleted(activeEmailDeletions, it.id, it.createdAt)
+                    }
                     val localEmailSummariesJson = json.encodeToString(localEmailSummaries)
                     val remoteEmailSummariesFile = remoteFiles[FILE_EMAIL_SUMMARIES]
-                    if (isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
+                    if (!hasLocalTombstoned &&
+                        isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
                         remoteEmailSummariesFile?.md5Checksum?.equals(md5Hex(localEmailSummariesJson), ignoreCase = true) == true
                     ) {
                         updatedHashes[FILE_EMAIL_SUMMARIES] = remoteEmailSummariesFile.md5Checksum!!
@@ -458,7 +602,10 @@ class GoogleDriveSyncManager(
                     } else {
                         val remoteEmailSummariesText = remoteEmailSummariesFile?.let { readFileTextById(accessToken, it.id) }
                         val remoteEmailSummaries = remoteEmailSummariesText?.let { decodeEmailSummaries(it) }.orEmpty()
-                        val merged = mergeById(localEmailSummaries, remoteEmailSummaries) { a, b ->
+                            .filterNot { tombstoneStore.isDeleted(activeEmailDeletions, it.id, it.createdAt) }
+                        val filteredLocalEmailSummaries = localEmailSummaries
+                            .filterNot { tombstoneStore.isDeleted(activeEmailDeletions, it.id, it.createdAt) }
+                        val merged = mergeById(filteredLocalEmailSummaries, remoteEmailSummaries) { a, b ->
                             when {
                                 b.createdAt > a.createdAt -> b
                                 a.createdAt > b.createdAt -> a
@@ -483,9 +630,17 @@ class GoogleDriveSyncManager(
             val localGitHubSummaries = repository.getGitHubDailySummariesOnce()
             val mergedGitHubSummaries: List<GitHubDailySummaryEntity> =
                 if (SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES in enabledItems) {
+                    val activeGitHubDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_GITHUB_SUMMARIES,
+                    )
+                    val hasLocalTombstoned = localGitHubSummaries.any {
+                        tombstoneStore.isDeleted(activeGitHubDeletions, it.id, it.createdAt)
+                    }
                     val localGitHubSummariesJson = json.encodeToString(localGitHubSummaries)
                     val remoteGitHubSummariesFile = remoteFiles[FILE_GITHUB_SUMMARIES]
-                    if (isRemoteUnchanged(FILE_GITHUB_SUMMARIES, remoteGitHubSummariesFile) &&
+                    if (!hasLocalTombstoned &&
+                        isRemoteUnchanged(FILE_GITHUB_SUMMARIES, remoteGitHubSummariesFile) &&
                         remoteGitHubSummariesFile?.md5Checksum?.equals(md5Hex(localGitHubSummariesJson), ignoreCase = true) == true
                     ) {
                         updatedHashes[FILE_GITHUB_SUMMARIES] = remoteGitHubSummariesFile.md5Checksum!!
@@ -494,7 +649,10 @@ class GoogleDriveSyncManager(
                     } else {
                         val remoteGitHubText = remoteGitHubSummariesFile?.let { readFileTextById(accessToken, it.id) }
                         val remoteGitHubSummaries = remoteGitHubText?.let { decodeGitHubSummaries(it) }.orEmpty()
-                        val merged = mergeById(localGitHubSummaries, remoteGitHubSummaries) { a, b ->
+                            .filterNot { tombstoneStore.isDeleted(activeGitHubDeletions, it.id, it.createdAt) }
+                        val filteredLocalGitHubSummaries = localGitHubSummaries
+                            .filterNot { tombstoneStore.isDeleted(activeGitHubDeletions, it.id, it.createdAt) }
+                        val merged = mergeById(filteredLocalGitHubSummaries, remoteGitHubSummaries) { a, b ->
                             when {
                                 b.createdAt > a.createdAt -> b
                                 a.createdAt > b.createdAt -> a
@@ -519,12 +677,27 @@ class GoogleDriveSyncManager(
             val localGeminiChat = repository.getGeminiChatMessagesOnce()
             val mergedGeminiChat: List<GeminiChatMessageEntity> =
                 if (SecureConfigStore.SYNC_KEY_GEMINI_CHAT in enabledItems) {
+                    val activeChatMsgDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES,
+                    )
+                    val activeChatCatDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_GEMINI_CHAT_CATEGORIES,
+                    )
                     val localChatCategories = secureConfigStore.getChatCategories()
+                    val hasLocalTombstoned = localGeminiChat.any {
+                        tombstoneStore.isDeleted(activeChatMsgDeletions, it.id, it.createdAt)
+                    } || localChatCategories.any { cat ->
+                        !cat.equals(SecureConfigStore.DEFAULT_CHAT_CATEGORY, ignoreCase = true) &&
+                            SyncTombstoneStore.normalizeCategoryKey(cat) in activeChatCatDeletions
+                    }
                     val localChatJson = json.encodeToString(
                         GeminiChatSyncPayload(messages = localGeminiChat, categories = localChatCategories),
                     )
                     val remoteChatFile = remoteFiles[FILE_GEMINI_CHAT_SUMMARIES]
-                    if (isRemoteUnchanged(FILE_GEMINI_CHAT_SUMMARIES, remoteChatFile) &&
+                    if (!hasLocalTombstoned &&
+                        isRemoteUnchanged(FILE_GEMINI_CHAT_SUMMARIES, remoteChatFile) &&
                         remoteChatFile?.md5Checksum?.equals(md5Hex(localChatJson), ignoreCase = true) == true
                     ) {
                         updatedHashes[FILE_GEMINI_CHAT_SUMMARIES] = remoteChatFile.md5Checksum!!
@@ -533,7 +706,13 @@ class GoogleDriveSyncManager(
                     } else {
                         val remoteChatText = remoteChatFile?.let { readFileTextById(accessToken, it.id) }
                         val remoteChatPayload = remoteChatText?.let { decodeGeminiChatPayload(it) }
-                        val mergedMsgs = mergeById(localGeminiChat, remoteChatPayload?.messages.orEmpty()) { a, b ->
+                        val filteredLocalChat = localGeminiChat.filterNot {
+                            tombstoneStore.isDeleted(activeChatMsgDeletions, it.id, it.createdAt)
+                        }
+                        val filteredRemoteChat = remoteChatPayload?.messages.orEmpty().filterNot {
+                            tombstoneStore.isDeleted(activeChatMsgDeletions, it.id, it.createdAt)
+                        }
+                        val mergedMsgs = mergeById(filteredLocalChat, filteredRemoteChat) { a, b ->
                             val chosen = when {
                                 b.createdAt > a.createdAt -> b
                                 a.createdAt > b.createdAt -> a
@@ -546,8 +725,16 @@ class GoogleDriveSyncManager(
                                 chosen
                             }
                         }.sortedBy { it.createdAt }
+                        val filteredLocalChatCats = localChatCategories.filter { cat ->
+                            cat.equals(SecureConfigStore.DEFAULT_CHAT_CATEGORY, ignoreCase = true) ||
+                                SyncTombstoneStore.normalizeCategoryKey(cat) !in activeChatCatDeletions
+                        }
+                        val filteredRemoteChatCats = remoteChatPayload?.categories.orEmpty().filter { cat ->
+                            cat.equals(SecureConfigStore.DEFAULT_CHAT_CATEGORY, ignoreCase = true) ||
+                                SyncTombstoneStore.normalizeCategoryKey(cat) !in activeChatCatDeletions
+                        }
                         val mergedChatCategories = secureConfigStore.saveChatCategories(
-                            localChatCategories + remoteChatPayload?.categories.orEmpty(),
+                            filteredLocalChatCats + filteredRemoteChatCats,
                         )
                         repository.replaceGeminiChatMessages(mergedMsgs)
                         val mergedChatJson = json.encodeToString(
@@ -564,6 +751,31 @@ class GoogleDriveSyncManager(
                 } else {
                     localGeminiChat
                 }
+
+            if (mergedTombstones.deletions.isNotEmpty() ||
+                mergedTombstones.revivals.isNotEmpty() ||
+                remoteTombstonesFile != null
+            ) {
+                val tombstonesJson = json.encodeToString(mergedTombstones)
+                val tombstonesMd5 = md5Hex(tombstonesJson)
+                val remoteTombMd5 = remoteTombstonesFile?.md5Checksum
+                val matchesRemoteTomb = remoteTombstonesFile != null && (
+                    remoteTombMd5?.equals(tombstonesMd5, ignoreCase = true) == true ||
+                        (remoteTombMd5.isNullOrBlank() && remoteTombstonesText == tombstonesJson)
+                    )
+                if (matchesRemoteTomb) {
+                    updatedHashes[FILE_TOMBSTONES] = remoteTombMd5?.ifBlank { tombstonesMd5 } ?: tombstonesMd5
+                } else {
+                    val savedMd5 = upsertJsonFile(
+                        accessToken,
+                        folderId,
+                        FILE_TOMBSTONES,
+                        tombstonesJson,
+                        remoteTombstonesFile?.id,
+                    )
+                    updatedHashes[FILE_TOMBSTONES] = savedMd5 ?: tombstonesMd5
+                }
+            }
 
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
@@ -684,6 +896,33 @@ class GoogleDriveSyncManager(
                 }
             }
 
+            val localTombstones = tombstoneStore.getSnapshot()
+            val remoteTombstonesFile = remoteFiles[FILE_TOMBSTONES]
+            if (localTombstones.deletions.isNotEmpty() ||
+                localTombstones.revivals.isNotEmpty() ||
+                remoteTombstonesFile != null
+            ) {
+                val tombstonesJson = json.encodeToString(localTombstones)
+                val tombstonesMd5 = md5Hex(tombstonesJson)
+                val remoteTombMd5 = remoteTombstonesFile?.md5Checksum
+                val alreadyUploaded = remoteTombstonesFile != null && (
+                    remoteTombMd5?.equals(tombstonesMd5, ignoreCase = true) == true ||
+                        (remoteTombMd5.isNullOrBlank() && cachedHashes[FILE_TOMBSTONES] == tombstonesMd5)
+                    )
+                if (alreadyUploaded) {
+                    updatedHashes[FILE_TOMBSTONES] = remoteTombMd5?.ifBlank { tombstonesMd5 } ?: tombstonesMd5
+                } else {
+                    val savedMd5 = upsertJsonFile(
+                        accessToken,
+                        folderId,
+                        FILE_TOMBSTONES,
+                        tombstonesJson,
+                        remoteTombstonesFile?.id,
+                    )
+                    updatedHashes[FILE_TOMBSTONES] = savedMd5 ?: tombstonesMd5
+                }
+            }
+
             val now = System.currentTimeMillis()
             secureConfigStore.setDriveUploadedHashes(updatedHashes)
             secureConfigStore.setLastSyncedAt(now)
@@ -757,10 +996,15 @@ class GoogleDriveSyncManager(
             var gitHubSummariesCount = repository.getGitHubDailySummariesOnce().size
             var geminiChatCount = repository.getGeminiChatMessagesOnce().size
 
+            val restoredBucketIds = linkedMapOf<String, Collection<String>>()
+
             notesText?.let {
                 val payload = decodeNotesPayload(it)
                 repository.replaceNotesAndCategories(payload.notes, payload.categories)
                 notesCount = payload.notes.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_NOTES] = payload.notes.map { n -> n.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_NOTE_CATEGORIES] =
+                    payload.categories.map { c -> SyncTombstoneStore.normalizeCategoryKey(c) }
             }
             tasksText?.let {
                 val remotePinned = decodeTasks(it).filter { t -> t.isPinned || t.isHeaderPinned }
@@ -768,16 +1012,21 @@ class GoogleDriveSyncManager(
                 val pinnedIds = remotePinned.map { t -> t.id }.toSet()
                 repository.replaceTasks(localUnpinned.filter { t -> t.id !in pinnedIds } + remotePinned)
                 tasksCount = remotePinned.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS] = pinnedIds
+                restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS_UNPINNED] = pinnedIds
             }
             txsText?.let {
                 val payload = decodeTransactionsPayload(it)
                 repository.replaceTransactionsAndCards(payload.transactions, payload.creditCards)
                 txsCount = payload.transactions.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_TRANSACTIONS] = payload.transactions.map { tx -> tx.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_CREDIT_CARDS] = payload.creditCards.map { c -> c.id }
             }
             passwordsText?.let {
                 val passwords = decodePasswords(it)
                 repository.replacePasswords(passwords)
                 passwordsCount = passwords.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_PASSWORDS] = passwords.map { p -> p.id }
             }
             examsText?.let {
                 val payload = decodeExamsPayload(it)
@@ -789,27 +1038,42 @@ class GoogleDriveSyncManager(
                     yearConfigs = payload.yearConfigs,
                 )
                 examsCount = payload.registrations.size + payload.results.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EXAM_REGISTRATIONS] = payload.registrations.map { r -> r.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EXAM_STREAMS] = payload.streams.map { s -> s.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EXAM_RESULTS] = payload.results.map { r -> r.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS] = payload.subjectMarks.map { m -> m.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EXAM_YEAR_CONFIGS] = payload.yearConfigs.map { y -> "year_${y.year}" }
             }
             summariesText?.let {
                 val summaries = decodeAcademicSummaries(it)
                 repository.replaceAcademicSummaries(summaries)
                 summariesCount = summaries.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES] = summaries.map { s -> s.id }
             }
             emailSummariesText?.let {
                 val emailSummaries = decodeEmailSummaries(it)
                 repository.replaceEmailBatchSummaries(emailSummaries)
                 emailSummariesCount = emailSummaries.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES] = emailSummaries.map { s -> s.id }
             }
             gitHubSummariesText?.let {
                 val gitHubSummaries = decodeGitHubSummaries(it)
                 repository.replaceGitHubDailySummaries(gitHubSummaries)
                 gitHubSummariesCount = gitHubSummaries.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_GITHUB_SUMMARIES] = gitHubSummaries.map { s -> s.id }
             }
             geminiChatText?.let {
                 val payload = decodeGeminiChatPayload(it)
                 secureConfigStore.saveChatCategories(payload.categories)
                 repository.replaceGeminiChatMessages(payload.messages.sortedBy { msg -> msg.createdAt })
                 geminiChatCount = payload.messages.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES] = payload.messages.map { m -> m.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_GEMINI_CHAT_CATEGORIES] =
+                    payload.categories.map { c -> SyncTombstoneStore.normalizeCategoryKey(c) }
+            }
+
+            if (restoredBucketIds.isNotEmpty()) {
+                tombstoneStore.markRestoredFromDrive(restoredBucketIds)
             }
 
             val now = System.currentTimeMillis()
@@ -880,6 +1144,15 @@ class GoogleDriveSyncManager(
             val msgs = runCatching { json.decodeFromString<List<GeminiChatMessageEntity>>(text) }.getOrDefault(emptyList())
             GeminiChatSyncPayload(messages = msgs, categories = emptyList())
         }
+    }
+
+    private fun decodeTombstonesPayload(text: String): SyncTombstonesPayload {
+        return runCatching { json.decodeFromString<SyncTombstonesPayload>(text) }
+            .getOrDefault(SyncTombstonesPayload())
+    }
+
+    private fun parseIsoEpochMillis(iso: String): Long {
+        return runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
     }
 
     private fun <T : Any> mergeById(

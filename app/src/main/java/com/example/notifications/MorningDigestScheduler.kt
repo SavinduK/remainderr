@@ -17,6 +17,7 @@ import com.example.R
 import com.example.data.local.AppDatabase
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.SecureConfigStore
+import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +106,7 @@ object MorningDigestCoordinator {
             .ifBlank { "No WhatsApp updates from $yesterdayLabel." }
 
         val emailSummary = resolveYesterdayEmailSummary(
+            appContext = appContext,
             db = db,
             config = config,
             yesterday = yesterday,
@@ -163,6 +165,7 @@ object MorningDigestCoordinator {
     }
 
     private suspend fun resolveYesterdayEmailSummary(
+        appContext: Context,
         db: AppDatabase,
         config: SecureConfigStore,
         yesterday: LocalDate,
@@ -229,9 +232,10 @@ object MorningDigestCoordinator {
                     .take(3)
                     .joinToString(", ")
                 val now = System.currentTimeMillis()
+                val summaryId = "email_day_$yesterday"
                 db.emailBatchSummaryDao().insert(
                     EmailBatchSummaryEntity(
-                        id = "email_day_$yesterday",
+                        id = summaryId,
                         batchStartMillis = dayStartMillis,
                         batchEndMillis = dayEndMillis,
                         trackedEmailsLabel = trackedLabel,
@@ -240,6 +244,10 @@ object MorningDigestCoordinator {
                         modelId = modelId,
                         createdAt = now,
                     ),
+                )
+                SyncTombstoneStore(appContext).recordRevival(
+                    SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES,
+                    summaryId,
                 )
                 yesterdayEmails.map { it.id }.chunked(200).forEach { chunk ->
                     db.trackedEmailMessageDao().markSummarized(chunk)

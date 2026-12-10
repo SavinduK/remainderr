@@ -9,6 +9,7 @@ import androidx.glance.appwidget.updateAll
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.SecureConfigStore
+import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.CoroutineScope
@@ -106,7 +107,7 @@ object DailySummaryCoordinator {
         val needsV3Refresh = !config.isDailyMsgSummaryV3Migrated()
         if (allGroupUpdates.isEmpty()) {
             if (needsV2Migration) {
-                cleanupLegacyAiSummaries(db, keepCanonicalDaily = false)
+                cleanupLegacyAiSummaries(appContext, db, keepCanonicalDaily = false)
                 config.clearDismissedMsgSummaryDays()
                 config.setDailyMsgSummaryV2Migrated(true)
             }
@@ -180,6 +181,10 @@ object DailySummaryCoordinator {
                 createdAt = runStartedAt,
             )
             db.academicSummaryDao().insert(entity)
+            SyncTombstoneStore(appContext).recordRevival(
+                SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES,
+                entity.id,
+            )
             runCatching {
                 ExamRegistrationDetector.scanSummary(appContext, entity)
             }
@@ -192,7 +197,7 @@ object DailySummaryCoordinator {
         }
 
         if (needsV2Migration && firstError == null) {
-            cleanupLegacyAiSummaries(db, keepCanonicalDaily = true)
+            cleanupLegacyAiSummaries(appContext, db, keepCanonicalDaily = true)
             config.setDailyMsgSummaryV2Migrated(true)
         }
         if (needsV3Refresh && firstError == null) {
@@ -218,15 +223,21 @@ object DailySummaryCoordinator {
     }
 
     private suspend fun cleanupLegacyAiSummaries(
+        appContext: Context,
         db: AppDatabase,
         keepCanonicalDaily: Boolean,
     ) {
+        val tombstoneStore = SyncTombstoneStore(appContext)
         val all = db.academicSummaryDao().getAllOnce()
         for (item in all) {
             val isManual = item.id.startsWith("manual_")
             val isCanonicalDaily = item.id.startsWith("daily_gemini_")
             if (!isManual && !(keepCanonicalDaily && isCanonicalDaily)) {
                 db.academicSummaryDao().deleteById(item.id)
+                tombstoneStore.recordDeletion(
+                    SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES,
+                    item.id,
+                )
             }
         }
     }

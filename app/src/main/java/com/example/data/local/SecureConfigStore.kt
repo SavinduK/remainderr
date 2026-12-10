@@ -22,6 +22,7 @@ data class SignedInGmailAccount(
 
 class SecureConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("remainderr_secure_prefs", Context.MODE_PRIVATE)
+    private val tombstoneStore = SyncTombstoneStore(context)
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
@@ -535,6 +536,10 @@ class SecureConfigStore(context: Context) {
     fun addChatCategory(name: String): List<String> {
         val clean = name.trim().take(32)
         if (clean.isBlank()) return getChatCategories()
+        tombstoneStore.recordRevival(
+            SyncTombstoneStore.BUCKET_GEMINI_CHAT_CATEGORIES,
+            SyncTombstoneStore.normalizeCategoryKey(clean),
+        )
         val current = getChatCategories()
         if (current.any { it.equals(clean, ignoreCase = true) }) return current
         return saveChatCategories(current + clean)
@@ -545,6 +550,10 @@ class SecureConfigStore(context: Context) {
         if (clean.isBlank() || clean.equals(DEFAULT_CHAT_CATEGORY, ignoreCase = true)) {
             return getChatCategories()
         }
+        tombstoneStore.recordDeletion(
+            SyncTombstoneStore.BUCKET_GEMINI_CHAT_CATEGORIES,
+            SyncTombstoneStore.normalizeCategoryKey(clean),
+        )
         val updated = getChatCategories().filterNot { it.equals(clean, ignoreCase = true) }
         return saveChatCategories(updated)
     }

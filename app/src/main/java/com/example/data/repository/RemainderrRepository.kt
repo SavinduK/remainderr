@@ -25,6 +25,7 @@ import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.ScheduledAiRequestEntity
 import com.example.data.local.ScheduledAiResultEntity
+import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.TaskEntity
 import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
@@ -43,6 +44,8 @@ class RemainderrRepository(
     private val context: Context,
     private val db: AppDatabase,
 ) {
+    private val tombstoneStore = SyncTombstoneStore(context)
+
     companion object {
         const val OTHER_CATEGORY = "Other"
         val defaultNoteCategories = listOf("Work", "Personal", "Ideas", "To-Do", OTHER_CATEGORY)
@@ -55,24 +58,40 @@ class RemainderrRepository(
 
     suspend fun addTask(task: TaskEntity) {
         if (task.isHeaderPinned) {
+            val prevHeaders = db.taskDao().getAllOnce().filter { it.isHeaderPinned && !it.isPinned && it.id != task.id }
             db.withTransaction {
                 db.taskDao().clearAllHeaderPinned()
                 db.taskDao().insert(task)
             }
+            prevHeaders.forEach { tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, it.id) }
         } else {
             db.taskDao().insert(task)
+        }
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, task.id)
+        if (task.isPinned || task.isHeaderPinned) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
         }
         refreshWidget()
     }
 
     suspend fun updateTask(task: TaskEntity) {
+        val allBefore = db.taskDao().getAllOnce()
+        val prev = allBefore.firstOrNull { it.id == task.id }
         if (task.isHeaderPinned) {
+            val prevHeaders = allBefore.filter { it.isHeaderPinned && !it.isPinned && it.id != task.id }
             db.withTransaction {
                 db.taskDao().clearAllHeaderPinned()
                 db.taskDao().insert(task)
             }
+            prevHeaders.forEach { tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, it.id) }
         } else {
             db.taskDao().insert(task)
+        }
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, task.id)
+        if (task.isPinned || task.isHeaderPinned) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
+        } else if (prev != null && (prev.isPinned || prev.isHeaderPinned)) {
+            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
         }
         refreshWidget()
     }
@@ -86,6 +105,11 @@ class RemainderrRepository(
             }
             db.taskDao().insertAll(normalized)
         }
+        tombstoneStore.recordRevivals(SyncTombstoneStore.BUCKET_TASKS, tasks.map { it.id })
+        val pinnedIds = tasks.filter { it.isPinned || it.isHeaderPinned }.map { it.id }
+        if (pinnedIds.isNotEmpty()) {
+            tombstoneStore.recordRevivals(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, pinnedIds)
+        }
         refreshWidget()
     }
 
@@ -95,22 +119,37 @@ class RemainderrRepository(
     }
 
     suspend fun toggleTaskPinned(id: String, currentPinned: Boolean) {
-        db.taskDao().updatePinned(id, !currentPinned)
+        val nextPinned = !currentPinned
+        val existing = db.taskDao().getAllOnce().firstOrNull { it.id == id }
+        db.taskDao().updatePinned(id, nextPinned)
+        if (nextPinned) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, id)
+        } else if (existing != null && !existing.isHeaderPinned) {
+            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, id)
+        }
         refreshWidget()
     }
 
     suspend fun setTaskHeaderPinned(id: String, enable: Boolean) {
+        val allBefore = db.taskDao().getAllOnce()
         db.withTransaction {
             db.taskDao().clearAllHeaderPinned()
             if (enable) {
                 db.taskDao().updateHeaderPinned(id, true)
             }
         }
+        allBefore
+            .filter { it.isHeaderPinned && !it.isPinned && (!enable || it.id != id) }
+            .forEach { tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, it.id) }
+        if (enable) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, id)
+        }
         refreshWidget()
     }
 
     suspend fun deleteTask(id: String) {
         db.taskDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS, id)
         refreshWidget()
     }
 
@@ -153,18 +192,22 @@ class RemainderrRepository(
 
     suspend fun addTransaction(tx: TransactionEntity) {
         db.transactionDao().insert(tx)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TRANSACTIONS, tx.id)
     }
 
     suspend fun deleteTransaction(id: String) {
         db.transactionDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TRANSACTIONS, id)
     }
 
     suspend fun addCreditCard(card: CreditCardEntity) {
         db.creditCardDao().insert(card)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_CREDIT_CARDS, card.id)
     }
 
     suspend fun deleteCreditCard(id: String) {
         db.creditCardDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_CREDIT_CARDS, id)
     }
 
     suspend fun replaceTransactionsAndCards(
@@ -211,6 +254,7 @@ class RemainderrRepository(
     suspend fun saveNote(note: NoteEntity) {
         val resolvedCategory = note.category?.trim()?.takeIf { it.isNotEmpty() } ?: OTHER_CATEGORY
         db.noteDao().insert(note.copy(category = resolvedCategory))
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_NOTES, note.id)
     }
 
     suspend fun setNoteCategory(noteId: String, category: String) {
@@ -224,6 +268,7 @@ class RemainderrRepository(
 
     suspend fun deleteNote(id: String) {
         db.noteDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_NOTES, id)
     }
 
     suspend fun addCategory(name: String) {
@@ -234,6 +279,10 @@ class RemainderrRepository(
             val nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
             db.categoryDao().insert(CategoryEntity(name = trimmed, sortOrder = nextOrder))
         }
+        tombstoneStore.recordRevival(
+            SyncTombstoneStore.BUCKET_NOTE_CATEGORIES,
+            SyncTombstoneStore.normalizeCategoryKey(trimmed),
+        )
     }
 
     suspend fun deleteCategory(name: String) {
@@ -248,6 +297,10 @@ class RemainderrRepository(
             db.categoryDao().deleteByName(name)
             db.noteDao().reassignCategoryNotes(name, otherName)
         }
+        tombstoneStore.recordDeletion(
+            SyncTombstoneStore.BUCKET_NOTE_CATEGORIES,
+            SyncTombstoneStore.normalizeCategoryKey(name),
+        )
     }
 
     suspend fun replaceNotesAndCategories(notes: List<NoteEntity>, categories: List<String>) {
@@ -282,14 +335,17 @@ class RemainderrRepository(
 
     suspend fun addPassword(entry: PasswordEntity) {
         db.passwordDao().insert(entry)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_PASSWORDS, entry.id)
     }
 
     suspend fun updatePassword(entry: PasswordEntity) {
         db.passwordDao().insert(entry)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_PASSWORDS, entry.id)
     }
 
     suspend fun deletePassword(id: String) {
         db.passwordDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_PASSWORDS, id)
     }
 
     suspend fun replacePasswords(passwords: List<PasswordEntity>) {
@@ -313,8 +369,10 @@ class RemainderrRepository(
     suspend fun getExamYearConfigsOnce(): List<ExamYearConfigEntity> = db.examYearConfigDao().getAllOnce()
 
     suspend fun saveExamYearConfig(year: Int, totalExams: Int?) {
+        val key = "year_$year"
         if (totalExams == null || totalExams <= 0) {
             db.examYearConfigDao().deleteByYear(year)
+            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_EXAM_YEAR_CONFIGS, key)
         } else {
             db.examYearConfigDao().insert(
                 ExamYearConfigEntity(
@@ -323,11 +381,13 @@ class RemainderrRepository(
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_EXAM_YEAR_CONFIGS, key)
         }
     }
 
     suspend fun saveExamRegistration(item: ExamRegistrationEntity) {
         db.examRegistrationDao().insert(item)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_EXAM_REGISTRATIONS, item.id)
         refreshWidget()
     }
 
@@ -344,6 +404,7 @@ class RemainderrRepository(
     suspend fun deleteExamRegistration(id: String) {
         val current = db.examRegistrationDao().getAllOnce().firstOrNull { it.id == id }
         db.examRegistrationDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_EXAM_REGISTRATIONS, id)
         current?.receiptPath?.let { path ->
             withContext(Dispatchers.IO) {
                 runCatching { File(path).delete() }
@@ -354,20 +415,37 @@ class RemainderrRepository(
 
     suspend fun saveExamStream(stream: ExamStreamEntity) {
         db.examStreamDao().insert(stream)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_EXAM_STREAMS, stream.id)
     }
 
     suspend fun deleteExamStream(streamId: String) {
+        val resultIds = db.examResultDao().getAllOnce()
+            .filter { it.streamId == streamId }
+            .map { it.id }
+        val resultIdSet = resultIds.toSet()
+        val markIds = db.examSubjectMarkDao().getAllOnce()
+            .filter { it.examResultId in resultIdSet }
+            .map { it.id }
         db.withTransaction {
             db.examSubjectMarkDao().deleteByStreamId(streamId)
             db.examResultDao().deleteByStreamId(streamId)
             db.examStreamDao().deleteById(streamId)
         }
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_EXAM_STREAMS, streamId)
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_EXAM_RESULTS, resultIds)
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS, markIds)
     }
 
     suspend fun saveExamResultWithSubjects(
         result: ExamResultEntity,
         subjects: List<ExamSubjectMarkEntity>,
     ) {
+        val existingMarkIds = db.examSubjectMarkDao().getAllOnce()
+            .filter { it.examResultId == result.id }
+            .map { it.id }
+            .toSet()
+        val newMarkIds = subjects.map { it.id }.toSet()
+        val removedMarkIds = existingMarkIds - newMarkIds
         db.withTransaction {
             db.examResultDao().insert(result)
             db.examSubjectMarkDao().deleteByExamResultId(result.id)
@@ -375,13 +453,25 @@ class RemainderrRepository(
                 db.examSubjectMarkDao().insertAll(subjects)
             }
         }
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_EXAM_RESULTS, result.id)
+        if (newMarkIds.isNotEmpty()) {
+            tombstoneStore.recordRevivals(SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS, newMarkIds)
+        }
+        if (removedMarkIds.isNotEmpty()) {
+            tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS, removedMarkIds)
+        }
     }
 
     suspend fun deleteExamResult(resultId: String) {
+        val markIds = db.examSubjectMarkDao().getAllOnce()
+            .filter { it.examResultId == resultId }
+            .map { it.id }
         db.withTransaction {
             db.examSubjectMarkDao().deleteByExamResultId(resultId)
             db.examResultDao().deleteById(resultId)
         }
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_EXAM_RESULTS, resultId)
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_EXAM_SUBJECT_MARKS, markIds)
     }
 
     suspend fun replaceExamsData(
@@ -487,22 +577,30 @@ class RemainderrRepository(
 
     suspend fun saveAcademicSummary(summary: AcademicSummaryEntity) {
         db.academicSummaryDao().insert(summary)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES, summary.id)
         refreshWidget()
     }
 
     suspend fun saveAcademicSummaries(summaries: List<AcademicSummaryEntity>) {
         if (summaries.isEmpty()) return
         db.academicSummaryDao().insertAll(summaries)
+        tombstoneStore.recordRevivals(
+            SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES,
+            summaries.map { it.id },
+        )
         refreshWidget()
     }
 
     suspend fun deleteAcademicSummary(id: String) {
         db.academicSummaryDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES, id)
         refreshWidget()
     }
 
     suspend fun clearAllAcademicSummaries() {
+        val allIds = db.academicSummaryDao().getAllOnce().map { it.id }
         db.academicSummaryDao().deleteAll()
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_ACADEMIC_SUMMARIES, allIds)
         refreshWidget()
     }
 
@@ -562,25 +660,33 @@ class RemainderrRepository(
 
     suspend fun saveEmailBatchSummary(summary: EmailBatchSummaryEntity) {
         db.emailBatchSummaryDao().insert(summary)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES, summary.id)
         refreshWidget()
     }
 
     suspend fun saveEmailBatchSummaries(summaries: List<EmailBatchSummaryEntity>) {
         if (summaries.isEmpty()) return
         db.emailBatchSummaryDao().insertAll(summaries)
+        tombstoneStore.recordRevivals(
+            SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES,
+            summaries.map { it.id },
+        )
         refreshWidget()
     }
 
     suspend fun deleteEmailBatchSummary(id: String) {
         db.emailBatchSummaryDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES, id)
         refreshWidget()
     }
 
     suspend fun clearAllEmailBatchSummaries() {
+        val allIds = db.emailBatchSummaryDao().getAllOnce().map { it.id }
         db.withTransaction {
             db.emailBatchSummaryDao().deleteAll()
             db.trackedEmailMessageDao().resetAllSummarized()
         }
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_EMAIL_SUMMARIES, allIds)
         refreshWidget()
     }
 
@@ -694,19 +800,23 @@ class RemainderrRepository(
 
     suspend fun saveGitHubDailySummary(summary: GitHubDailySummaryEntity) {
         db.gitHubDailySummaryDao().insert(summary)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_GITHUB_SUMMARIES, summary.id)
         refreshWidget()
     }
 
     suspend fun deleteGitHubDailySummary(id: String) {
         db.gitHubDailySummaryDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_GITHUB_SUMMARIES, id)
         refreshWidget()
     }
 
     suspend fun clearAllGitHubDailySummaries() {
+        val allIds = db.gitHubDailySummaryDao().getAllOnce().map { it.id }
         db.withTransaction {
             db.gitHubDailySummaryDao().deleteAll()
             db.gitHubCommitDao().resetAllSummarized()
         }
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_GITHUB_SUMMARIES, allIds)
         refreshWidget()
     }
 
@@ -741,18 +851,24 @@ class RemainderrRepository(
 
     suspend fun saveGeminiChatMessage(message: GeminiChatMessageEntity) {
         db.geminiChatMessageDao().insert(message)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES, message.id)
         refreshChatWidget()
     }
 
     suspend fun saveGeminiChatMessages(messages: List<GeminiChatMessageEntity>) {
         if (messages.isEmpty()) return
         db.geminiChatMessageDao().insertAll(messages)
+        tombstoneStore.recordRevivals(
+            SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES,
+            messages.map { it.id },
+        )
         refreshChatWidget()
     }
 
     suspend fun deleteGeminiChatMessage(id: String) {
         val existing = db.geminiChatMessageDao().getById(id)
         db.geminiChatMessageDao().deleteById(id)
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES, id)
         deleteChatImageFile(existing?.imagePath)
         refreshChatWidget()
     }
@@ -760,6 +876,10 @@ class RemainderrRepository(
     suspend fun deleteGeminiChatDay(dayIso: String) {
         val dayMsgs = db.geminiChatMessageDao().getByDayOnce(dayIso)
         db.geminiChatMessageDao().deleteByDay(dayIso)
+        tombstoneStore.recordDeletions(
+            SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES,
+            dayMsgs.map { it.id },
+        )
         dayMsgs.forEach { deleteChatImageFile(it.imagePath) }
         refreshChatWidget()
     }
@@ -772,6 +892,10 @@ class RemainderrRepository(
     suspend fun clearAllGeminiChatMessages() {
         val all = db.geminiChatMessageDao().getAllOnce()
         db.geminiChatMessageDao().deleteAll()
+        tombstoneStore.recordDeletions(
+            SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES,
+            all.map { it.id },
+        )
         all.forEach { deleteChatImageFile(it.imagePath) }
         refreshChatWidget()
     }
