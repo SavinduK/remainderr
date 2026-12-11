@@ -3,6 +3,9 @@ package com.example.ui.notes
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,11 +47,14 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +65,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -164,6 +171,20 @@ fun NotesScreen(
     var newCategoryName by remember { mutableStateOf("") }
     var deleteNoteTarget by remember { mutableStateOf<NoteEntity?>(null) }
 
+    val txtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importTextFiles(context, uris)
+        }
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        viewModel.clearStatusMessage()
+    }
+
     val categoryColorMap = remember(state.categories) {
         buildCategoryColorMap(state.categories)
     }
@@ -188,21 +209,53 @@ fun NotesScreen(
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .clickable(onClick = onAddNoteClick)
-                    .testTag("add_note_button"),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = "New note",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.card)
+                        .border(1.dp, palette.border, CircleShape)
+                        .clickable(enabled = !state.isImporting) {
+                            txtPickerLauncher.launch(arrayOf("text/plain", "text/*"))
+                        }
+                        .testTag("import_notes_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (state.isImporting) {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.UploadFile,
+                            contentDescription = stringResource(R.string.import_notes_txt),
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .clickable(onClick = onAddNoteClick)
+                        .testTag("add_note_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "New note",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 
@@ -421,6 +474,11 @@ fun NotesScreen(
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Note", copyText))
                         },
+                        onExportTxt = {
+                            viewModel.exportNoteToTxt(context, note) { shareIntent ->
+                                runCatching { context.startActivity(shareIntent) }
+                            }
+                        },
                         onDelete = { deleteNoteTarget = note },
                     )
                 }
@@ -597,6 +655,7 @@ private fun NoteListCard(
     onToggleCheckboxLine: (Int) -> Unit,
     onPickCategory: () -> Unit,
     onCopy: () -> Unit,
+    onExportTxt: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
@@ -687,6 +746,7 @@ private fun NoteListCard(
                     )
                 }
                 NoteCardMenuButton(
+                    noteId = note.id,
                     isCompleted = note.isCompleted,
                     menuExpanded = menuExpanded,
                     onOpenMenu = { menuExpanded = true },
@@ -694,6 +754,7 @@ private fun NoteListCard(
                     onToggleCompleted = onToggleCompleted,
                     onPickCategory = onPickCategory,
                     onCopy = onCopy,
+                    onExportTxt = onExportTxt,
                     onDelete = onDelete,
                 )
             }
@@ -703,6 +764,7 @@ private fun NoteListCard(
 
 @Composable
 private fun NoteCardMenuButton(
+    noteId: String,
     isCompleted: Boolean,
     menuExpanded: Boolean,
     onOpenMenu: () -> Unit,
@@ -710,6 +772,7 @@ private fun NoteCardMenuButton(
     onToggleCompleted: () -> Unit,
     onPickCategory: () -> Unit,
     onCopy: () -> Unit,
+    onExportTxt: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
@@ -756,6 +819,24 @@ private fun NoteCardMenuButton(
                 text = { Text("Copy", color = palette.title, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = palette.title) },
                 onClick = { onDismissMenu(); onCopy() },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.export_note_txt),
+                        color = palette.title,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = null,
+                        tint = palette.title,
+                    )
+                },
+                onClick = { onDismissMenu(); onExportTxt() },
+                modifier = Modifier.testTag("export_note_$noteId"),
             )
             HorizontalDivider(color = palette.border)
             DropdownMenuItem(

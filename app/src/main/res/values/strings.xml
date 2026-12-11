@@ -51,6 +51,9 @@
     <string name="all_notes_tab">All Notes</string>
     <string name="categories_tab">Categories</string>
     <string name="no_notes_found">No notes found</string>
+    <string name="import_notes_txt">Import .txt files</string>
+    <string name="export_note_txt">Export as .txt</string>
+    <string name="share_note_chooser_title">Share note (.txt)</string>
 
     <!-- Settings & Google Drive Sync -->
     <string name="settings_title">Settings</string>

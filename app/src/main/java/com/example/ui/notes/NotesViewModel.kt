@@ -1,17 +1,27 @@
 package com.example.ui.notes
 
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.local.NoteEntity
 import com.example.data.repository.RemainderrRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
+import java.util.UUID
 
 enum class NotesTab { ALL, CATEGORIES }
 
@@ -22,6 +32,8 @@ data class NotesUiState(
     val activeTab: NotesTab = NotesTab.ALL,
     val selectedCategory: String? = null,
     val searchQuery: String = "",
+    val isImporting: Boolean = false,
+    val statusMessage: String? = null,
 )
 
 class NotesViewModel(
@@ -31,6 +43,8 @@ class NotesViewModel(
     private val activeTab = MutableStateFlow(NotesTab.ALL)
     private val selectedCategory = MutableStateFlow<String?>(null)
     private val searchQuery = MutableStateFlow("")
+    private val isImporting = MutableStateFlow(false)
+    private val statusMessage = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
@@ -50,7 +64,9 @@ class NotesViewModel(
         repository.notes,
         repository.categories,
         filterParamsFlow,
-    ) { notes, categories, params ->
+        isImporting,
+        statusMessage,
+    ) { notes, categories, params, importing, message ->
         val filtered = notes
             .filter { note ->
                 val matchesTab = when (params.tab) {
@@ -74,6 +90,8 @@ class NotesViewModel(
             activeTab = params.tab,
             selectedCategory = params.selectedCategory,
             searchQuery = params.searchQuery,
+            isImporting = importing,
+            statusMessage = message,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -170,6 +188,146 @@ class NotesViewModel(
             repository.saveNote(entity)
             onDone()
         }
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
+    }
+
+    fun importTextFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty() || isImporting.value) return
+        val appContext = context.applicationContext
+        val targetCategory = if (activeTab.value == NotesTab.CATEGORIES) {
+            selectedCategory.value?.trim()?.takeIf { it.isNotEmpty() }
+                ?: RemainderrRepository.OTHER_CATEGORY
+        } else {
+            RemainderrRepository.OTHER_CATEGORY
+        }
+
+        isImporting.value = true
+        viewModelScope.launch {
+            val resultMessage = withContext(Dispatchers.IO) {
+                var importedCount = 0
+                var skippedCount = 0
+                val baseTime = Instant.now()
+
+                uris.forEachIndexed { index, uri ->
+                    val rawText = runCatching {
+                        appContext.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                    }.getOrNull()
+
+                    val cleaned = rawText
+                        ?.removePrefix("\uFEFF")
+                        ?.replace("\r\n", "\n")
+                        ?.trimEnd()
+
+                    if (cleaned.isNullOrBlank() || cleaned.contains('\u0000')) {
+                        skippedCount++
+                    } else {
+                        val entity = NoteEntity(
+                            id = UUID.randomUUID().toString(),
+                            title = "",
+                            content = cleaned,
+                            createdAt = baseTime.plusMillis(index.toLong()).toString(),
+                            isFavorite = false,
+                            isCompleted = false,
+                            category = targetCategory,
+                        )
+                        repository.saveNote(entity)
+                        importedCount++
+                    }
+                }
+
+                when {
+                    importedCount > 0 && skippedCount == 0 ->
+                        "Imported $importedCount ${if (importedCount == 1) "note" else "notes"}"
+                    importedCount > 0 ->
+                        "Imported $importedCount ${if (importedCount == 1) "note" else "notes"} ($skippedCount skipped)"
+                    else ->
+                        "Could not import selected file(s)"
+                }
+            }
+            isImporting.value = false
+            statusMessage.value = resultMessage
+        }
+    }
+
+    fun exportNoteToTxt(
+        context: Context,
+        note: NoteEntity,
+        onShareIntentReady: (Intent) -> Unit,
+    ) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val intentResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fullText = resolveNoteFullText(note)
+                    val baseName = buildSafeTxtFileName(fullText)
+                    val exportDir = File(appContext.cacheDir, "note_exports").apply { mkdirs() }
+                    exportDir.listFiles()?.forEach { old ->
+                        if (old.isFile && System.currentTimeMillis() - old.lastModified() > 60 * 60 * 1000L) {
+                            old.delete()
+                        }
+                    }
+                    val outFile = File(exportDir, "$baseName.txt")
+                    outFile.writeText(fullText, Charsets.UTF_8)
+
+                    val uri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        outFile,
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, baseName)
+                        clipData = ClipData.newRawUri(outFile.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    Intent.createChooser(
+                        sendIntent,
+                        appContext.getString(R.string.share_note_chooser_title),
+                    )
+                }
+            }
+
+            intentResult.fold(
+                onSuccess = { chooserIntent -> onShareIntentReady(chooserIntent) },
+                onFailure = { statusMessage.value = "Unable to export note as .txt" },
+            )
+        }
+    }
+
+    private fun resolveNoteFullText(note: NoteEntity): String = when {
+        note.content.isNotBlank() && note.title.isNotBlank() && note.title != "Untitled Note" ->
+            "${note.title}\n${note.content}"
+        note.content.isNotBlank() -> note.content
+        note.title.isNotBlank() && note.title != "Untitled Note" -> note.title
+        else -> ""
+    }
+
+    private fun buildSafeTxtFileName(text: String): String {
+        val firstLine = text.lineSequence()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("""^#{1,6}\s*"""), "")
+                    .replace(Regex("""^[-*+]\s*(\[[ xX]])?\s*"""), "")
+                    .replace(Regex("""[*_`~]"""), "")
+                    .trim()
+            }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+
+        val sanitized = firstLine
+            .replace(Regex("""[^A-Za-z0-9._ -]"""), " ")
+            .trim()
+            .replace(Regex("""\s+"""), "_")
+            .take(40)
+            .trim('_', '.', '-')
+
+        return sanitized.ifEmpty { "note" }
     }
 
     private data class FilterParams(
