@@ -115,6 +115,7 @@ import com.example.ui.tools.ToolsScreen
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
+import com.example.widget.AppUsageWidget
 import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 
@@ -337,6 +338,14 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
+                        AppUsageWidget.DEST_WIDGET_CUSTOMIZE -> {
+                            navController.navigate(WidgetCustomizeRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
                     }
                 }
 
@@ -395,6 +404,7 @@ class MainActivity : ComponentActivity() {
                                 lifecycleScope.launch {
                                     container.repository.refreshWidget()
                                     container.repository.refreshChatWidget()
+                                    container.repository.refreshAppUsageWidget()
                                 }
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     runCatching { ScheduledAiCoordinator.runDueRequestsIfNeeded(applicationContext) }

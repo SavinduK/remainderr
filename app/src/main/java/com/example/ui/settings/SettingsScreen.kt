@@ -377,18 +377,10 @@ fun SettingsScreen(
             )
 
             // Widget Customize Navigation Card (opens separate screen)
-            val optionalLabel = state.widgetOptionalTabs.joinToString(", ") { tab ->
-                when (tab) {
-                    SecureConfigStore.WIDGET_TAB_EMAIL -> "Email"
-                    SecureConfigStore.WIDGET_TAB_GITHUB -> "GitHub"
-                    SecureConfigStore.WIDGET_TAB_SCHEDULED -> "Scheduled"
-                    else -> tab
-                }
-            }
             SettingsNavigationCard(
                 icon = Icons.Filled.Widgets,
                 title = stringResource(R.string.widget_customize_title),
-                subtitle = "Tasks, Messages + $optionalLabel",
+                subtitle = "3 widgets • Overview, Gemini Chat, App Usage",
                 testTag = "nav_widget_customize",
                 onClick = onOpenWidgetCustomize,
             )

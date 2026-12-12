@@ -31,6 +31,7 @@ import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
+import com.example.widget.AppUsageWidget
 import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import java.util.UUID
 
 class RemainderrRepository(
@@ -943,6 +945,16 @@ class RemainderrRepository(
 
     suspend fun refreshChatWidget() {
         runCatching { GeminiChatWidget().updateAll(context) }
+    }
+
+    suspend fun refreshAppUsageWidget() {
+        runCatching { AppUsageWidget().updateAll(context) }
+    }
+
+    suspend fun getTodayChatTurnCount(): Int {
+        val todayIso = LocalDate.now().toString()
+        val msgs = db.geminiChatMessageDao().getByDayOnce(todayIso)
+        return msgs.count { it.role == GeminiChatMessageEntity.ROLE_USER }
     }
 }
 

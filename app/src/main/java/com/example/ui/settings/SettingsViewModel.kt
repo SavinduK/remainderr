@@ -1,6 +1,9 @@
 package com.example.ui.settings
 
 import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import androidx.lifecycle.ViewModel
@@ -12,19 +15,32 @@ import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
 import com.example.notifications.GeminiModelOption
 import com.example.notifications.GeminiNotificationSummarizer
+import com.example.widget.AppUsageSnapshot
+import com.example.widget.AppUsageStatsHelper
+import com.example.widget.AppUsageWidgetReceiver
+import com.example.widget.GeminiChatWidgetReceiver
+import com.example.widget.RemainderrWidgetReceiver
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class DriveAction {
     CONNECT,
     SYNC,
     UPLOAD,
     RESTORE,
+}
+
+enum class WidgetCardKind {
+    OVERVIEW,
+    GEMINI_CHAT,
+    APP_USAGE,
 }
 
 data class SettingsUiState(
@@ -53,6 +69,13 @@ data class SettingsUiState(
     val chatCategories: List<String> = SecureConfigStore.DEFAULT_CHAT_CATEGORIES,
     val newChatCategoryInput: String = "",
     val enabledDriveSyncItems: Set<String> = SecureConfigStore.ALL_DRIVE_SYNC_KEYS.toSet(),
+    val overviewWidgetCount: Int = 0,
+    val chatWidgetCount: Int = 0,
+    val appUsageWidgetCount: Int = 0,
+    val canPinWidgets: Boolean = false,
+    val todayChatTurnsCount: Int = 0,
+    val appUsageSnapshot: AppUsageSnapshot = AppUsageSnapshot(),
+    val isRefreshingWidgets: Boolean = false,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -591,6 +614,81 @@ class SettingsViewModel(
         val saved = secureConfigStore.setEnabledDriveSyncItems(emptySet())
         _uiState.update { it.copy(enabledDriveSyncItems = saved) }
     }
+
+    fun refreshWidgetsInfo(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                val manager = AppWidgetManager.getInstance(appContext)
+                val overviewCount = runCatching {
+                    manager.getAppWidgetIds(ComponentName(appContext, RemainderrWidgetReceiver::class.java)).size
+                }.getOrDefault(0)
+                val chatCount = runCatching {
+                    manager.getAppWidgetIds(ComponentName(appContext, GeminiChatWidgetReceiver::class.java)).size
+                }.getOrDefault(0)
+                val usageCount = runCatching {
+                    manager.getAppWidgetIds(ComponentName(appContext, AppUsageWidgetReceiver::class.java)).size
+                }.getOrDefault(0)
+                val canPin = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
+                val chatTurns = runCatching { repository.getTodayChatTurnCount() }.getOrDefault(0)
+                val usageSnapshot = runCatching { AppUsageStatsHelper.loadTodayAppUsage(appContext) }
+                    .getOrDefault(AppUsageSnapshot())
+                WidgetOverviewData(
+                    overviewCount = overviewCount,
+                    chatCount = chatCount,
+                    usageCount = usageCount,
+                    canPin = canPin,
+                    chatTurns = chatTurns,
+                    usageSnapshot = usageSnapshot,
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    overviewWidgetCount = info.overviewCount,
+                    chatWidgetCount = info.chatCount,
+                    appUsageWidgetCount = info.usageCount,
+                    canPinWidgets = info.canPin,
+                    todayChatTurnsCount = info.chatTurns,
+                    appUsageSnapshot = info.usageSnapshot,
+                    isRefreshingWidgets = false,
+                )
+            }
+        }
+    }
+
+    fun refreshSingleWidget(context: Context, kind: WidgetCardKind) {
+        _uiState.update { it.copy(isRefreshingWidgets = true) }
+        viewModelScope.launch {
+            when (kind) {
+                WidgetCardKind.OVERVIEW -> repository.refreshWidget()
+                WidgetCardKind.GEMINI_CHAT -> repository.refreshChatWidget()
+                WidgetCardKind.APP_USAGE -> repository.refreshAppUsageWidget()
+            }
+            refreshWidgetsInfo(context)
+        }
+    }
+
+    fun requestPinWidget(context: Context, kind: WidgetCardKind) {
+        val manager = AppWidgetManager.getInstance(context)
+        if (!manager.isRequestPinAppWidgetSupported) return
+        val provider = when (kind) {
+            WidgetCardKind.OVERVIEW -> ComponentName(context, RemainderrWidgetReceiver::class.java)
+            WidgetCardKind.GEMINI_CHAT -> ComponentName(context, GeminiChatWidgetReceiver::class.java)
+            WidgetCardKind.APP_USAGE -> ComponentName(context, AppUsageWidgetReceiver::class.java)
+        }
+        runCatching {
+            manager.requestPinAppWidget(provider, null, null)
+        }
+    }
+
+    private data class WidgetOverviewData(
+        val overviewCount: Int,
+        val chatCount: Int,
+        val usageCount: Int,
+        val canPin: Boolean,
+        val chatTurns: Int,
+        val usageSnapshot: AppUsageSnapshot,
+    )
 
     class Factory(
         private val googleDriveSyncManager: GoogleDriveSyncManager,
