@@ -1059,6 +1059,7 @@ class RemainderrWidget : GlanceAppWidget() {
         refreshStatus: String,
     ) {
         val context = LocalContext.current
+        val openNotesAction = actionStartActivity(buildOpenAppIntent(context, DEST_NOTES))
         Row(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -1100,6 +1101,34 @@ class RemainderrWidget : GlanceAppWidget() {
                 modifier = GlanceModifier.defaultWeight(),
                 maxLines = 1,
             )
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            Row(
+                modifier = GlanceModifier
+                    .cornerRadius(12.dp)
+                    .background(Color(0x553A86FF))
+                    .clickable(openNotesAction)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_write),
+                    contentDescription = "Open Notes",
+                    colorFilter = ColorFilter.tint(ColorProvider(Color(0xFFDCEBFF))),
+                    modifier = GlanceModifier.size(12.dp),
+                )
+                Spacer(modifier = GlanceModifier.width(4.dp))
+                Text(
+                    text = "Write",
+                    style = TextStyle(
+                        color = ColorProvider(Color(0xFFDCEBFF)),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+            }
 
             Spacer(modifier = GlanceModifier.width(6.dp))
 
