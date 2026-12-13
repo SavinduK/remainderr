@@ -166,6 +166,7 @@ class NotesViewModel(
         existingId: String?,
         content: String,
         isCompleted: Boolean? = null,
+        initialCategory: String? = null,
         onDone: () -> Unit,
     ) {
         if (content.isBlank()) {
@@ -175,6 +176,7 @@ class NotesViewModel(
         viewModelScope.launch {
             val existing = existingId?.let { repository.getNoteById(it) }
             val resolvedCategory = existing?.category?.trim()?.takeIf { it.isNotEmpty() }
+                ?: initialCategory?.trim()?.takeIf { it.isNotEmpty() }
                 ?: RemainderrRepository.OTHER_CATEGORY
             val entity = NoteEntity(
                 id = existingId ?: System.currentTimeMillis().toString(),

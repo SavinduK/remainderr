@@ -286,6 +286,15 @@ class MainActivity : ComponentActivity() {
                                 restoreState = true
                             }
                         }
+                        RemainderrWidget.DEST_NOTES -> {
+                            navController.navigate(NotesRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                         RemainderrWidget.DEST_EXAMS -> {
                             examsViewModel.setTab(ExamsTab.REGISTRATION)
                             navController.navigate(ExamsRoute) {
@@ -594,7 +603,14 @@ class MainActivity : ComponentActivity() {
                             composable<NotesRoute> {
                                 NotesScreen(
                                     viewModel = notesViewModel,
-                                    onAddNoteClick = { navController.navigate(AddNoteRoute(noteId = null)) },
+                                    onAddNoteClick = { initialCategory ->
+                                        navController.navigate(
+                                            AddNoteRoute(
+                                                noteId = null,
+                                                initialCategory = initialCategory,
+                                            ),
+                                        )
+                                    },
                                     onEditNoteClick = { noteId ->
                                         navController.navigate(AddNoteRoute(noteId = noteId))
                                     },
@@ -606,6 +622,7 @@ class MainActivity : ComponentActivity() {
                                     noteId = route.noteId,
                                     viewModel = notesViewModel,
                                     onBack = { navController.popBackStack() },
+                                    initialCategory = route.initialCategory,
                                 )
                             }
 

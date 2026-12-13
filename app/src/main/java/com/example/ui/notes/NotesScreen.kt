@@ -158,7 +158,7 @@ private fun fallbackCategoryColor(category: String): Color {
 @Composable
 fun NotesScreen(
     viewModel: NotesViewModel,
-    onAddNoteClick: () -> Unit,
+    onAddNoteClick: (String?) -> Unit,
     onEditNoteClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -245,7 +245,14 @@ fun NotesScreen(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(palette.accent)
-                        .clickable(onClick = onAddNoteClick)
+                        .clickable {
+                            val activeCategory = if (state.activeTab == NotesTab.CATEGORIES) {
+                                state.selectedCategory?.trim()?.takeIf { it.isNotEmpty() }
+                            } else {
+                                null
+                            }
+                            onAddNoteClick(activeCategory)
+                        }
                         .testTag("add_note_button"),
                     contentAlignment = Alignment.Center,
                 ) {

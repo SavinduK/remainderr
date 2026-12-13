@@ -13,7 +13,10 @@ import kotlinx.serialization.Serializable
 @Serializable object AddTransactionRoute
 
 @Serializable object NotesRoute
-@Serializable data class AddNoteRoute(val noteId: String? = null)
+@Serializable data class AddNoteRoute(
+    val noteId: String? = null,
+    val initialCategory: String? = null,
+)
 
 @Serializable object ExamsRoute
 @Serializable data class ExamStreamDetailRoute(val streamId: String)

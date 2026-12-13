@@ -117,6 +117,7 @@ class RemainderrWidget : GlanceAppWidget() {
 
         const val EXTRA_WIDGET_DESTINATION = "widget_destination"
         const val DEST_TASKS = "tasks"
+        const val DEST_NOTES = "notes"
         const val DEST_EXAMS = "exams"
         const val DEST_MSG_SUMMARIES = "msg_updates"
         const val DEST_EMAIL_TRACKING = "email_tracking"
@@ -394,6 +395,7 @@ class RemainderrWidget : GlanceAppWidget() {
     ) {
         val context = LocalContext.current
         val openTasksAction = actionStartActivity(buildOpenAppIntent(context, DEST_TASKS))
+        val openNotesAction = actionStartActivity(buildOpenAppIntent(context, DEST_NOTES))
         val openExamsAction = actionStartActivity(buildOpenAppIntent(context, DEST_EXAMS))
         val dateLabel = today
             .format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
@@ -479,6 +481,34 @@ class RemainderrWidget : GlanceAppWidget() {
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.End,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+
+                Spacer(modifier = GlanceModifier.width(6.dp))
+
+                Row(
+                    modifier = GlanceModifier
+                        .cornerRadius(10.dp)
+                        .background(Color(0x553A86FF))
+                        .clickable(openNotesAction)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_widget_write),
+                        contentDescription = "Open Notes",
+                        colorFilter = ColorFilter.tint(ColorProvider(Color(0xFFDCEBFF))),
+                        modifier = GlanceModifier.size(13.dp),
+                    )
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    Text(
+                        text = "Write",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xFFDCEBFF)),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
                         ),
                         maxLines = 1,
                     )

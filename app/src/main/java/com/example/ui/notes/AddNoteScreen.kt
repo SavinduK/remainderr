@@ -74,12 +74,14 @@ fun AddNoteScreen(
     noteId: String?,
     viewModel: NotesViewModel,
     onBack: () -> Unit,
+    initialCategory: String? = null,
 ) {
     val palette = RemainderrTheme.palette
     val density = LocalDensity.current
 
     var editorValue by remember { mutableStateOf(TextFieldValue("")) }
     var isCompleted by remember { mutableStateOf(false) }
+    var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var isPreviewMode by remember { mutableStateOf(false) }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
@@ -91,6 +93,7 @@ fun AddNoteScreen(
             val existing = viewModel.getNoteById(noteId)
             if (existing != null) {
                 isCompleted = existing.isCompleted
+                activeCategory = existing.category?.trim()?.takeIf { it.isNotEmpty() } ?: activeCategory
                 val loadedText = when {
                     existing.title.isNotBlank() && existing.title != "Untitled Note" && existing.content.isNotBlank() ->
                         "${existing.title}\n${existing.content}"
@@ -149,7 +152,13 @@ fun AddNoteScreen(
     }
 
     val saveAndBack = {
-        viewModel.saveNote(noteId, editorValue.text, isCompleted = isCompleted, onDone = onBack)
+        viewModel.saveNote(
+            existingId = noteId,
+            content = editorValue.text,
+            isCompleted = isCompleted,
+            initialCategory = initialCategory,
+            onDone = onBack,
+        )
     }
 
     BackHandler { saveAndBack() }
@@ -170,17 +179,38 @@ fun AddNoteScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = saveAndBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("note_back_save_button"),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = palette.title,
-                )
+                IconButton(
+                    onClick = saveAndBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("note_back_save_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = palette.title,
+                    )
+                }
+                activeCategory?.takeIf { it.isNotBlank() }?.let { catLabel ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.card)
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = catLabel,
+                            color = palette.accent,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
