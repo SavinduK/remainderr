@@ -13,6 +13,8 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.DetectedExamRegistrationEntity
+import com.example.data.local.DocumentFolderEntity
+import com.example.data.local.DocumentVaultStore
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
@@ -32,6 +34,7 @@ import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VaultDocumentEntity
 import com.example.widget.AppUsageStatsHelper
 import com.example.widget.AppUsageWidget
 import com.example.widget.GeminiChatWidget
@@ -49,6 +52,7 @@ class RemainderrRepository(
     private val db: AppDatabase,
 ) {
     private val tombstoneStore = SyncTombstoneStore(context)
+    val documentVaultStore = DocumentVaultStore(context)
 
     companion object {
         const val OTHER_CATEGORY = "Other"
@@ -1030,6 +1034,157 @@ class RemainderrRepository(
         }
         true
     }
+
+    // --- DOCUMENT VAULT (FOLDERS + COMPRESSED DOCUMENTS, SYNCED TO DRIVE) ---
+    val documentFolders: Flow<List<DocumentFolderEntity>> = db.documentFolderDao().observeAll()
+    val vaultDocuments: Flow<List<VaultDocumentEntity>> = db.vaultDocumentDao().observeAll()
+
+    suspend fun getDocumentFoldersOnce(): List<DocumentFolderEntity> =
+        db.documentFolderDao().getAllOnce()
+
+    suspend fun getVaultDocumentsOnce(): List<VaultDocumentEntity> =
+        db.vaultDocumentDao().getAllOnce()
+
+    suspend fun createDocumentFolder(name: String, parentId: String?): Result<DocumentFolderEntity> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Folder name cannot be empty."))
+        }
+        val existing = db.documentFolderDao().getAllOnce()
+        val duplicate = existing.any {
+            it.parentId == parentId && it.name.equals(cleanName, ignoreCase = true)
+        }
+        if (duplicate) {
+            return Result.failure(IllegalStateException("A folder named \"$cleanName\" already exists here."))
+        }
+        val now = System.currentTimeMillis()
+        val folder = DocumentFolderEntity(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            parentId = parentId,
+            createdAt = now,
+            updatedAt = now,
+        )
+        db.documentFolderDao().insert(folder)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS, folder.id, now)
+        return Result.success(folder)
+    }
+
+    suspend fun renameDocumentFolder(folderId: String, newName: String): Result<Unit> {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Folder name cannot be empty."))
+        }
+        val all = db.documentFolderDao().getAllOnce()
+        val target = all.firstOrNull { it.id == folderId }
+            ?: return Result.failure(IllegalStateException("Folder not found."))
+        val duplicate = all.any {
+            it.id != folderId && it.parentId == target.parentId && it.name.equals(cleanName, ignoreCase = true)
+        }
+        if (duplicate) {
+            return Result.failure(IllegalStateException("A folder named \"$cleanName\" already exists here."))
+        }
+        val now = System.currentTimeMillis()
+        db.documentFolderDao().insert(target.copy(name = cleanName, updatedAt = now))
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS, folderId, now)
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteDocumentFolderRecursive(folderId: String) {
+        val allFolders = db.documentFolderDao().getAllOnce()
+        val allDocs = db.vaultDocumentDao().getAllOnce()
+
+        val foldersToDelete = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(folderId)
+        while (queue.isNotEmpty()) {
+            val currentId = queue.removeFirst()
+            if (foldersToDelete.add(currentId)) {
+                allFolders
+                    .filter { it.parentId == currentId }
+                    .forEach { queue.addLast(it.id) }
+            }
+        }
+
+        val docsToDelete = allDocs.filter { it.folderId != null && it.folderId in foldersToDelete }
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            if (docsToDelete.isNotEmpty()) {
+                docsToDelete.map { it.id }.chunked(200).forEach { chunk ->
+                    db.vaultDocumentDao().deleteByIds(chunk)
+                }
+            }
+            if (foldersToDelete.isNotEmpty()) {
+                foldersToDelete.toList().chunked(200).forEach { chunk ->
+                    db.documentFolderDao().deleteByIds(chunk)
+                }
+            }
+        }
+
+        docsToDelete.forEach { doc ->
+            documentVaultStore.deleteLocalFile(doc.localPath)
+        }
+        tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS, foldersToDelete, now)
+        if (docsToDelete.isNotEmpty()) {
+            tombstoneStore.recordDeletions(
+                SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS,
+                docsToDelete.map { it.id },
+                now,
+            )
+        }
+    }
+
+    suspend fun importAndSaveDocument(uri: Uri, folderId: String?): Result<VaultDocumentEntity> {
+        val result = documentVaultStore.importAndCompress(uri, folderId)
+        return result.onSuccess { doc ->
+            db.vaultDocumentDao().insert(doc)
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS, doc.id, doc.updatedAt)
+        }
+    }
+
+    suspend fun renameVaultDocument(docId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        val existing = db.vaultDocumentDao().getAllOnce().firstOrNull { it.id == docId } ?: return
+        val now = System.currentTimeMillis()
+        db.vaultDocumentDao().insert(existing.copy(title = clean, updatedAt = now))
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS, docId, now)
+    }
+
+    suspend fun moveVaultDocument(docId: String, targetFolderId: String?) {
+        val existing = db.vaultDocumentDao().getAllOnce().firstOrNull { it.id == docId } ?: return
+        if (existing.folderId == targetFolderId) return
+        val now = System.currentTimeMillis()
+        db.vaultDocumentDao().insert(existing.copy(folderId = targetFolderId, updatedAt = now))
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS, docId, now)
+    }
+
+    suspend fun deleteVaultDocument(docId: String) {
+        val existing = db.vaultDocumentDao().getAllOnce().firstOrNull { it.id == docId }
+        db.vaultDocumentDao().deleteById(docId)
+        existing?.let { documentVaultStore.deleteLocalFile(it.localPath) }
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS, docId)
+    }
+
+    suspend fun replaceDocumentsData(
+        folders: List<DocumentFolderEntity>,
+        documents: List<VaultDocumentEntity>,
+    ) {
+        val activePaths = documents.map { it.localPath }.toSet()
+        val oldDocs = db.vaultDocumentDao().getAllOnce()
+        db.withTransaction {
+            db.documentFolderDao().deleteAll()
+            if (folders.isNotEmpty()) db.documentFolderDao().insertAll(folders)
+            db.vaultDocumentDao().deleteAll()
+            if (documents.isNotEmpty()) db.vaultDocumentDao().insertAll(documents)
+        }
+        oldDocs.forEach { old ->
+            if (old.localPath !in activePaths) {
+                documentVaultStore.deleteLocalFile(old.localPath)
+            }
+        }
+    }
 }
+
 
 

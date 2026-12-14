@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -133,6 +134,12 @@ fun DriveSyncOptionsScreen(
             title = "Daily App Usage",
             subtitle = "Recorded daily app screen time & weekly history",
             icon = Icons.Filled.PieChart,
+        ),
+        DriveSyncOptionItem(
+            key = SecureConfigStore.SYNC_KEY_DOCUMENTS,
+            title = "Document Vault",
+            subtitle = "Valuable docs, payment slips & Drive folder tree",
+            icon = Icons.Filled.Description,
         ),
     )
 

@@ -67,6 +67,7 @@ import com.example.ui.navigation.AddTransactionRoute
 import com.example.ui.navigation.AiConfigRoute
 import com.example.ui.navigation.AppUsageRoute
 import com.example.ui.navigation.DiaryRoute
+import com.example.ui.navigation.DocumentsRoute
 import com.example.ui.navigation.DriveSyncOptionsRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
 import com.example.ui.navigation.EmailTrackingRoute
@@ -112,6 +113,8 @@ import com.example.ui.tasks.TasksViewModel
 import com.example.ui.theme.RemainderrTheme
 import com.example.ui.tools.AppUsageScreen
 import com.example.ui.tools.AppUsageViewModel
+import com.example.ui.tools.DocumentsScreen
+import com.example.ui.tools.DocumentsViewModel
 import com.example.ui.tools.GeminiChatScreen
 import com.example.ui.tools.GeminiChatViewModel
 import com.example.ui.tools.ToolsScreen
@@ -225,6 +228,9 @@ class MainActivity : ComponentActivity() {
                         applicationContext,
                         container.repository,
                     ),
+                )
+                val documentsViewModel: DocumentsViewModel = viewModel(
+                    factory = DocumentsViewModel.Factory(container.repository),
                 )
 
                 val widgetDestination by pendingWidgetDestination.collectAsStateWithLifecycle()
@@ -473,7 +479,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<EmailTrackingRoute>() ||
                     destination.hasRoute<GitHubActivityRoute>() ||
                     destination.hasRoute<ScheduledAiRequestsRoute>() ||
-                    destination.hasRoute<AppUsageRoute>()
+                    destination.hasRoute<AppUsageRoute>() ||
+                    destination.hasRoute<DocumentsRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
@@ -482,6 +489,7 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<ToolsRoute>() ||
                         destination.hasRoute<PasswordsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
+                        destination.hasRoute<DocumentsRoute>() ||
                         destination.hasRoute<AppUsageRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
                         destination.hasRoute<GeminiChatRoute>() ||
@@ -685,12 +693,19 @@ class MainActivity : ComponentActivity() {
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenPasswords = { navController.navigate(PasswordsRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
+                                    onOpenDocuments = { navController.navigate(DocumentsRoute) },
                                     onOpenAppUsage = { navController.navigate(AppUsageRoute) },
                                     onOpenGeminiChat = { navController.navigate(GeminiChatRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
                                     onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
                                     onOpenGitHubActivity = { navController.navigate(GitHubActivityRoute) },
                                     onOpenScheduledAi = { navController.navigate(ScheduledAiRequestsRoute) },
+                                )
+                            }
+
+                            composable<DocumentsRoute> {
+                                DocumentsScreen(
+                                    viewModel = documentsViewModel,
                                 )
                             }
 

@@ -68,6 +68,7 @@ class SecureConfigStore(context: Context) {
         const val SYNC_KEY_GITHUB_SUMMARIES = "GITHUB_SUMMARIES"
         const val SYNC_KEY_GEMINI_CHAT = "GEMINI_CHAT"
         const val SYNC_KEY_APP_USAGE = "APP_USAGE"
+        const val SYNC_KEY_DOCUMENTS = "DOCUMENTS"
         val ALL_DRIVE_SYNC_KEYS = listOf(
             SYNC_KEY_NOTES,
             SYNC_KEY_TASKS,
@@ -79,6 +80,7 @@ class SecureConfigStore(context: Context) {
             SYNC_KEY_GITHUB_SUMMARIES,
             SYNC_KEY_GEMINI_CHAT,
             SYNC_KEY_APP_USAGE,
+            SYNC_KEY_DOCUMENTS,
         )
         const val DEFAULT_CHAT_CATEGORY = "General"
         val DEFAULT_CHAT_CATEGORIES = listOf(DEFAULT_CHAT_CATEGORY, "Study", "Coding", "Work", "Ideas")

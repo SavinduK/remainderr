@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PieChart
@@ -50,6 +51,7 @@ fun ToolsScreen(
     onOpenDiary: () -> Unit,
     onOpenPasswords: () -> Unit,
     onOpenTransactions: () -> Unit,
+    onOpenDocuments: () -> Unit,
     onOpenAppUsage: () -> Unit,
     onOpenGeminiChat: () -> Unit,
     onOpenNotificationTracking: () -> Unit,
@@ -116,6 +118,15 @@ fun ToolsScreen(
                 subtitle = "Track expenses, income, and cards",
                 testTag = "nav_transactions",
                 onClick = onOpenTransactions,
+            )
+
+            ToolNavigationCard(
+                icon = Icons.Filled.Folder,
+                accentColor = Color(0xFFF59E0B),
+                title = stringResource(R.string.documents_vault_title),
+                subtitle = "Compressed PDFs, images & payment slips synced to Drive",
+                testTag = "nav_documents_vault",
+                onClick = onOpenDocuments,
             )
 
             ToolNavigationCard(

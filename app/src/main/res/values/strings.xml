@@ -76,6 +76,7 @@
     <string name="app_usage_widget_title">App Usage</string>
     <string name="app_usage_widget_description">Pie chart of today\'s total screen time and individual app usage</string>
     <string name="app_usage_title">Daily App Usage</string>
+    <string name="documents_vault_title">Documents Vault</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 
     <!-- Passwords -->

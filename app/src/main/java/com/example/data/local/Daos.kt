@@ -594,4 +594,50 @@ interface DailyAppUsageDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface DocumentFolderDao {
+    @Query("SELECT * FROM document_folders ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<DocumentFolderEntity>>
+
+    @Query("SELECT * FROM document_folders ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAllOnce(): List<DocumentFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(folder: DocumentFolderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(folders: List<DocumentFolderEntity>)
+
+    @Query("DELETE FROM document_folders WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM document_folders")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface VaultDocumentDao {
+    @Query("SELECT * FROM vault_documents ORDER BY updatedAt DESC, createdAt DESC")
+    fun observeAll(): Flow<List<VaultDocumentEntity>>
+
+    @Query("SELECT * FROM vault_documents ORDER BY updatedAt DESC, createdAt DESC")
+    suspend fun getAllOnce(): List<VaultDocumentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(doc: VaultDocumentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(docs: List<VaultDocumentEntity>)
+
+    @Query("DELETE FROM vault_documents WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM vault_documents WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM vault_documents")
+    suspend fun deleteAll()
+}
+
+
 

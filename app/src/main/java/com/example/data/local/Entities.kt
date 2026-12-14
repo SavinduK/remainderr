@@ -303,4 +303,33 @@ data class DailyAppUsageEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+@Serializable
+@Entity(tableName = "document_folders")
+data class DocumentFolderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val parentId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "vault_documents")
+data class VaultDocumentEntity(
+    @PrimaryKey val id: String,
+    val folderId: String? = null,
+    val title: String,
+    val fileName: String,
+    val mimeType: String,
+    val localPath: String,
+    val originalSizeBytes: Long,
+    val compressedSizeBytes: Long,
+    val pageCount: Int = 1,
+    val fileMd5: String = "",
+    val driveFileId: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+
 

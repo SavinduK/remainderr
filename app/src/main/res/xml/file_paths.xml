@@ -3,6 +3,9 @@
     <files-path
         name="exam_receipts"
         path="exam_receipts/" />
+    <files-path
+        name="document_vault"
+        path="document_vault/" />
     <cache-path
         name="camera_temp"
         path="camera_temp/" />

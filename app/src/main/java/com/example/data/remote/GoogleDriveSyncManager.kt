@@ -7,6 +7,8 @@ import android.util.Patterns
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DailyAppUsageEntity
+import com.example.data.local.DocumentFolderEntity
+import com.example.data.local.DocumentVaultStore
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
@@ -22,6 +24,7 @@ import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.SyncTombstonesPayload
 import com.example.data.local.TaskEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VaultDocumentEntity
 import com.example.data.repository.RemainderrRepository
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -75,6 +78,12 @@ data class GeminiChatSyncPayload(
     val categories: List<String> = emptyList(),
 )
 
+@Serializable
+data class DocumentsSyncPayload(
+    val folders: List<DocumentFolderEntity> = emptyList(),
+    val documents: List<VaultDocumentEntity> = emptyList(),
+)
+
 data class DriveSyncSummary(
     val email: String,
     val folderId: String,
@@ -88,6 +97,7 @@ data class DriveSyncSummary(
     val gitHubSummariesCount: Int = 0,
     val geminiChatCount: Int = 0,
     val appUsageDaysCount: Int = 0,
+    val documentsCount: Int = 0,
     val uploadedFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
     val syncedAt: Long,
@@ -97,6 +107,7 @@ private data class RemoteDriveFile(
     val id: String,
     val name: String,
     val md5Checksum: String?,
+    val mimeType: String? = null,
 )
 
 private data class RemoteFileContent(
@@ -111,6 +122,8 @@ class GoogleDriveSyncManager(
 ) {
     companion object {
         const val SYNC_FOLDER_NAME = "Remainderr Sync"
+        private const val DOCS_ROOT_FOLDER_NAME = "Documents"
+        private const val DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val FILE_NOTES = "notes.json"
         private const val FILE_TASKS = "tasks.json"
         private const val FILE_TRANSACTIONS = "transactions.json"
@@ -121,6 +134,7 @@ class GoogleDriveSyncManager(
         private const val FILE_GITHUB_SUMMARIES = "github_summaries.json"
         private const val FILE_GEMINI_CHAT_SUMMARIES = "gemini_chat_summaries.json"
         private const val FILE_APP_USAGE = "daily_app_usage.json"
+        private const val FILE_DOCUMENTS_MANIFEST = "documents_manifest.json"
         private const val FILE_TOMBSTONES = "sync_tombstones.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
@@ -794,6 +808,131 @@ class GoogleDriveSyncManager(
                     localAppUsage
                 }
 
+            // 11. Document Vault (folders + compressed files preserving folder hierarchy in Drive/Documents)
+            val localDocFolders = repository.getDocumentFoldersOnce()
+            val localDocs = repository.getVaultDocumentsOnce()
+            val mergedDocs: List<VaultDocumentEntity> =
+                if (SecureConfigStore.SYNC_KEY_DOCUMENTS in enabledItems) {
+                    val activeFolderDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS,
+                    )
+                    val activeDocDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS,
+                    )
+                    val hasLocalTombstoned = localDocFolders.any {
+                        tombstoneStore.isDeleted(activeFolderDeletions, it.id, it.updatedAt)
+                    } || localDocs.any {
+                        tombstoneStore.isDeleted(activeDocDeletions, it.id, it.updatedAt)
+                    }
+                    val allLocalBinariesReady = localDocs.all {
+                        it.driveFileId.isNotBlank() && java.io.File(it.localPath).exists()
+                    }
+                    val localDocsJson = json.encodeToString(
+                        DocumentsSyncPayload(folders = localDocFolders, documents = localDocs),
+                    )
+                    val remoteDocsManifestFile = remoteFiles[FILE_DOCUMENTS_MANIFEST]
+                    if (!hasLocalTombstoned &&
+                        allLocalBinariesReady &&
+                        isRemoteUnchanged(FILE_DOCUMENTS_MANIFEST, remoteDocsManifestFile) &&
+                        remoteDocsManifestFile?.md5Checksum?.equals(md5Hex(localDocsJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_DOCUMENTS_MANIFEST] = remoteDocsManifestFile.md5Checksum!!
+                        skippedFiles++
+                        localDocs
+                    } else {
+                        val remoteDocsText = remoteDocsManifestFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteDocsPayload = remoteDocsText?.let { decodeDocumentsPayload(it) }
+
+                        val filteredLocalFolders = localDocFolders.filterNot {
+                            tombstoneStore.isDeleted(activeFolderDeletions, it.id, it.updatedAt)
+                        }
+                        val filteredRemoteFolders = remoteDocsPayload?.folders.orEmpty().filterNot {
+                            tombstoneStore.isDeleted(activeFolderDeletions, it.id, it.updatedAt)
+                        }
+                        val mergedFoldersRaw = mergeById(filteredLocalFolders, filteredRemoteFolders) { a, b ->
+                            if (b.updatedAt > a.updatedAt) b else a
+                        }
+                        val validFolderIds = mergedFoldersRaw.map { it.id }.toSet()
+                        val mergedFolders = mergedFoldersRaw.map { folder ->
+                            if (folder.parentId != null && folder.parentId !in validFolderIds) {
+                                folder.copy(parentId = null)
+                            } else {
+                                folder
+                            }
+                        }
+
+                        val filteredLocalDocs = localDocs.filterNot {
+                            tombstoneStore.isDeleted(activeDocDeletions, it.id, it.updatedAt)
+                        }
+                        val filteredRemoteDocs = remoteDocsPayload?.documents.orEmpty().filterNot {
+                            tombstoneStore.isDeleted(activeDocDeletions, it.id, it.updatedAt)
+                        }
+                        val mergedDocsRaw = mergeById(filteredLocalDocs, filteredRemoteDocs) { a, b ->
+                            val chosen = if (b.updatedAt > a.updatedAt) b else a
+                            val resolvedLocalPath = when {
+                                java.io.File(chosen.localPath).exists() -> chosen.localPath
+                                java.io.File(a.localPath).exists() -> a.localPath
+                                else -> chosen.localPath
+                            }
+                            val resolvedDriveId = chosen.driveFileId.ifBlank { a.driveFileId }
+                            chosen.copy(localPath = resolvedLocalPath, driveFileId = resolvedDriveId)
+                        }.map { doc ->
+                            if (doc.folderId != null && doc.folderId !in validFolderIds) {
+                                doc.copy(folderId = null)
+                            } else {
+                                doc
+                            }
+                        }
+
+                        // Trash remotely deleted documents & folders that were explicitly deleted locally
+                        val docsRootDriveId = ensureChildFolder(accessToken, folderId, DOCS_ROOT_FOLDER_NAME)
+                        remoteDocsPayload?.documents.orEmpty()
+                            .filter { tombstoneStore.isDeleted(activeDocDeletions, it.id, it.updatedAt) }
+                            .forEach { deletedDoc ->
+                                if (deletedDoc.driveFileId.isNotBlank()) {
+                                    runCatching { trashDriveFile(accessToken, deletedDoc.driveFileId) }
+                                }
+                            }
+                        val activeFolderPaths = buildFolderPathKeys(mergedFolders)
+                        val remoteFoldersMap = remoteDocsPayload?.folders.orEmpty().associateBy { it.id }
+                        remoteDocsPayload?.folders.orEmpty()
+                            .filter { tombstoneStore.isDeleted(activeFolderDeletions, it.id, it.updatedAt) }
+                            .sortedByDescending { folderDepth(it.id, remoteFoldersMap) }
+                            .forEach { deletedFolder ->
+                                val pathSegments = folderPathSegments(deletedFolder.id, remoteFoldersMap)
+                                val pathKey = pathSegments.joinToString("/") { it.lowercase() }
+                                if (pathKey !in activeFolderPaths) {
+                                    findRemoteFolderByPath(accessToken, docsRootDriveId, pathSegments)?.let { driveDirId ->
+                                        runCatching { trashDriveFile(accessToken, driveDirId) }
+                                    }
+                                }
+                            }
+
+                        val syncedDocs = syncDocumentsFolderTreeAndFiles(
+                            accessToken = accessToken,
+                            syncFolderId = folderId,
+                            folders = mergedFolders,
+                            documents = mergedDocsRaw,
+                            downloadMissingFromRemote = true,
+                        )
+                        repository.replaceDocumentsData(mergedFolders, syncedDocs)
+                        val mergedDocsJson = json.encodeToString(
+                            DocumentsSyncPayload(folders = mergedFolders, documents = syncedDocs),
+                        )
+                        uploadIfNeeded(
+                            FILE_DOCUMENTS_MANIFEST,
+                            remoteDocsManifestFile,
+                            mergedDocsJson,
+                            remoteDocsText,
+                        )
+                        syncedDocs
+                    }
+                } else {
+                    localDocs
+                }
+
             if (mergedTombstones.deletions.isNotEmpty() ||
                 mergedTombstones.revivals.isNotEmpty() ||
                 remoteTombstonesFile != null
@@ -836,6 +975,7 @@ class GoogleDriveSyncManager(
                 gitHubSummariesCount = mergedGitHubSummaries.size,
                 geminiChatCount = mergedGeminiChat.size,
                 appUsageDaysCount = mergedAppUsage.map { it.dayIso }.distinct().size,
+                documentsCount = mergedDocs.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -880,6 +1020,21 @@ class GoogleDriveSyncManager(
             val geminiChatMessages = repository.getGeminiChatMessagesOnce()
             val geminiChatCategories = secureConfigStore.getChatCategories()
             val appUsageRecords = repository.getDailyAppUsageOnce()
+            val rawDocFolders = repository.getDocumentFoldersOnce()
+            val rawDocs = repository.getVaultDocumentsOnce()
+            val uploadedDocs = if (SecureConfigStore.SYNC_KEY_DOCUMENTS in enabledItems) {
+                val synced = syncDocumentsFolderTreeAndFiles(
+                    accessToken = accessToken,
+                    syncFolderId = folderId,
+                    folders = rawDocFolders,
+                    documents = rawDocs,
+                    downloadMissingFromRemote = false,
+                )
+                repository.replaceDocumentsData(rawDocFolders, synced)
+                synced
+            } else {
+                rawDocs
+            }
 
             val payloads = buildList {
                 if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
@@ -925,6 +1080,13 @@ class GoogleDriveSyncManager(
                 }
                 if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
                     add(FILE_APP_USAGE to json.encodeToString(appUsageRecords))
+                }
+                if (SecureConfigStore.SYNC_KEY_DOCUMENTS in enabledItems) {
+                    add(
+                        FILE_DOCUMENTS_MANIFEST to json.encodeToString(
+                            DocumentsSyncPayload(folders = rawDocFolders, documents = uploadedDocs),
+                        ),
+                    )
                 }
             }
 
@@ -990,6 +1152,7 @@ class GoogleDriveSyncManager(
                 gitHubSummariesCount = gitHubSummaries.size,
                 geminiChatCount = geminiChatMessages.size,
                 appUsageDaysCount = appUsageRecords.map { it.dayIso }.distinct().size,
+                documentsCount = uploadedDocs.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -1030,10 +1193,12 @@ class GoogleDriveSyncManager(
             val gitHubSummariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES, FILE_GITHUB_SUMMARIES)
             val geminiChatText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GEMINI_CHAT, FILE_GEMINI_CHAT_SUMMARIES)
             val appUsageText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_APP_USAGE, FILE_APP_USAGE)
+            val documentsManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DOCUMENTS, FILE_DOCUMENTS_MANIFEST)
 
             if (notesText == null && tasksText == null && txsText == null && passwordsText == null &&
                 examsText == null && summariesText == null && emailSummariesText == null &&
-                gitHubSummariesText == null && geminiChatText == null && appUsageText == null
+                gitHubSummariesText == null && geminiChatText == null && appUsageText == null &&
+                documentsManifestText == null
             ) {
                 throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
@@ -1048,6 +1213,7 @@ class GoogleDriveSyncManager(
             var gitHubSummariesCount = repository.getGitHubDailySummariesOnce().size
             var geminiChatCount = repository.getGeminiChatMessagesOnce().size
             var appUsageDaysCount = repository.getDailyAppUsageOnce().map { it.dayIso }.distinct().size
+            var documentsCount = repository.getVaultDocumentsOnce().size
 
             val restoredBucketIds = linkedMapOf<String, Collection<String>>()
 
@@ -1129,6 +1295,20 @@ class GoogleDriveSyncManager(
                 repository.replaceDailyAppUsage(usageRecords)
                 appUsageDaysCount = usageRecords.map { u -> u.dayIso }.distinct().size
             }
+            documentsManifestText?.let {
+                val payload = decodeDocumentsPayload(it)
+                val restoredDocs = syncDocumentsFolderTreeAndFiles(
+                    accessToken = accessToken,
+                    syncFolderId = folderId,
+                    folders = payload.folders,
+                    documents = payload.documents,
+                    downloadMissingFromRemote = true,
+                )
+                repository.replaceDocumentsData(payload.folders, restoredDocs)
+                documentsCount = restoredDocs.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS] = payload.folders.map { f -> f.id }
+                restoredBucketIds[SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS] = restoredDocs.map { d -> d.id }
+            }
 
             if (restoredBucketIds.isNotEmpty()) {
                 tombstoneStore.markRestoredFromDrive(restoredBucketIds)
@@ -1151,6 +1331,7 @@ class GoogleDriveSyncManager(
                 gitHubSummariesCount = gitHubSummariesCount,
                 geminiChatCount = geminiChatCount,
                 appUsageDaysCount = appUsageDaysCount,
+                documentsCount = documentsCount,
                 syncedAt = now,
             )
         }
@@ -1209,6 +1390,10 @@ class GoogleDriveSyncManager(
         return runCatching { json.decodeFromString<List<DailyAppUsageEntity>>(text) }.getOrDefault(emptyList())
     }
 
+    private fun decodeDocumentsPayload(text: String): DocumentsSyncPayload {
+        return runCatching { json.decodeFromString<DocumentsSyncPayload>(text) }.getOrDefault(DocumentsSyncPayload())
+    }
+
     private fun decodeTombstonesPayload(text: String): SyncTombstonesPayload {
         return runCatching { json.decodeFromString<SyncTombstonesPayload>(text) }
             .getOrDefault(SyncTombstonesPayload())
@@ -1249,6 +1434,8 @@ class GoogleDriveSyncManager(
         is GitHubDailySummaryEntity -> item.id
         is GeminiChatMessageEntity -> item.id
         is DailyAppUsageEntity -> item.id
+        is DocumentFolderEntity -> item.id
+        is VaultDocumentEntity -> item.id
         else -> item.hashCode().toString()
     }
 
@@ -1456,5 +1643,325 @@ class GoogleDriveSyncManager(
         return runCatching {
             json.parseToJsonElement(raw).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
         }.getOrNull() ?: raw.ifBlank { "Unknown Drive API error" }
+    }
+
+    // --- DOCUMENT VAULT FOLDER-PRESERVING DRIVE HELPERS ---
+
+    private fun escapeDriveQuery(value: String): String =
+        value.replace("\\", "\\\\").replace("'", "\\'")
+
+    private fun ensureChildFolder(
+        accessToken: String,
+        parentFolderId: String,
+        folderName: String,
+    ): String {
+        val query = "'$parentFolderId' in parents and name = '${escapeDriveQuery(folderName)}' and mimeType = '$DRIVE_FOLDER_MIME' and trashed = false"
+        val searchUrl = URL(
+            "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name)&spaces=drive",
+        )
+        val searchResp = executeGet(searchUrl, accessToken)
+        val existingId = runCatching {
+            json.parseToJsonElement(searchResp).jsonObject["files"]
+                ?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        if (!existingId.isNullOrBlank()) return existingId
+
+        val createUrl = URL("https://www.googleapis.com/drive/v3/files?fields=id")
+        val metadataJson = buildJsonObject {
+            put("name", folderName)
+            put("mimeType", DRIVE_FOLDER_MIME)
+            put("parents", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.JsonPrimitive(parentFolderId))
+            })
+        }.toString()
+        val createResp = executeJsonRequest(createUrl, "POST", accessToken, metadataJson)
+        return json.parseToJsonElement(createResp).jsonObject["id"]?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Could not create Drive folder \"$folderName\".")
+    }
+
+    private fun listChildItems(
+        accessToken: String,
+        parentFolderId: String,
+    ): List<RemoteDriveFile> {
+        val query = "'$parentFolderId' in parents and trashed = false"
+        val url = URL(
+            "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id,name,mimeType,md5Checksum)&pageSize=200",
+        )
+        val resp = executeGet(url, accessToken)
+        val files = runCatching {
+            json.parseToJsonElement(resp).jsonObject["files"]?.jsonArray
+        }.getOrNull() ?: return emptyList()
+
+        return files.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val md5 = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull
+            val mime = obj["mimeType"]?.jsonPrimitive?.contentOrNull
+            RemoteDriveFile(id = id, name = name, md5Checksum = md5, mimeType = mime)
+        }
+    }
+
+    private fun upsertBinaryFile(
+        accessToken: String,
+        parentFolderId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        knownExistingId: String? = null,
+    ): RemoteDriveFile {
+        if (!knownExistingId.isNullOrBlank()) {
+            val url = URL("https://www.googleapis.com/upload/drive/v3/files/$knownExistingId?uploadType=media&fields=id,name,md5Checksum")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "PATCH"
+                connectTimeout = 20_000
+                readTimeout = 45_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Content-Type", mimeType)
+            }
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                throw IllegalStateException("Google Drive file update failed ($code): ${extractDriveError(resp)}")
+            }
+            val obj = json.parseToJsonElement(resp).jsonObject
+            return RemoteDriveFile(
+                id = obj["id"]?.jsonPrimitive?.contentOrNull ?: knownExistingId,
+                name = obj["name"]?.jsonPrimitive?.contentOrNull ?: fileName,
+                md5Checksum = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull,
+                mimeType = mimeType,
+            )
+        }
+
+        val boundary = "remainderr_bin_${UUID.randomUUID()}"
+        val metadata = buildJsonObject {
+            put("name", fileName)
+            put("parents", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.JsonPrimitive(parentFolderId))
+            })
+            put("mimeType", mimeType)
+        }.toString()
+
+        val preamble = buildString {
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+            append(metadata).append("\r\n")
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: ").append(mimeType).append("\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        val epilogue = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+
+        val url = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+        }
+        conn.outputStream.use { out ->
+            out.write(preamble)
+            out.write(bytes)
+            out.write(epilogue)
+        }
+        val code = conn.responseCode
+        val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        if (code !in 200..299) {
+            throw IllegalStateException("Google Drive file upload failed ($code): ${extractDriveError(resp)}")
+        }
+        val obj = json.parseToJsonElement(resp).jsonObject
+        val uploadedId = obj["id"]?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Google Drive upload succeeded without file ID.")
+        return RemoteDriveFile(
+            id = uploadedId,
+            name = obj["name"]?.jsonPrimitive?.contentOrNull ?: fileName,
+            md5Checksum = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull,
+            mimeType = mimeType,
+        )
+    }
+
+    private fun downloadBinaryFile(accessToken: String, fileId: String): ByteArray {
+        val url = URL("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        val code = conn.responseCode
+        val bytes = if (code in 200..299) {
+            conn.inputStream.use { it.readBytes() }
+        } else {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            throw IllegalStateException("Google Drive download failed ($code): ${extractDriveError(err)}")
+        }
+        conn.disconnect()
+        return bytes
+    }
+
+    private fun trashDriveFile(accessToken: String, fileId: String) {
+        val url = URL("https://www.googleapis.com/drive/v3/files/$fileId")
+        val payload = buildJsonObject { put("trashed", true) }.toString()
+        executeJsonRequest(url, "PATCH", accessToken, payload)
+    }
+
+    private fun findRemoteFolderByPath(
+        accessToken: String,
+        docsRootDriveId: String,
+        segments: List<String>,
+    ): String? {
+        if (segments.isEmpty()) return null
+        var currentParent = docsRootDriveId
+        for (segment in segments) {
+            val query = "'$currentParent' in parents and name = '${escapeDriveQuery(segment)}' and mimeType = '$DRIVE_FOLDER_MIME' and trashed = false"
+            val url = URL(
+                "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(query, "UTF-8")}&fields=files(id)&spaces=drive",
+            )
+            val resp = executeGet(url, accessToken)
+            val foundId = runCatching {
+                json.parseToJsonElement(resp).jsonObject["files"]
+                    ?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+            }.getOrNull() ?: return null
+            currentParent = foundId
+        }
+        return currentParent
+    }
+
+    private fun folderDepth(folderId: String, byId: Map<String, DocumentFolderEntity>): Int {
+        var depth = 0
+        var cur: String? = folderId
+        val seen = mutableSetOf<String>()
+        while (cur != null && seen.add(cur)) {
+            depth++
+            cur = byId[cur]?.parentId
+        }
+        return depth
+    }
+
+    private fun folderPathSegments(folderId: String, byId: Map<String, DocumentFolderEntity>): List<String> {
+        val segments = mutableListOf<String>()
+        var cur: String? = folderId
+        val seen = mutableSetOf<String>()
+        while (cur != null && seen.add(cur)) {
+            val f = byId[cur] ?: break
+            segments.add(0, f.name)
+            cur = f.parentId
+        }
+        return segments
+    }
+
+    private fun buildFolderPathKeys(folders: List<DocumentFolderEntity>): Set<String> {
+        val byId = folders.associateBy { it.id }
+        return folders.map { folder ->
+            folderPathSegments(folder.id, byId).joinToString("/") { it.lowercase() }
+        }.toSet()
+    }
+
+    private suspend fun syncDocumentsFolderTreeAndFiles(
+        accessToken: String,
+        syncFolderId: String,
+        folders: List<DocumentFolderEntity>,
+        documents: List<VaultDocumentEntity>,
+        downloadMissingFromRemote: Boolean,
+    ): List<VaultDocumentEntity> {
+        val docsRootDriveId = ensureChildFolder(accessToken, syncFolderId, DOCS_ROOT_FOLDER_NAME)
+        val folderById = folders.associateBy { it.id }
+        val driveIdByLocalFolderId = mutableMapOf<String, String>()
+
+        // Order topologically by depth so parents are always created in Drive before children
+        val orderedFolders = folders.sortedWith(
+            compareBy<DocumentFolderEntity> { folderDepth(it.id, folderById) }
+                .thenBy { it.name.lowercase() },
+        )
+        for (folder in orderedFolders) {
+            val parentDriveId = folder.parentId
+                ?.let { driveIdByLocalFolderId[it] }
+                ?: docsRootDriveId
+            driveIdByLocalFolderId[folder.id] = ensureChildFolder(accessToken, parentDriveId, folder.name)
+        }
+
+        val remoteChildrenCache = mutableMapOf<String, MutableList<RemoteDriveFile>>()
+        fun childrenIn(driveFolderId: String): MutableList<RemoteDriveFile> {
+            return remoteChildrenCache.getOrPut(driveFolderId) {
+                listChildItems(accessToken, driveFolderId)
+                    .filter { it.mimeType != DRIVE_FOLDER_MIME }
+                    .toMutableList()
+            }
+        }
+
+        return documents.map { doc ->
+            val targetDriveFolderId = doc.folderId
+                ?.let { driveIdByLocalFolderId[it] }
+                ?: docsRootDriveId
+            val children = childrenIn(targetDriveFolderId)
+            val matchById = doc.driveFileId.takeIf { it.isNotBlank() }?.let { id ->
+                children.firstOrNull { it.id == id }
+            }
+            val matchByName = children.firstOrNull { it.name == doc.fileName }
+            val existingRemote = matchById ?: matchByName
+
+            val localFile = java.io.File(doc.localPath)
+            if (localFile.exists() && localFile.length() > 0L) {
+                val localBytes = localFile.readBytes()
+                val localMd5 = doc.fileMd5.ifBlank { DocumentVaultStore.md5Hex(localBytes) }
+                if (existingRemote != null && existingRemote.md5Checksum?.equals(localMd5, ignoreCase = true) == true) {
+                    doc.copy(
+                        fileMd5 = localMd5,
+                        driveFileId = existingRemote.id,
+                    )
+                } else {
+                    val uploaded = upsertBinaryFile(
+                        accessToken = accessToken,
+                        parentFolderId = targetDriveFolderId,
+                        fileName = doc.fileName,
+                        mimeType = doc.mimeType,
+                        bytes = localBytes,
+                        knownExistingId = existingRemote?.id,
+                    )
+                    if (doc.driveFileId.isNotBlank() && doc.driveFileId != uploaded.id) {
+                        // Document moved to a different Drive folder: remove old copy cleanly
+                        runCatching { trashDriveFile(accessToken, doc.driveFileId) }
+                    }
+                    children.removeAll { it.id == uploaded.id || it.name == doc.fileName }
+                    children.add(uploaded)
+                    doc.copy(
+                        fileMd5 = uploaded.md5Checksum ?: localMd5,
+                        driveFileId = uploaded.id,
+                    )
+                }
+            } else if (downloadMissingFromRemote) {
+                val downloadId = existingRemote?.id ?: doc.driveFileId.takeIf { it.isNotBlank() }
+                if (downloadId != null) {
+                    val downloaded = runCatching { downloadBinaryFile(accessToken, downloadId) }.getOrNull()
+                    if (downloaded != null && downloaded.isNotEmpty()) {
+                        val (savedPath, savedMd5) = repository.documentVaultStore.saveDownloadedBytes(
+                            docId = doc.id,
+                            preferredFileName = doc.fileName,
+                            bytes = downloaded,
+                        )
+                        doc.copy(
+                            localPath = savedPath,
+                            fileMd5 = savedMd5,
+                            compressedSizeBytes = downloaded.size.toLong(),
+                            driveFileId = downloadId,
+                        )
+                    } else {
+                        doc
+                    }
+                } else {
+                    doc
+                }
+            } else {
+                doc
+            }
+        }
     }
 }

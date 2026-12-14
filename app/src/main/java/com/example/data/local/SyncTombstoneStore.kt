@@ -45,6 +45,8 @@ class SyncTombstoneStore(context: Context) {
         const val BUCKET_GITHUB_SUMMARIES = "github_summaries"
         const val BUCKET_GEMINI_CHAT_MESSAGES = "gemini_chat_messages"
         const val BUCKET_GEMINI_CHAT_CATEGORIES = "gemini_chat_categories"
+        const val BUCKET_DOCUMENT_FOLDERS = "document_folders"
+        const val BUCKET_VAULT_DOCUMENTS = "vault_documents"
 
         private val ALWAYS_RECORD_REVIVAL_BUCKETS = setOf(
             BUCKET_NOTE_CATEGORIES,

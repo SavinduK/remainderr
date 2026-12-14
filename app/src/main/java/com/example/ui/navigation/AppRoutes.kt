@@ -36,4 +36,5 @@ import kotlinx.serialization.Serializable
 @Serializable object GeminiChatRoute
 @Serializable object PasswordsRoute
 @Serializable object AppUsageRoute
+@Serializable object DocumentsRoute
 

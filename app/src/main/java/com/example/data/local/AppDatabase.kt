@@ -33,8 +33,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GitHubDailySummaryEntity::class,
         GeminiChatMessageEntity::class,
         DailyAppUsageEntity::class,
+        DocumentFolderEntity::class,
+        VaultDocumentEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -62,6 +64,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gitHubDailySummaryDao(): GitHubDailySummaryDao
     abstract fun geminiChatMessageDao(): GeminiChatMessageDao
     abstract fun dailyAppUsageDao(): DailyAppUsageDao
+    abstract fun documentFolderDao(): DocumentFolderDao
+    abstract fun vaultDocumentDao(): VaultDocumentDao
 
     companion object {
         @Volatile
@@ -399,6 +403,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `document_folders` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `parentId` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_documents` (
+                        `id` TEXT NOT NULL,
+                        `folderId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `localPath` TEXT NOT NULL,
+                        `originalSizeBytes` INTEGER NOT NULL,
+                        `compressedSizeBytes` INTEGER NOT NULL,
+                        `pageCount` INTEGER NOT NULL,
+                        `fileMd5` TEXT NOT NULL,
+                        `driveFileId` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -420,6 +461,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
+                        MIGRATION_14_15,
                     )
                     .build()
                     .also { INSTANCE = it }
