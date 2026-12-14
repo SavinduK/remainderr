@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Patterns
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.ExamResultEntity
@@ -86,6 +87,7 @@ data class DriveSyncSummary(
     val emailSummariesCount: Int = 0,
     val gitHubSummariesCount: Int = 0,
     val geminiChatCount: Int = 0,
+    val appUsageDaysCount: Int = 0,
     val uploadedFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
     val syncedAt: Long,
@@ -118,6 +120,7 @@ class GoogleDriveSyncManager(
         private const val FILE_EMAIL_SUMMARIES = "email_summaries.json"
         private const val FILE_GITHUB_SUMMARIES = "github_summaries.json"
         private const val FILE_GEMINI_CHAT_SUMMARIES = "gemini_chat_summaries.json"
+        private const val FILE_APP_USAGE = "daily_app_usage.json"
         private const val FILE_TOMBSTONES = "sync_tombstones.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
@@ -752,6 +755,45 @@ class GoogleDriveSyncManager(
                     localGeminiChat
                 }
 
+            // 10. Daily App Usage History
+            if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
+                runCatching { repository.recordUsageFromDevice() }
+            }
+            val localAppUsage = repository.getDailyAppUsageOnce()
+            val mergedAppUsage: List<DailyAppUsageEntity> =
+                if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
+                    val localAppUsageJson = json.encodeToString(localAppUsage)
+                    val remoteAppUsageFile = remoteFiles[FILE_APP_USAGE]
+                    if (isRemoteUnchanged(FILE_APP_USAGE, remoteAppUsageFile) &&
+                        remoteAppUsageFile?.md5Checksum?.equals(md5Hex(localAppUsageJson), ignoreCase = true) == true
+                    ) {
+                        updatedHashes[FILE_APP_USAGE] = remoteAppUsageFile.md5Checksum!!
+                        skippedFiles++
+                        localAppUsage
+                    } else {
+                        val remoteAppUsageText = remoteAppUsageFile?.let { readFileTextById(accessToken, it.id) }
+                        val remoteAppUsage = remoteAppUsageText?.let { decodeDailyAppUsage(it) }.orEmpty()
+                        val merged = mergeById(localAppUsage, remoteAppUsage) { a, b ->
+                            when {
+                                b.durationMillis > a.durationMillis -> b
+                                a.durationMillis > b.durationMillis -> a
+                                b.updatedAt > a.updatedAt -> b
+                                else -> a
+                            }
+                        }.sortedWith(compareByDescending<DailyAppUsageEntity> { it.dayIso }.thenByDescending { it.durationMillis })
+                        repository.replaceDailyAppUsage(merged)
+                        uploadIfNeeded(
+                            FILE_APP_USAGE,
+                            remoteAppUsageFile,
+                            json.encodeToString(merged),
+                            remoteAppUsageText,
+                        )
+                        merged
+                    }
+                } else {
+                    localAppUsage
+                }
+
             if (mergedTombstones.deletions.isNotEmpty() ||
                 mergedTombstones.revivals.isNotEmpty() ||
                 remoteTombstonesFile != null
@@ -793,6 +835,7 @@ class GoogleDriveSyncManager(
                 emailSummariesCount = mergedEmailSummaries.size,
                 gitHubSummariesCount = mergedGitHubSummaries.size,
                 geminiChatCount = mergedGeminiChat.size,
+                appUsageDaysCount = mergedAppUsage.map { it.dayIso }.distinct().size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -830,9 +873,13 @@ class GoogleDriveSyncManager(
             val yearConfigs = repository.getExamYearConfigsOnce()
             val summaries = repository.getAcademicSummariesOnce()
             val emailSummaries = repository.getEmailBatchSummariesOnce()
+            if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
+                runCatching { repository.recordUsageFromDevice() }
+            }
             val gitHubSummaries = repository.getGitHubDailySummariesOnce()
             val geminiChatMessages = repository.getGeminiChatMessagesOnce()
             val geminiChatCategories = secureConfigStore.getChatCategories()
+            val appUsageRecords = repository.getDailyAppUsageOnce()
 
             val payloads = buildList {
                 if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
@@ -875,6 +922,9 @@ class GoogleDriveSyncManager(
                             GeminiChatSyncPayload(messages = geminiChatMessages, categories = geminiChatCategories),
                         ),
                     )
+                }
+                if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
+                    add(FILE_APP_USAGE to json.encodeToString(appUsageRecords))
                 }
             }
 
@@ -939,6 +989,7 @@ class GoogleDriveSyncManager(
                 emailSummariesCount = emailSummaries.size,
                 gitHubSummariesCount = gitHubSummaries.size,
                 geminiChatCount = geminiChatMessages.size,
+                appUsageDaysCount = appUsageRecords.map { it.dayIso }.distinct().size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -978,10 +1029,11 @@ class GoogleDriveSyncManager(
             val emailSummariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES, FILE_EMAIL_SUMMARIES)
             val gitHubSummariesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES, FILE_GITHUB_SUMMARIES)
             val geminiChatText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GEMINI_CHAT, FILE_GEMINI_CHAT_SUMMARIES)
+            val appUsageText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_APP_USAGE, FILE_APP_USAGE)
 
             if (notesText == null && tasksText == null && txsText == null && passwordsText == null &&
                 examsText == null && summariesText == null && emailSummariesText == null &&
-                gitHubSummariesText == null && geminiChatText == null
+                gitHubSummariesText == null && geminiChatText == null && appUsageText == null
             ) {
                 throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
@@ -995,6 +1047,7 @@ class GoogleDriveSyncManager(
             var emailSummariesCount = repository.getEmailBatchSummariesOnce().size
             var gitHubSummariesCount = repository.getGitHubDailySummariesOnce().size
             var geminiChatCount = repository.getGeminiChatMessagesOnce().size
+            var appUsageDaysCount = repository.getDailyAppUsageOnce().map { it.dayIso }.distinct().size
 
             val restoredBucketIds = linkedMapOf<String, Collection<String>>()
 
@@ -1071,6 +1124,11 @@ class GoogleDriveSyncManager(
                 restoredBucketIds[SyncTombstoneStore.BUCKET_GEMINI_CHAT_CATEGORIES] =
                     payload.categories.map { c -> SyncTombstoneStore.normalizeCategoryKey(c) }
             }
+            appUsageText?.let {
+                val usageRecords = decodeDailyAppUsage(it)
+                repository.replaceDailyAppUsage(usageRecords)
+                appUsageDaysCount = usageRecords.map { u -> u.dayIso }.distinct().size
+            }
 
             if (restoredBucketIds.isNotEmpty()) {
                 tombstoneStore.markRestoredFromDrive(restoredBucketIds)
@@ -1092,6 +1150,7 @@ class GoogleDriveSyncManager(
                 emailSummariesCount = emailSummariesCount,
                 gitHubSummariesCount = gitHubSummariesCount,
                 geminiChatCount = geminiChatCount,
+                appUsageDaysCount = appUsageDaysCount,
                 syncedAt = now,
             )
         }
@@ -1146,6 +1205,10 @@ class GoogleDriveSyncManager(
         }
     }
 
+    private fun decodeDailyAppUsage(text: String): List<DailyAppUsageEntity> {
+        return runCatching { json.decodeFromString<List<DailyAppUsageEntity>>(text) }.getOrDefault(emptyList())
+    }
+
     private fun decodeTombstonesPayload(text: String): SyncTombstonesPayload {
         return runCatching { json.decodeFromString<SyncTombstonesPayload>(text) }
             .getOrDefault(SyncTombstonesPayload())
@@ -1185,6 +1248,7 @@ class GoogleDriveSyncManager(
         is EmailBatchSummaryEntity -> item.id
         is GitHubDailySummaryEntity -> item.id
         is GeminiChatMessageEntity -> item.id
+        is DailyAppUsageEntity -> item.id
         else -> item.hashCode().toString()
     }
 

@@ -570,3 +570,28 @@ interface GeminiChatMessageDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface DailyAppUsageDao {
+    @Query("SELECT * FROM daily_app_usage ORDER BY dayIso DESC, durationMillis DESC")
+    fun observeAll(): Flow<List<DailyAppUsageEntity>>
+
+    @Query("SELECT * FROM daily_app_usage WHERE dayIso = :dayIso ORDER BY durationMillis DESC")
+    fun observeByDay(dayIso: String): Flow<List<DailyAppUsageEntity>>
+
+    @Query("SELECT * FROM daily_app_usage ORDER BY dayIso DESC, durationMillis DESC")
+    suspend fun getAllOnce(): List<DailyAppUsageEntity>
+
+    @Query("SELECT * FROM daily_app_usage WHERE dayIso = :dayIso ORDER BY durationMillis DESC")
+    suspend fun getByDayOnce(dayIso: String): List<DailyAppUsageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<DailyAppUsageEntity>)
+
+    @Query("DELETE FROM daily_app_usage WHERE dayIso = :dayIso")
+    suspend fun deleteByDay(dayIso: String)
+
+    @Query("DELETE FROM daily_app_usage")
+    suspend fun deleteAll()
+}
+
+

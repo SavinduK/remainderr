@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.cos
@@ -28,9 +29,19 @@ data class AppUsageItem(
     val appName: String,
     val durationMillis: Long,
     val colorInt: Int,
+    val sessionCount: Int = 0,
 )
 
 data class AppUsageSnapshot(
+    val hasPermission: Boolean = false,
+    val totalMillis: Long = 0L,
+    val items: List<AppUsageItem> = emptyList(),
+    val topSlicesForChart: List<AppUsageItem> = emptyList(),
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+)
+
+data class DailyAppUsageResult(
+    val dayIso: String,
     val hasPermission: Boolean = false,
     val totalMillis: Long = 0L,
     val items: List<AppUsageItem> = emptyList(),
@@ -52,6 +63,13 @@ object AppUsageStatsHelper {
     )
 
     private val OTHER_SLICE_COLOR = Color.parseColor("#64748B")
+    private const val PRE_MIDNIGHT_LOOKBACK_MILLIS = 12L * 60L * 60L * 1000L
+    private const val MAX_UNCLOSED_LIVE_SESSION_MILLIS = 4L * 60L * 60L * 1000L
+    private const val MAX_UNCLOSED_PAST_SESSION_MILLIS = 30L * 60L * 1000L
+    private const val MIN_DISPLAY_DURATION_MILLIS = 1_000L
+    private const val EVENT_KEYGUARD_SHOWN = 17
+    private const val EVENT_MOVE_TO_FOREGROUND = 1
+    private const val EVENT_MOVE_TO_BACKGROUND = 2
 
     fun hasUsageStatsPermission(context: Context): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
@@ -106,66 +124,255 @@ object AppUsageStatsHelper {
         }
     }
 
+    fun formatDurationDetailed(millis: Long): String {
+        if (millis <= 0L) return "0m"
+        val totalSeconds = millis / 1000L
+        if (totalSeconds < 60L) return "${totalSeconds}s"
+        val totalMinutes = totalSeconds / 60L
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        val secs = totalSeconds % 60L
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+            hours > 0 -> "${hours}h"
+            totalMinutes < 5L && secs > 0L -> "${mins}m ${secs}s"
+            else -> "${mins}m"
+        }
+    }
+
+    fun colorForIndex(index: Int): Int = CHART_COLORS[index % CHART_COLORS.size]
+
+    fun colorForPackage(packageName: String): Int {
+        val idx = (packageName.hashCode() and Int.MAX_VALUE) % CHART_COLORS.size
+        return CHART_COLORS[idx]
+    }
+
+    fun buildTopSlices(items: List<AppUsageItem>, maxSlices: Int = 5): List<AppUsageItem> {
+        if (items.size <= maxSlices) return items
+        val top = items.take(maxSlices)
+        val otherMillis = items.drop(maxSlices).sumOf { it.durationMillis }
+        val otherSessions = items.drop(maxSlices).sumOf { it.sessionCount }
+        return if (otherMillis > 0L) {
+            top + AppUsageItem(
+                packageName = "_other_",
+                appName = "Other",
+                durationMillis = otherMillis,
+                colorInt = OTHER_SLICE_COLOR,
+                sessionCount = otherSessions,
+            )
+        } else {
+            top
+        }
+    }
+
     fun loadTodayAppUsage(context: Context): AppUsageSnapshot {
-        val nowMillis = System.currentTimeMillis()
+        val today = LocalDate.now(ZoneId.systemDefault())
+        val result = loadAppUsageForDate(context, today)
+        return AppUsageSnapshot(
+            hasPermission = result.hasPermission,
+            totalMillis = result.totalMillis,
+            items = result.items,
+            topSlicesForChart = result.topSlicesForChart,
+            updatedAtMillis = result.updatedAtMillis,
+        )
+    }
+
+    fun loadRecentDaysUsage(
+        context: Context,
+        daysBack: Int = 7,
+    ): Map<LocalDate, DailyAppUsageResult> {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val clampedDays = daysBack.coerceIn(1, 14)
+        val results = linkedMapOf<LocalDate, DailyAppUsageResult>()
         if (!hasUsageStatsPermission(context)) {
-            return AppUsageSnapshot(
+            return results
+        }
+        for (offset in 0 until clampedDays) {
+            val targetDate = today.minusDays(offset.toLong())
+            results[targetDate] = loadAppUsageForDate(context, targetDate)
+        }
+        return results
+    }
+
+    /**
+     * Improved daily usage calculator for any target [LocalDate]:
+     * 1. Queries UsageEvents starting 12 hours before midnight so apps opened before
+     *    00:00 and closed after midnight are accurately clamped to [dayStartMillis, dayEndMillis].
+     * 2. Tracks active Activity components per package so multi-activity transitions inside the
+     *    same app never prematurely drop foreground time, while still clamping overlapping periods.
+     * 3. Closes all open foreground sessions on SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN, or
+     *    DEVICE_SHUTDOWN, and caps unclosed tail sessions conservatively.
+     * 4. Counts distinct app foreground sessions (opens) per app within the target day.
+     * 5. Falls back to UsageStatsManager.queryUsageStats(INTERVAL_DAILY) for older dates when
+     *    detailed UsageEvents are unavailable on the device.
+     */
+    fun loadAppUsageForDate(
+        context: Context,
+        date: LocalDate,
+    ): DailyAppUsageResult {
+        val nowMillis = System.currentTimeMillis()
+        val dayIso = date.toString()
+        if (!hasUsageStatsPermission(context)) {
+            return DailyAppUsageResult(
+                dayIso = dayIso,
                 hasPermission = false,
                 updatedAtMillis = nowMillis,
             )
         }
 
-        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return AppUsageSnapshot(hasPermission = true, updatedAtMillis = nowMillis)
-
         val zone = ZoneId.systemDefault()
-        val startOfDayMillis = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
+        val today = LocalDate.now(zone)
+        if (date.isAfter(today)) {
+            return DailyAppUsageResult(
+                dayIso = dayIso,
+                hasPermission = true,
+                updatedAtMillis = nowMillis,
+            )
+        }
 
-        val activeStartByPkg = mutableMapOf<String, Long>()
+        val dayStartMillis = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val nextDayStartMillis = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val isToday = date == today
+        val dayEndMillis = if (isToday) {
+            nowMillis.coerceAtLeast(dayStartMillis)
+        } else {
+            nextDayStartMillis.coerceAtMost(nowMillis)
+        }
+        if (dayEndMillis <= dayStartMillis) {
+            return DailyAppUsageResult(
+                dayIso = dayIso,
+                hasPermission = true,
+                updatedAtMillis = nowMillis,
+            )
+        }
+
+        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return DailyAppUsageResult(
+                dayIso = dayIso,
+                hasPermission = true,
+                updatedAtMillis = nowMillis,
+            )
+
+        val queryStartMillis = (dayStartMillis - PRE_MIDNIGHT_LOOKBACK_MILLIS).coerceAtLeast(0L)
         val totalsByPkg = mutableMapOf<String, Long>()
+        val sessionsByPkg = mutableMapOf<String, Int>()
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        val activeComponentsByPkg = mutableMapOf<String, MutableSet<String>>()
+        val countedPreMidnightCrossOver = mutableSetOf<String>()
+
+        fun closePackageSession(pkg: String, rawEndTs: Long) {
+            val startTs = activeStartByPkg.remove(pkg) ?: return
+            activeComponentsByPkg.remove(pkg)
+            val clampedStart = maxOf(startTs, dayStartMillis)
+            val clampedEnd = minOf(rawEndTs, dayEndMillis)
+            val delta = clampedEnd - clampedStart
+            if (delta > 0L) {
+                totalsByPkg[pkg] = (totalsByPkg[pkg] ?: 0L) + delta
+                if (startTs < dayStartMillis && countedPreMidnightCrossOver.add(pkg)) {
+                    sessionsByPkg[pkg] = (sessionsByPkg[pkg] ?: 0) + 1
+                }
+            }
+        }
 
         val events = runCatching {
-            usageStatsManager.queryEvents(startOfDayMillis, nowMillis)
+            usageStatsManager.queryEvents(queryStartMillis, dayEndMillis)
         }.getOrNull()
 
+        var anyEventsProcessed = false
         if (events != null) {
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                val pkg = event.packageName ?: continue
+                anyEventsProcessed = true
+                val pkg = event.packageName
+                val ts = event.timeStamp
+                val componentKey = event.className?.takeIf { it.isNotBlank() } ?: "_root_"
+
                 when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        activeStartByPkg.putIfAbsent(pkg, event.timeStamp)
+                    UsageEvents.Event.ACTIVITY_RESUMED,
+                    EVENT_MOVE_TO_FOREGROUND,
+                    -> {
+                        if (pkg.isNullOrBlank()) continue
+                        val activeComponents = activeComponentsByPkg.getOrPut(pkg) { mutableSetOf() }
+                        val wasInactive = activeComponents.isEmpty() && !activeStartByPkg.containsKey(pkg)
+                        activeComponents.add(componentKey)
+                        if (wasInactive) {
+                            activeStartByPkg[pkg] = ts
+                            if (ts in dayStartMillis..dayEndMillis) {
+                                sessionsByPkg[pkg] = (sessionsByPkg[pkg] ?: 0) + 1
+                            }
+                        }
                     }
+
                     UsageEvents.Event.ACTIVITY_PAUSED,
+                    EVENT_MOVE_TO_BACKGROUND,
                     UsageEvents.Event.ACTIVITY_STOPPED,
                     -> {
-                        val start = activeStartByPkg.remove(pkg)
-                        if (start != null) {
-                            val delta = (event.timeStamp - start).coerceAtLeast(0L)
-                            if (delta > 0L) {
-                                totalsByPkg[pkg] = (totalsByPkg[pkg] ?: 0L) + delta
+                        if (pkg.isNullOrBlank()) continue
+                        val activeComponents = activeComponentsByPkg[pkg]
+                        if (activeComponents != null) {
+                            activeComponents.remove(componentKey)
+                            if (activeComponents.isEmpty()) {
+                                closePackageSession(pkg, ts)
                             }
+                        } else if (activeStartByPkg.containsKey(pkg)) {
+                            closePackageSession(pkg, ts)
                         }
                     }
+
                     UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                     UsageEvents.Event.DEVICE_SHUTDOWN,
+                    EVENT_KEYGUARD_SHOWN,
                     -> {
-                        activeStartByPkg.forEach { (activePkg, start) ->
-                            val delta = (event.timeStamp - start).coerceAtLeast(0L)
-                            if (delta > 0L) {
-                                totalsByPkg[activePkg] = (totalsByPkg[activePkg] ?: 0L) + delta
-                            }
+                        val activePackages = activeStartByPkg.keys.toList()
+                        activePackages.forEach { activePkg ->
+                            closePackageSession(activePkg, ts)
                         }
-                        activeStartByPkg.clear()
                     }
                 }
             }
-            // Close any session still active right now (up to a sensible 4h cap in case pause was missed)
-            activeStartByPkg.forEach { (activePkg, start) ->
-                val delta = (nowMillis - start).coerceIn(0L, 4L * 60L * 60L * 1000L)
-                if (delta > 0L) {
-                    totalsByPkg[activePkg] = (totalsByPkg[activePkg] ?: 0L) + delta
+
+            // Close any session still active at dayEndMillis
+            val remainingPackages = activeStartByPkg.keys.toList()
+            val tailCap = if (isToday) MAX_UNCLOSED_LIVE_SESSION_MILLIS else MAX_UNCLOSED_PAST_SESSION_MILLIS
+            remainingPackages.forEach { activePkg ->
+                val rawStart = activeStartByPkg[activePkg] ?: return@forEach
+                val clampedStart = maxOf(rawStart, dayStartMillis)
+                val boundedEnd = if (rawStart < dayStartMillis && !isToday) {
+                    // Stale pre-midnight session with no subsequent pause event should not inflate the entire next day.
+                    clampedStart
+                } else {
+                    minOf(dayEndMillis, clampedStart + tailCap)
+                }
+                closePackageSession(activePkg, boundedEnd)
+            }
+        }
+
+        // Fallback to bucketed daily UsageStats if UsageEvents produced no data for this day
+        if (totalsByPkg.isEmpty() && !anyEventsProcessed) {
+            val stats = runCatching {
+                usageStatsManager.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY,
+                    dayStartMillis,
+                    dayEndMillis,
+                )
+            }.getOrDefault(emptyList())
+            stats.forEach { stat ->
+                val totalFg = stat.totalTimeInForeground
+                if (totalFg >= MIN_DISPLAY_DURATION_MILLIS) {
+                    val lastUsed = stat.lastTimeUsed
+                    val bucketDate = Instant.ofEpochMilli(stat.firstTimeStamp)
+                        .atZone(zone)
+                        .toLocalDate()
+                    val lastUsedDate = Instant.ofEpochMilli(lastUsed)
+                        .atZone(zone)
+                        .toLocalDate()
+                    if (bucketDate == date || (lastUsed > dayStartMillis && lastUsedDate == date)) {
+                        val pkg = stat.packageName ?: return@forEach
+                        val existing = totalsByPkg[pkg] ?: 0L
+                        totalsByPkg[pkg] = maxOf(existing, totalFg.coerceAtMost(24L * 60L * 60L * 1000L))
+                    }
                 }
             }
         }
@@ -191,52 +398,51 @@ object AppUsageStatsHelper {
 
         val candidateEntries = totalsByPkg.entries
             .filter { (pkg, duration) ->
-                duration >= 1_000L &&
+                duration >= MIN_DISPLAY_DURATION_MILLIS &&
                     pkg !in excludedPackages &&
                     (launcherPackages.isEmpty() || pkg in launcherPackages)
             }
             .ifEmpty {
                 totalsByPkg.entries.filter { (pkg, duration) ->
-                    duration >= 1_000L && pkg !in excludedPackages
+                    duration >= MIN_DISPLAY_DURATION_MILLIS && pkg !in excludedPackages
                 }
             }
             .sortedByDescending { it.value }
 
         val items = candidateEntries.mapIndexed { index, (pkg, duration) ->
             val label = resolveAppLabel(pm, pkg)
+            val count = (sessionsByPkg[pkg] ?: 0).coerceAtLeast(if (duration > 0L) 1 else 0)
             AppUsageItem(
                 packageName = pkg,
                 appName = label,
                 durationMillis = duration,
-                colorInt = CHART_COLORS[index % CHART_COLORS.size],
+                colorInt = colorForIndex(index),
+                sessionCount = count,
             )
         }
 
         val totalMillis = items.sumOf { it.durationMillis }
-        val topSlices = if (items.size <= 5) {
-            items
-        } else {
-            val top5 = items.take(5)
-            val otherMillis = items.drop(5).sumOf { it.durationMillis }
-            if (otherMillis > 0L) {
-                top5 + AppUsageItem(
-                    packageName = "_other_",
-                    appName = "Other",
-                    durationMillis = otherMillis,
-                    colorInt = OTHER_SLICE_COLOR,
-                )
-            } else {
-                top5
-            }
-        }
+        val topSlices = buildTopSlices(items)
 
-        return AppUsageSnapshot(
+        return DailyAppUsageResult(
+            dayIso = dayIso,
             hasPermission = true,
             totalMillis = totalMillis,
             items = items,
             topSlicesForChart = topSlices,
             updatedAtMillis = nowMillis,
         )
+    }
+
+    fun resolveAppLabel(context: Context, packageName: String, fallbackName: String = ""): String {
+        val pm = context.packageManager
+        val resolved = runCatching {
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo).toString().trim()
+        }.getOrNull()
+        if (!resolved.isNullOrBlank()) return resolved
+        if (fallbackName.isNotBlank()) return fallbackName
+        return packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
     }
 
     private fun resolveAppLabel(pm: PackageManager, packageName: String): String {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Card
@@ -126,6 +127,12 @@ fun DriveSyncOptionsScreen(
             title = "AI Chat Summaries",
             subtitle = "Focused Gemini chat Q&A and topic categories",
             icon = Icons.Filled.AutoAwesome,
+        ),
+        DriveSyncOptionItem(
+            key = SecureConfigStore.SYNC_KEY_APP_USAGE,
+            title = "Daily App Usage",
+            subtitle = "Recorded daily app screen time & weekly history",
+            icon = Icons.Filled.PieChart,
         ),
     )
 

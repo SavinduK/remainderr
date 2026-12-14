@@ -65,6 +65,7 @@ import com.example.ui.navigation.AddNoteRoute
 import com.example.ui.navigation.AddTaskRoute
 import com.example.ui.navigation.AddTransactionRoute
 import com.example.ui.navigation.AiConfigRoute
+import com.example.ui.navigation.AppUsageRoute
 import com.example.ui.navigation.DiaryRoute
 import com.example.ui.navigation.DriveSyncOptionsRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
@@ -109,6 +110,8 @@ import com.example.ui.tasks.AddTaskScreen
 import com.example.ui.tasks.TasksScreen
 import com.example.ui.tasks.TasksViewModel
 import com.example.ui.theme.RemainderrTheme
+import com.example.ui.tools.AppUsageScreen
+import com.example.ui.tools.AppUsageViewModel
 import com.example.ui.tools.GeminiChatScreen
 import com.example.ui.tools.GeminiChatViewModel
 import com.example.ui.tools.ToolsScreen
@@ -215,6 +218,12 @@ class MainActivity : ComponentActivity() {
                         container.repository,
                         container.secureConfigStore,
                         container.geminiChatManager,
+                    ),
+                )
+                val appUsageViewModel: AppUsageViewModel = viewModel(
+                    factory = AppUsageViewModel.Factory(
+                        applicationContext,
+                        container.repository,
                     ),
                 )
 
@@ -347,6 +356,14 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
+                        AppUsageWidget.DEST_APP_USAGE -> {
+                            navController.navigate(AppUsageRoute) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                            }
+                        }
                         AppUsageWidget.DEST_WIDGET_CUSTOMIZE -> {
                             navController.navigate(WidgetCustomizeRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) {
@@ -416,6 +433,7 @@ class MainActivity : ComponentActivity() {
                                     container.repository.refreshAppUsageWidget()
                                 }
                                 lifecycleScope.launch(Dispatchers.IO) {
+                                    runCatching { container.repository.recordUsageFromDevice() }
                                     runCatching { ScheduledAiCoordinator.runDueRequestsIfNeeded(applicationContext) }
                                 }
                                 examsViewModel.ensureDailyGeminiSummary()
@@ -454,7 +472,8 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<NotificationTrackingRoute>() ||
                     destination.hasRoute<EmailTrackingRoute>() ||
                     destination.hasRoute<GitHubActivityRoute>() ||
-                    destination.hasRoute<ScheduledAiRequestsRoute>()
+                    destination.hasRoute<ScheduledAiRequestsRoute>() ||
+                    destination.hasRoute<AppUsageRoute>()
 
                 val activeTab = when {
                     destination == null || destination.hasRoute<TasksRoute>() -> MainTab.TASKS
@@ -463,6 +482,7 @@ class MainActivity : ComponentActivity() {
                     destination.hasRoute<ToolsRoute>() ||
                         destination.hasRoute<PasswordsRoute>() ||
                         destination.hasRoute<TransactionsRoute>() ||
+                        destination.hasRoute<AppUsageRoute>() ||
                         destination.hasRoute<DiaryRoute>() ||
                         destination.hasRoute<GeminiChatRoute>() ||
                         destination.hasRoute<NotificationTrackingRoute>() ||
@@ -665,11 +685,18 @@ class MainActivity : ComponentActivity() {
                                     onOpenDiary = { navController.navigate(DiaryRoute) },
                                     onOpenPasswords = { navController.navigate(PasswordsRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
+                                    onOpenAppUsage = { navController.navigate(AppUsageRoute) },
                                     onOpenGeminiChat = { navController.navigate(GeminiChatRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
                                     onOpenEmailTracking = { navController.navigate(EmailTrackingRoute) },
                                     onOpenGitHubActivity = { navController.navigate(GitHubActivityRoute) },
                                     onOpenScheduledAi = { navController.navigate(ScheduledAiRequestsRoute) },
+                                )
+                            }
+
+                            composable<AppUsageRoute> {
+                                AppUsageScreen(
+                                    viewModel = appUsageViewModel,
                                 )
                             }
 

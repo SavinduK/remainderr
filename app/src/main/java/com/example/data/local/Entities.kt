@@ -290,3 +290,17 @@ data class GeminiChatMessageEntity(
     }
 }
 
+@Serializable
+@Entity(tableName = "daily_app_usage")
+data class DailyAppUsageEntity(
+    @PrimaryKey val id: String, // "$dayIso|$packageName"
+    val dayIso: String,
+    val packageName: String,
+    val appName: String,
+    val durationMillis: Long,
+    val sessionCount: Int = 0,
+    val colorInt: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+

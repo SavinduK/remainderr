@@ -11,6 +11,7 @@ import com.example.data.local.AcademicUpdateEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CreditCardEntity
+import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.DetectedExamRegistrationEntity
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
@@ -31,6 +32,7 @@ import com.example.data.local.TrackedEmailMessageEntity
 import com.example.data.local.TrackedEmailRuleEntity
 import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
+import com.example.widget.AppUsageStatsHelper
 import com.example.widget.AppUsageWidget
 import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
@@ -956,5 +958,78 @@ class RemainderrRepository(
         val msgs = db.geminiChatMessageDao().getByDayOnce(todayIso)
         return msgs.count { it.role == GeminiChatMessageEntity.ROLE_USER }
     }
+
+    // --- DAILY APP USAGE HISTORY (SYNCED TO GOOGLE DRIVE) ---
+    val dailyAppUsage: Flow<List<DailyAppUsageEntity>> = db.dailyAppUsageDao().observeAll()
+
+    fun observeDailyAppUsageForDay(dayIso: String): Flow<List<DailyAppUsageEntity>> =
+        db.dailyAppUsageDao().observeByDay(dayIso)
+
+    suspend fun getDailyAppUsageOnce(): List<DailyAppUsageEntity> =
+        db.dailyAppUsageDao().getAllOnce()
+
+    suspend fun replaceDailyAppUsage(items: List<DailyAppUsageEntity>) {
+        db.withTransaction {
+            db.dailyAppUsageDao().deleteAll()
+            if (items.isNotEmpty()) {
+                db.dailyAppUsageDao().insertAll(items)
+            }
+        }
+        refreshAppUsageWidget()
+    }
+
+    suspend fun recordUsageFromDevice(daysBack: Int = 7): Boolean = withContext(Dispatchers.IO) {
+        if (!AppUsageStatsHelper.hasUsageStatsPermission(context)) {
+            return@withContext false
+        }
+        val todayIso = LocalDate.now().toString()
+        val computedByDate = AppUsageStatsHelper.loadRecentDaysUsage(context, daysBack = daysBack)
+        if (computedByDate.isEmpty()) return@withContext false
+
+        var anyChanged = false
+        db.withTransaction {
+            computedByDate.forEach { (date, result) ->
+                val dayIso = date.toString()
+                if (result.items.isEmpty() || result.totalMillis <= 0L) return@forEach
+
+                val existingForDay = db.dailyAppUsageDao().getByDayOnce(dayIso)
+                val existingTotal = existingForDay.sumOf { it.durationMillis }
+                val shouldWrite = when {
+                    dayIso == todayIso -> true
+                    existingForDay.isEmpty() -> true
+                    result.totalMillis >= existingTotal -> true
+                    else -> false
+                }
+
+                if (shouldWrite) {
+                    val freshEntities = result.items.map { item ->
+                        DailyAppUsageEntity(
+                            id = "$dayIso|${item.packageName}",
+                            dayIso = dayIso,
+                            packageName = item.packageName,
+                            appName = item.appName,
+                            durationMillis = item.durationMillis,
+                            sessionCount = item.sessionCount,
+                            colorInt = item.colorInt,
+                            updatedAt = result.updatedAtMillis,
+                        )
+                    }
+                    if (dayIso == todayIso || existingForDay.isEmpty() || result.totalMillis > existingTotal) {
+                        db.dailyAppUsageDao().deleteByDay(dayIso)
+                        db.dailyAppUsageDao().insertAll(freshEntities)
+                    } else {
+                        // Equal total on past day: refresh labels/sessions cleanly
+                        db.dailyAppUsageDao().insertAll(freshEntities)
+                    }
+                    anyChanged = true
+                }
+            }
+        }
+        if (anyChanged) {
+            refreshAppUsageWidget()
+        }
+        true
+    }
 }
+
 

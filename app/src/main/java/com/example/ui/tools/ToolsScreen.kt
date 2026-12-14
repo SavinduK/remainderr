@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,6 +50,7 @@ fun ToolsScreen(
     onOpenDiary: () -> Unit,
     onOpenPasswords: () -> Unit,
     onOpenTransactions: () -> Unit,
+    onOpenAppUsage: () -> Unit,
     onOpenGeminiChat: () -> Unit,
     onOpenNotificationTracking: () -> Unit,
     onOpenEmailTracking: () -> Unit,
@@ -114,6 +116,15 @@ fun ToolsScreen(
                 subtitle = "Track expenses, income, and cards",
                 testTag = "nav_transactions",
                 onClick = onOpenTransactions,
+            )
+
+            ToolNavigationCard(
+                icon = Icons.Filled.PieChart,
+                accentColor = palette.taskGreen,
+                title = stringResource(R.string.app_usage_title),
+                subtitle = "Daily usage calculator, history & weekly report",
+                testTag = "nav_app_usage",
+                onClick = onOpenAppUsage,
             )
 
             ToolsSectionLabel(

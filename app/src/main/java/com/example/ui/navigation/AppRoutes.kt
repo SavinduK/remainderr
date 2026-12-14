@@ -35,3 +35,5 @@ import kotlinx.serialization.Serializable
 @Serializable object ScheduledAiRequestsRoute
 @Serializable object GeminiChatRoute
 @Serializable object PasswordsRoute
+@Serializable object AppUsageRoute
+

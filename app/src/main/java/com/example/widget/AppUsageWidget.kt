@@ -56,6 +56,18 @@ class AppUsageWidget : GlanceAppWidget() {
 
     companion object {
         const val DEST_WIDGET_CUSTOMIZE = "widget_customize"
+        const val DEST_APP_USAGE = "app_usage"
+
+        fun buildOpenAppUsageIntent(context: Context): Intent {
+            return Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("remainderr://open/$DEST_APP_USAGE")
+                putExtra(RemainderrWidget.EXTRA_WIDGET_DESTINATION, DEST_APP_USAGE)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        }
 
         fun buildOpenWidgetCustomizeIntent(context: Context): Intent {
             return Intent(context, MainActivity::class.java).apply {
@@ -98,7 +110,7 @@ class AppUsageWidget : GlanceAppWidget() {
         pieBitmap: android.graphics.Bitmap,
     ) {
         val context = LocalContext.current
-        val openSettingsAction = actionStartActivity(buildOpenWidgetCustomizeIntent(context))
+        val openSettingsAction = actionStartActivity(buildOpenAppUsageIntent(context))
         val grantAccessAction = actionStartActivity(AppUsageStatsHelper.buildUsageAccessSettingsIntent(context))
         val dateLabel = "TODAY • ${
             today.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))

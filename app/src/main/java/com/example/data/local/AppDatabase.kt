@@ -32,8 +32,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GitHubCommitEntity::class,
         GitHubDailySummaryEntity::class,
         GeminiChatMessageEntity::class,
+        DailyAppUsageEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -60,6 +61,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gitHubCommitDao(): GitHubCommitDao
     abstract fun gitHubDailySummaryDao(): GitHubDailySummaryDao
     abstract fun geminiChatMessageDao(): GeminiChatMessageDao
+    abstract fun dailyAppUsageDao(): DailyAppUsageDao
 
     companion object {
         @Volatile
@@ -377,6 +379,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_app_usage` (
+                        `id` TEXT NOT NULL,
+                        `dayIso` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `durationMillis` INTEGER NOT NULL,
+                        `sessionCount` INTEGER NOT NULL,
+                        `colorInt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -397,6 +419,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
+                        MIGRATION_13_14,
                     )
                     .build()
                     .also { INSTANCE = it }
