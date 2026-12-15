@@ -137,7 +137,7 @@ fun DriveSyncOptionsScreen(
         ),
         DriveSyncOptionItem(
             key = SecureConfigStore.SYNC_KEY_DOCUMENTS,
-            title = "Document Vault",
+            title = "Documents",
             subtitle = "Valuable docs, payment slips & Drive folder tree",
             icon = Icons.Filled.Description,
         ),

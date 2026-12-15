@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -55,7 +54,6 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
@@ -95,7 +93,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,30 +179,15 @@ fun DocumentsScreen(
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }
-                Column {
-                    Text(
-                        text = state.currentFolderName ?: stringResource(R.string.documents_vault_title),
-                        color = palette.title,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.5).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val usedText = DocumentVaultStore.formatFileSize(state.totalCompressedBytes)
-                    val savedText = if (state.totalSavedBytes > 1024L) {
-                        " • Saved ${DocumentVaultStore.formatFileSize(state.totalSavedBytes)}"
-                    } else {
-                        ""
-                    }
-                    Text(
-                        text = "${state.totalDocumentsCount} ${if (state.totalDocumentsCount == 1) "file" else "files"} • $usedText$savedText",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = state.currentFolderName ?: stringResource(R.string.documents_vault_title),
+                    color = palette.title,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.5).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             Row(
@@ -229,31 +211,24 @@ fun DocumentsScreen(
                     )
                 }
 
-                Button(
+                IconButton(
                     onClick = {
                         filePickerLauncher.launch(DocumentVaultStore.SUPPORTED_MIME_TYPES)
                     },
                     enabled = !state.isImporting,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = Color.White,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (!state.isImporting) palette.accent else palette.accent.copy(alpha = 0.5f),
+                        )
                         .testTag("upload_document_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.UploadFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Upload",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        contentDescription = "Upload documents",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
@@ -271,7 +246,7 @@ fun DocumentsScreen(
             item {
                 val isRoot = state.currentFolderId == null
                 BreadcrumbChip(
-                    label = "Vault",
+                    label = stringResource(R.string.documents_vault_title),
                     isRoot = true,
                     isSelected = isRoot,
                     onClick = { viewModel.openFolder(null) },
@@ -294,64 +269,6 @@ fun DocumentsScreen(
                         onClick = { viewModel.openFolder(folder.id) },
                         testTag = "breadcrumb_${folder.id}",
                     )
-                }
-            }
-        }
-
-        // Search box
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.card)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 40.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = null,
-                    tint = palette.subtext,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (state.searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search folders, payment slips, PDFs...",
-                            color = palette.subtext,
-                            fontSize = 14.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = state.searchQuery,
-                        onValueChange = viewModel::updateSearchQuery,
-                        singleLine = true,
-                        textStyle = TextStyle(color = palette.title, fontSize = 14.sp),
-                        cursorBrush = SolidColor(palette.accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("documents_search_input"),
-                    )
-                }
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { viewModel.updateSearchQuery("") },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Clear search",
-                            tint = palette.subtext,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
         }

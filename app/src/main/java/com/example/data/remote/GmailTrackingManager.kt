@@ -222,16 +222,10 @@ class GmailTrackingManager(
                 .map { it.emailAddress.trim().lowercase(Locale.US) }
                 .toSet()
 
-            val enabledEmails = if (enabledRuleEmails.isNotEmpty()) {
+            val fallbackEmails = if (enabledRuleEmails.isNotEmpty()) {
                 enabledRuleEmails
             } else {
                 enabledSignedInEmails
-            }
-
-            if (enabledEmails.isEmpty()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Sign in with and enable at least one Gmail account first."),
-                )
             }
 
             if (!secureConfigStore.isEmailDailyV2Migrated()) {
@@ -239,57 +233,40 @@ class GmailTrackingManager(
                 secureConfigStore.setEmailDailyV2Migrated(true)
             }
 
-            val allStored = repository.getTrackedEmailsOnce()
-            val matchingEmails = allStored.filter { mail ->
-                val ruleMatch = mail.ruleEmail.lowercase(Locale.US) in enabledEmails
-                val senderLower = mail.sender.lowercase(Locale.US)
-                val recipientLower = mail.recipient.lowercase(Locale.US)
-                val accountPrefixMatch = enabledSignedInEmails.any { acct ->
-                    mail.id.startsWith("${acct}_")
-                }
-                val senderOrRecipientMatch = enabledEmails.any { tracked ->
-                    senderLower.contains(tracked) || recipientLower.contains(tracked)
-                }
-                if (enabledRuleEmails.isNotEmpty()) {
-                    ruleMatch || senderOrRecipientMatch
-                } else {
-                    ruleMatch || accountPrefixMatch || senderOrRecipientMatch
-                }
-            }.sortedByDescending { it.receivedAt }
+            val allSyncedEmails = repository.getTrackedEmailsOnce()
+                .sortedByDescending { it.receivedAt }
 
-            if (matchingEmails.isEmpty()) {
+            if (allSyncedEmails.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("No matching emails stored yet. Fetch mails first."),
+                    IllegalStateException("No synced emails stored yet. Fetch mails first."),
                 )
             }
 
-            val today = java.time.LocalDate.now(zone)
-            val existingById = repository.getEmailBatchSummariesOnce().associateBy { it.id }
-            val groupedByDate = matchingEmails.groupBy { mail ->
+            val existingSummaries = repository.getEmailBatchSummariesOnce()
+            val existingById = existingSummaries.associateBy { it.id }
+
+            // Remove any legacy multi-day or archive cards so each day strictly has a single card
+            existingSummaries
+                .filter { !it.id.startsWith("email_day_") }
+                .forEach { legacy -> repository.deleteEmailBatchSummary(legacy.id) }
+
+            val groupedByDate = allSyncedEmails.groupBy { mail ->
                 Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()
             }
-
-            val dailyDates = groupedByDate.keys
-                .filter { date -> !date.isBefore(today) || existingById.containsKey("email_day_$date") }
-                .sortedDescending()
-
-            val oldEmails = groupedByDate.entries
-                .filter { (date, _) -> date.isBefore(today) && !existingById.containsKey("email_day_$date") }
-                .flatMap { it.value }
-                .sortedByDescending { it.receivedAt }
+            val allDatesNewestFirst = groupedByDate.keys.sortedDescending()
 
             val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
             var summariesUpdated = 0
             var processedEmails = 0
 
-            // 1. Summarize/update each active day (midnight to next midnight), updating same-day entry in place
-            for (date in dailyDates) {
+            // Write a separate summary card for each day using all synced emails from that day
+            for (date in allDatesNewestFirst) {
                 val dayEmails = groupedByDate[date].orEmpty().sortedByDescending { it.receivedAt }
                 val summaryId = "email_day_$date"
                 val existing = existingById[summaryId]
-                val needsUpdate = dayEmails.any { !it.isSummarized } ||
-                    (existing != null && dayEmails.size != existing.emailCount) ||
-                    existing == null
+                val needsUpdate = existing == null ||
+                    dayEmails.any { !it.isSummarized } ||
+                    dayEmails.size != existing.emailCount
                 if (!needsUpdate) continue
 
                 val dayLabel = date.format(dateFormatter)
@@ -307,7 +284,7 @@ class GmailTrackingManager(
 
                 val dayStartMillis = date.atStartOfDay(zone).toInstant().toEpochMilli()
                 val dayEndMillis = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-                val trackedLabel = buildTrackedEmailsLabel(dayEmails, enabledEmails)
+                val trackedLabel = buildTrackedEmailsLabel(dayEmails, fallbackEmails)
 
                 val entity = EmailBatchSummaryEntity(
                     id = summaryId,
@@ -325,48 +302,9 @@ class GmailTrackingManager(
                 processedEmails += dayEmails.size
             }
 
-            // 2. Summarize all older emails into ONE archive summary card
-            if (oldEmails.isNotEmpty()) {
-                val archiveId = "email_old_archive"
-                val existingArchive = existingById[archiveId]
-                val archiveNeedsUpdate = oldEmails.any { !it.isSummarized } ||
-                    (existingArchive != null && oldEmails.size != existingArchive.emailCount)
-                if (archiveNeedsUpdate) {
-                    val runStartedAt = System.currentTimeMillis()
-                    val archiveResult = GeminiNotificationSummarizer.summarizeOldEmailsArchive(
-                        apiKey = apiKey,
-                        modelId = modelId,
-                        emails = oldEmails,
-                        zone = zone,
-                    )
-                    val archiveText = archiveResult.getOrElse { err ->
-                        return@withContext Result.failure(err)
-                    }
-
-                    val earliestMillis = oldEmails.minOf { it.receivedAt }
-                    val latestMillis = oldEmails.maxOf { it.receivedAt }
-                    val trackedLabel = buildTrackedEmailsLabel(oldEmails, enabledEmails)
-
-                    val archiveEntity = EmailBatchSummaryEntity(
-                        id = archiveId,
-                        batchStartMillis = earliestMillis,
-                        batchEndMillis = latestMillis,
-                        trackedEmailsLabel = trackedLabel,
-                        emailCount = oldEmails.size,
-                        summaryText = archiveText,
-                        modelId = modelId,
-                        createdAt = runStartedAt,
-                    )
-                    repository.saveEmailBatchSummary(archiveEntity)
-                    repository.markTrackedEmailsSummarized(oldEmails.map { it.id })
-                    summariesUpdated++
-                    processedEmails += oldEmails.size
-                }
-            }
-
             if (summariesUpdated == 0) {
                 return@withContext Result.failure(
-                    IllegalStateException("All ${matchingEmails.size} matching email(s) are already summarized."),
+                    IllegalStateException("All ${allSyncedEmails.size} synced email(s) already have daily summary cards."),
                 )
             }
 
@@ -374,7 +312,7 @@ class GmailTrackingManager(
                 EmailBatchSummarizeResult(
                     batchesGenerated = summariesUpdated,
                     totalEmailsProcessed = processedEmails,
-                    skippedAlreadySummarized = (matchingEmails.size - processedEmails).coerceAtLeast(0),
+                    skippedAlreadySummarized = (allSyncedEmails.size - processedEmails).coerceAtLeast(0),
                     modelId = modelId,
                 ),
             )

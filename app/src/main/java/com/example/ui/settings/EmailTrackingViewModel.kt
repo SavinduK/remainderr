@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 
@@ -64,7 +66,15 @@ data class EmailTrackingUiState(
         get() = signedInAccounts.isNotEmpty()
 
     val unsummarizedCount: Int
-        get() = emails.count { !it.isSummarized }
+        get() {
+            val existingDayIds = summaries.map { it.id }.toSet()
+            val zone = ZoneId.systemDefault()
+            return emails.count { mail ->
+                if (!mail.isSummarized) return@count true
+                val mailDate = Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()
+                "email_day_$mailDate" !in existingDayIds
+            }
+        }
 }
 
 class EmailTrackingViewModel(

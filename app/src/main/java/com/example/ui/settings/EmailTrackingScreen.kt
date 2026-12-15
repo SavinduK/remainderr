@@ -237,7 +237,7 @@ fun EmailTrackingScreen(
                     }
                 }
 
-                val summarizeEnabled = state.isConnected &&
+                val summarizeEnabled = (state.isConnected || state.emails.isNotEmpty()) &&
                     !state.isSummarizing &&
                     !state.isFetchingEmails &&
                     state.unsummarizedCount > 0

@@ -1598,7 +1598,13 @@ class RefreshWidgetSummariesAction : ActionCallback {
                     }
                 }
                 val hasUnsummarizedEmails = runCatching {
-                    db.trackedEmailMessageDao().getAllOnce().any { !it.isSummarized }
+                    val allMails = db.trackedEmailMessageDao().getAllOnce()
+                    val existingDayIds = db.emailBatchSummaryDao().getAllOnce().map { it.id }.toSet()
+                    val zone = ZoneId.systemDefault()
+                    allMails.any { mail ->
+                        !mail.isSummarized ||
+                            ("email_day_${Instant.ofEpochMilli(mail.receivedAt).atZone(zone).toLocalDate()}" !in existingDayIds)
+                    }
                 }.getOrDefault(false)
                 if (hasUnsummarizedEmails) {
                     val emailRes = runCatching {

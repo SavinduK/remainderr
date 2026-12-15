@@ -45,7 +45,7 @@ data class DocumentsUiState(
     val breadcrumbs: List<DocumentFolderEntity> = emptyList(),
     val childFolders: List<DocumentFolderUiItem> = emptyList(),
     val documents: List<VaultDocumentUiItem> = emptyList(),
-    val moveFolderOptions: List<MoveFolderOption> = listOf(MoveFolderOption(null, "Vault (Root)", 0)),
+    val moveFolderOptions: List<MoveFolderOption> = listOf(MoveFolderOption(null, "Documents (Root)", 0)),
     val searchQuery: String = "",
     val totalDocumentsCount: Int = 0,
     val totalFoldersCount: Int = 0,
@@ -107,7 +107,7 @@ class DocumentsViewModel(
 
         val folderPathCache = mutableMapOf<String, String>()
         fun resolveFolderPath(folderId: String?): String {
-            if (folderId == null) return "Vault"
+            if (folderId == null) return "Documents"
             folderPathCache[folderId]?.let { return it }
             val parts = mutableListOf<String>()
             var cursor: String? = folderId
@@ -117,7 +117,7 @@ class DocumentsViewModel(
                 parts.add(folder.name)
                 cursor = folder.parentId
             }
-            val built = if (parts.isEmpty()) "Vault" else parts.reversed().joinToString(" / ")
+            val built = if (parts.isEmpty()) "Documents" else parts.reversed().joinToString(" / ")
             folderPathCache[folderId] = built
             return built
         }
@@ -196,7 +196,7 @@ class DocumentsViewModel(
             }
 
         val moveOptions = buildList {
-            add(MoveFolderOption(folderId = null, label = "Vault (Root)", depth = 0))
+            add(MoveFolderOption(folderId = null, label = "Documents (Root)", depth = 0))
             val visited = mutableSetOf<String>()
             fun walk(parentId: String?, depth: Int) {
                 childFoldersMap[parentId].orEmpty()
