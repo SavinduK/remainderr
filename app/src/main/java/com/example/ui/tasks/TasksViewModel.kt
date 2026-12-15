@@ -316,7 +316,7 @@ class TasksViewModel(
 
     fun eraseAllTasks() {
         viewModelScope.launch {
-            repository.replaceTasks(emptyList())
+            repository.eraseAllTasks()
             importFeedback.value = ScheduleImportFeedback(
                 isImporting = false,
                 statusTitle = "Tasks Erased",

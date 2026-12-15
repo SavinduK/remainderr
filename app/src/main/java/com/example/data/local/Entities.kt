@@ -17,6 +17,7 @@ data class TaskEntity(
     val createdDate: String? = null,
     val isPinned: Boolean = false,
     val isHeaderPinned: Boolean = false,
+    val isImported: Boolean = false,
 )
 
 @Serializable
@@ -293,7 +294,7 @@ data class GeminiChatMessageEntity(
 @Serializable
 @Entity(tableName = "daily_app_usage")
 data class DailyAppUsageEntity(
-    @PrimaryKey val id: String, // "$dayIso|$packageName"
+    @PrimaryKey val id: String, // "$dayIso|$deviceId|$packageName"
     val dayIso: String,
     val packageName: String,
     val appName: String,
@@ -301,6 +302,8 @@ data class DailyAppUsageEntity(
     val sessionCount: Int = 0,
     val colorInt: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
+    val deviceId: String = "",
+    val deviceName: String = "",
 )
 
 @Serializable

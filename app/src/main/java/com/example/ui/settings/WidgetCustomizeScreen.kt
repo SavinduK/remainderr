@@ -27,8 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Widgets
@@ -47,10 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -68,7 +65,7 @@ import com.example.data.local.SecureConfigStore
 import com.example.ui.theme.RemainderrTheme
 import com.example.widget.AppUsageSnapshot
 import com.example.widget.AppUsageStatsHelper
-import kotlin.math.roundToInt
+import com.example.widget.DeviceTotalUsageItem
 
 @Composable
 fun WidgetCustomizeScreen(
@@ -128,7 +125,7 @@ fun WidgetCustomizeScreen(
                     .border(1.dp, palette.border, RoundedCornerShape(16.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
-                val activeTotal = state.overviewWidgetCount + state.chatWidgetCount + state.appUsageWidgetCount
+                val activeTotal = state.overviewWidgetCount + state.chatWidgetCount + state.deviceUsageWidgetCount
                 Text(
                     text = if (activeTotal > 0) "$activeTotal active" else "Not placed",
                     color = if (activeTotal > 0) palette.success else palette.subtext,
@@ -167,18 +164,19 @@ fun WidgetCustomizeScreen(
                 onPin = { viewModel.requestPinWidget(context, WidgetCardKind.GEMINI_CHAT) },
             )
 
-            // Card 3: App Usage Pie Chart Widget
-            AppUsageWidgetCard(
-                placedCount = state.appUsageWidgetCount,
+            // Card 3: Compact 3×1 Device Usage Widget
+            DeviceUsageWidgetCard(
+                placedCount = state.deviceUsageWidgetCount,
                 snapshot = state.appUsageSnapshot,
+                deviceTotals = state.deviceUsageTotals,
                 canPin = state.canPinWidgets,
                 onGrantUsageAccess = {
                     runCatching {
                         context.startActivity(AppUsageStatsHelper.buildUsageAccessSettingsIntent(context))
                     }
                 },
-                onRefresh = { viewModel.refreshSingleWidget(context, WidgetCardKind.APP_USAGE) },
-                onPin = { viewModel.requestPinWidget(context, WidgetCardKind.APP_USAGE) },
+                onRefresh = { viewModel.refreshSingleWidget(context, WidgetCardKind.DEVICE_USAGE) },
+                onPin = { viewModel.requestPinWidget(context, WidgetCardKind.DEVICE_USAGE) },
             )
         }
     }
@@ -375,7 +373,7 @@ private fun HomeOverviewWidgetCard(
                 icon = Icons.Filled.Widgets,
                 accentColor = palette.accent,
                 title = "Home Overview Widget",
-                subtitle = "Tasks, messages, and customizable summary tabs",
+                subtitle = "Tasks, messages, app usage chart, and customizable tabs",
                 sizeLabel = "4×3 • Resizable",
                 placedCount = placedCount,
             )
@@ -406,37 +404,39 @@ private fun HomeOverviewWidgetCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf("Tasks", "Messages").forEach { fixedLabel ->
+                listOf("Tasks", "Msgs", "Usage").forEach { fixedLabel ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(palette.background)
                             .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Check,
                             contentDescription = null,
                             tint = palette.success,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = fixedLabel,
                             color = palette.title,
-                            fontSize = 13.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         Icon(
                             imageVector = Icons.Filled.Lock,
                             contentDescription = "$fixedLabel always shown",
                             tint = palette.subtext,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(12.dp),
                         )
                     }
                 }
@@ -625,9 +625,10 @@ private fun GeminiChatWidgetCard(
 }
 
 @Composable
-private fun AppUsageWidgetCard(
+private fun DeviceUsageWidgetCard(
     placedCount: Int,
     snapshot: AppUsageSnapshot,
+    deviceTotals: List<DeviceTotalUsageItem>,
     canPin: Boolean,
     onGrantUsageAccess: () -> Unit,
     onRefresh: () -> Unit,
@@ -642,15 +643,15 @@ private fun AppUsageWidgetCard(
         border = BorderStroke(1.dp, palette.border),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("widget_card_app_usage"),
+            .testTag("widget_card_device_usage"),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             WidgetCardHeader(
-                icon = Icons.Filled.PieChart,
+                icon = Icons.Filled.Devices,
                 accentColor = cardAccent,
-                title = "App Usage Pie Chart",
-                subtitle = stringResource(R.string.app_usage_widget_description),
-                sizeLabel = "4×3 • Resizable",
+                title = "Device Usage Summary",
+                subtitle = stringResource(R.string.device_usage_widget_description),
+                sizeLabel = "3×1 • Compact",
                 placedCount = placedCount,
             )
 
@@ -662,7 +663,7 @@ private fun AppUsageWidgetCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "LIVE USAGE DATA",
+                    text = "SYNCED DEVICES TODAY",
                     color = palette.subtext,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -688,7 +689,7 @@ private fun AppUsageWidgetCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (!snapshot.hasPermission) {
+            if (!snapshot.hasPermission && deviceTotals.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -709,7 +710,7 @@ private fun AppUsageWidgetCard(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "Allow Usage Access in Android Settings so this widget can display today's total screen time and per-app pie chart.",
+                            text = "Allow Usage Access in Android Settings so this 3×1 widget can display today's total screen time per device.",
                             color = palette.subtext,
                             fontSize = 12.5.sp,
                         )
@@ -732,70 +733,79 @@ private fun AppUsageWidgetCard(
                     }
                 }
             } else {
-                Row(
+                val combinedMillis = deviceTotals.sumOf { it.totalMillis }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.background)
                         .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                         .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    UsageDonutPreview(
-                        snapshot = snapshot,
-                        modifier = Modifier.size(110.dp),
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    if (deviceTotals.isEmpty()) {
                         Text(
-                            text = "Total: ${AppUsageStatsHelper.formatDurationShort(snapshot.totalMillis)}",
-                            color = palette.title,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = "No device usage totals recorded yet today.",
+                            color = palette.subtext,
+                            fontSize = 12.sp,
                         )
-                        if (snapshot.topSlicesForChart.isEmpty() || snapshot.totalMillis <= 0L) {
+                    } else {
+                        if (deviceTotals.size > 1) {
                             Text(
-                                text = "No app usage recorded yet today.",
-                                color = palette.subtext,
-                                fontSize = 12.sp,
+                                text = "Combined Today: ${AppUsageStatsHelper.formatDurationShort(combinedMillis)}",
+                                color = palette.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
                             )
-                        } else {
-                            snapshot.topSlicesForChart.forEach { slice ->
-                                val pct = if (snapshot.totalMillis > 0L) {
-                                    ((slice.durationMillis.toFloat() / snapshot.totalMillis.toFloat()) * 100f)
-                                        .roundToInt()
-                                } else {
-                                    0
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            deviceTotals.take(3).forEach { item ->
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (item.isCurrentDevice) cardAccent.copy(alpha = 0.12f)
+                                            else palette.card,
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (item.isCurrentDevice) cardAccent.copy(alpha = 0.45f)
+                                            else palette.border,
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(slice.colorInt)),
-                                    )
-                                    Spacer(modifier = Modifier.width(7.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (item.isCurrentDevice) cardAccent else Color(0xFF60A5FA),
+                                                ),
+                                        )
+                                        Text(
+                                            text = if (item.isCurrentDevice) "${item.deviceName} (This)" else item.deviceName,
+                                            color = palette.subtext,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
-                                        text = slice.appName,
+                                        text = AppUsageStatsHelper.formatDurationShort(item.totalMillis),
                                         color = palette.title,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "${AppUsageStatsHelper.formatDurationShort(slice.durationMillis)} ($pct%)",
-                                        color = palette.subtext,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                     )
                                 }
@@ -814,79 +824,6 @@ private fun AppUsageWidgetCard(
                 pinTestTag = "pin_usage_widget_btn",
                 onRefresh = onRefresh,
                 onPin = onPin,
-            )
-        }
-    }
-}
-
-@Composable
-private fun UsageDonutPreview(
-    snapshot: AppUsageSnapshot,
-    modifier: Modifier = Modifier,
-) {
-    val palette = RemainderrTheme.palette
-    val totalFormatted = AppUsageStatsHelper.formatDurationShort(snapshot.totalMillis)
-    val emptyRingColor = palette.border
-
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeWidth = size.minDimension * 0.22f
-            val diameter = size.minDimension - strokeWidth
-            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
-            val arcSize = Size(diameter, diameter)
-
-            val slices = snapshot.topSlicesForChart
-            val total = snapshot.totalMillis
-            if (slices.isEmpty() || total <= 0L) {
-                drawArc(
-                    color = emptyRingColor,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeWidth),
-                )
-            } else {
-                var startAngle = -90f
-                val gapDeg = if (slices.size > 1) 2.5f else 0f
-                slices.forEachIndexed { idx, slice ->
-                    val rawSweep = (slice.durationMillis.toFloat() / total.toFloat()) * 360f
-                    val fullSweep = if (idx == slices.lastIndex) {
-                        (270f - startAngle).coerceAtLeast(1f)
-                    } else {
-                        rawSweep
-                    }
-                    val drawSweep = (fullSweep - gapDeg).coerceAtLeast(1f)
-                    drawArc(
-                        color = Color(slice.colorInt),
-                        startAngle = startAngle,
-                        sweepAngle = drawSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth),
-                    )
-                    startAngle += fullSweep
-                }
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "TOTAL",
-                color = palette.subtext,
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp,
-            )
-            Text(
-                text = totalFormatted,
-                color = palette.title,
-                fontSize = if (totalFormatted.length >= 6) 13.sp else 15.sp,
-                fontWeight = FontWeight.ExtraBold,
             )
         }
     }

@@ -121,7 +121,6 @@ import com.example.ui.tools.ToolsScreen
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
-import com.example.widget.AppUsageWidget
 import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 
@@ -362,7 +361,7 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
-                        AppUsageWidget.DEST_APP_USAGE -> {
+                        RemainderrWidget.DEST_APP_USAGE -> {
                             navController.navigate(AppUsageRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
@@ -370,7 +369,7 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
-                        AppUsageWidget.DEST_WIDGET_CUSTOMIZE -> {
+                        RemainderrWidget.DEST_WIDGET_CUSTOMIZE -> {
                             navController.navigate(WidgetCustomizeRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true

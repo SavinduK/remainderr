@@ -590,6 +590,9 @@ interface DailyAppUsageDao {
     @Query("DELETE FROM daily_app_usage WHERE dayIso = :dayIso")
     suspend fun deleteByDay(dayIso: String)
 
+    @Query("DELETE FROM daily_app_usage WHERE dayIso = :dayIso AND (deviceId = :deviceId OR deviceId = '')")
+    suspend fun deleteByDayForDevice(dayIso: String, deviceId: String)
+
     @Query("DELETE FROM daily_app_usage")
     suspend fun deleteAll()
 }

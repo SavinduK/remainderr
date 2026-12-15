@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -204,6 +206,52 @@ fun AppUsageScreen(
                 onClick = { viewModel.selectTab(UsageReportTab.WEEKLY) },
                 modifier = Modifier.weight(1f),
             )
+        }
+
+        if (state.availableDevices.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                state.availableDevices.forEach { dev ->
+                    val selected = dev.deviceId == state.selectedDeviceId
+                    val pillAccent = if (dev.isCurrentDevice) emerald else palette.accent
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) pillAccent.copy(alpha = 0.16f) else palette.card)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) pillAccent else palette.border,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { viewModel.selectDevice(dev.deviceId) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("usage_device_chip_${dev.deviceId}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhoneAndroid,
+                            contentDescription = null,
+                            tint = if (selected) pillAccent else palette.subtext,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (dev.isCurrentDevice) "${dev.deviceName} (This)" else dev.deviceName,
+                            color = if (selected) palette.title else palette.subtext,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
 
         // Body
@@ -673,20 +721,27 @@ private fun DailyUsageCalculatorContent(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 summary.items.forEachIndexed { idx, item ->
+                    val isSub15m = item.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE
                     val fraction = (item.durationMillis.toFloat() / summary.totalMillis.toFloat()).coerceIn(0f, 1f)
                     val pct = (fraction * 100f).roundToInt()
+                    val opensText = if (item.sessionCount > 0) {
+                        "${item.sessionCount} ${if (item.sessionCount == 1) "open" else "opens"}"
+                    } else {
+                        ""
+                    }
                     AppUsageBreakdownRow(
                         rank = idx + 1,
-                        appName = item.appName,
+                        appName = if (isSub15m) "Apps (< 15m)" else item.appName,
                         durationText = AppUsageStatsHelper.formatDurationDetailed(item.durationMillis),
-                        secondaryMeta = if (item.sessionCount > 0) {
-                            "${item.sessionCount} ${if (item.sessionCount == 1) "open" else "opens"}"
+                        secondaryMeta = if (isSub15m) {
+                            listOf(opensText, item.appName).filter { it.isNotBlank() }.joinToString(" • ")
                         } else {
-                            ""
+                            opensText
                         },
                         pctText = "$pct%",
                         fraction = fraction,
                         sliceColor = Color(item.colorInt),
+                        wrapSecondaryMeta = isSub15m,
                     )
                     if (idx < summary.items.lastIndex) {
                         HorizontalDivider(
@@ -842,9 +897,12 @@ private fun WeeklyUsageReportContent(
         } else {
             "No data"
         }
+        val topAppDisplay = report.topApp?.let { top ->
+            if (top.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) "Apps <15m" else top.appName
+        } ?: "—"
         WeeklyStatCard(
             title = "Top App",
-            value = report.topApp?.appName ?: "—",
+            value = topAppDisplay,
             subtitle = if (report.topApp != null) {
                 "${AppUsageStatsHelper.formatDurationShort(report.topApp.totalMillis)} • $topAppPct"
             } else {
@@ -980,21 +1038,26 @@ private fun WeeklyUsageReportContent(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 report.rankedApps.forEachIndexed { idx, app ->
+                    val isSub15m = app.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE
                     val pct = (app.shareFraction * 100f).roundToInt()
                     val avgText = AppUsageStatsHelper.formatDurationShort(app.dailyAvgMillis)
                     val meta = buildString {
                         append("${app.activeDays}d")
                         if (app.sessionCount > 0) append(" • ${app.sessionCount} opens")
                         append(" • $avgText/day")
+                        if (isSub15m && app.appName.isNotBlank()) {
+                            append(" • ${app.appName}")
+                        }
                     }
                     AppUsageBreakdownRow(
                         rank = idx + 1,
-                        appName = app.appName,
+                        appName = if (isSub15m) "Apps (< 15m)" else app.appName,
                         durationText = AppUsageStatsHelper.formatDurationShort(app.totalMillis),
                         secondaryMeta = meta,
                         pctText = "$pct%",
                         fraction = app.shareFraction,
                         sliceColor = Color(app.colorInt),
+                        wrapSecondaryMeta = isSub15m,
                     )
                     if (idx < report.rankedApps.lastIndex) {
                         HorizontalDivider(
@@ -1316,6 +1379,7 @@ private fun AppUsageBreakdownRow(
     pctText: String,
     fraction: Float,
     sliceColor: Color,
+    wrapSecondaryMeta: Boolean = false,
 ) {
     val palette = RemainderrTheme.palette
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1353,7 +1417,7 @@ private fun AppUsageBreakdownRow(
                         text = secondaryMeta,
                         color = palette.subtext,
                         fontSize = 11.sp,
-                        maxLines = 1,
+                        maxLines = if (wrapSecondaryMeta) 4 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

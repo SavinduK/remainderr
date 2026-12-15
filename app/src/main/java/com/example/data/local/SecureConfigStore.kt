@@ -58,6 +58,7 @@ class SecureConfigStore(context: Context) {
         private const val PREF_WIDGET_OPTIONAL_TABS = "widget_optional_tabs"
         private const val PREF_CHAT_CATEGORIES = "gemini_chat_categories"
         private const val PREF_DRIVE_SYNC_ENABLED_ITEMS = "drive_sync_enabled_items"
+        private const val PREF_USAGE_DEVICE_ID = "usage_sync_device_id"
         const val SYNC_KEY_NOTES = "NOTES"
         const val SYNC_KEY_TASKS = "TASKS"
         const val SYNC_KEY_TRANSACTIONS = "TRANSACTIONS"
@@ -578,5 +579,28 @@ class SecureConfigStore(context: Context) {
             .toSet()
         prefs.edit().putString(PREF_DRIVE_SYNC_ENABLED_ITEMS, json.encodeToString(cleaned.toList())).apply()
         return cleaned
+    }
+
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(PREF_USAGE_DEVICE_ID, null)?.trim().orEmpty()
+        if (existing.isNotEmpty()) return existing
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+        prefs.edit().putString(PREF_USAGE_DEVICE_ID, generated).apply()
+        return generated
+    }
+
+    fun getDeviceName(): String {
+        val model = android.os.Build.MODEL?.trim().orEmpty()
+        val manufacturer = android.os.Build.MANUFACTURER?.trim().orEmpty()
+        val raw = when {
+            model.isNotEmpty() && manufacturer.isNotEmpty() &&
+                !model.startsWith(manufacturer, ignoreCase = true) -> "$manufacturer $model"
+            model.isNotEmpty() -> model
+            manufacturer.isNotEmpty() -> manufacturer
+            else -> "This Device"
+        }
+        return raw.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+        }.take(28)
     }
 }

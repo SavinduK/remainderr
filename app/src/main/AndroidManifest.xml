@@ -101,15 +101,15 @@
         </receiver>
 
         <receiver
-            android:name=".widget.AppUsageWidgetReceiver"
+            android:name=".widget.DeviceUsageWidgetReceiver"
             android:exported="false"
-            android:label="@string/app_usage_widget_title">
+            android:label="@string/device_usage_widget_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/app_usage_widget_info" />
+                android:resource="@xml/device_usage_widget_info" />
         </receiver>
 
         <provider

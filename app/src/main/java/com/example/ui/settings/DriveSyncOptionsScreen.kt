@@ -83,8 +83,8 @@ fun DriveSyncOptionsScreen(
         ),
         DriveSyncOptionItem(
             key = SecureConfigStore.SYNC_KEY_TASKS,
-            title = "Pinned Tasks",
-            subtitle = "Pinned and header-pinned schedule tasks",
+            title = "Pinned & Imported Tasks",
+            subtitle = "Pinned tasks and imported schedule JSON tasks",
             icon = Icons.Filled.CheckCircle,
         ),
         DriveSyncOptionItem(

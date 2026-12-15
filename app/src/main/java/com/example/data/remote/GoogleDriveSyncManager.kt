@@ -26,6 +26,8 @@ import com.example.data.local.TaskEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.VaultDocumentEntity
 import com.example.data.repository.RemainderrRepository
+import com.example.widget.AppUsageItem
+import com.example.widget.AppUsageStatsHelper
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -36,8 +38,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -84,6 +89,242 @@ data class DocumentsSyncPayload(
     val documents: List<VaultDocumentEntity> = emptyList(),
 )
 
+// --- COMPACT DRIVE SYNC DTOs (MINIMAL SPACE USAGE ON GOOGLE DRIVE) ---
+
+@Serializable
+private data class CompactNoteDto(
+    val id: String,
+    val t: String = "",
+    val c: String = "",
+    val ca: String = "",
+    val fav: Boolean = false,
+    val dn: Boolean = false,
+    val cat: String? = null,
+)
+
+@Serializable
+private data class CompactNotesPayload(
+    val n: List<CompactNoteDto> = emptyList(),
+    val cat: List<String> = emptyList(),
+)
+
+@Serializable
+private data class CompactTaskDto(
+    val id: String,
+    val t: String,
+    val d: String = "",
+    val ok: Boolean = false,
+    val dt: String,
+    val st: String? = null,
+    val et: String? = null,
+    val p: Boolean = false,
+    val hp: Boolean = false,
+    val imp: Boolean = false,
+)
+
+@Serializable
+private data class CompactTransactionDto(
+    val id: String,
+    val t: String,
+    val a: Double,
+    val c: String,
+    val d: String,
+)
+
+@Serializable
+private data class CompactCreditCardDto(
+    val id: String,
+    val bn: String,
+    val num: String,
+    val exp: String,
+    val tp: String,
+    val h: String,
+    val col: String,
+)
+
+@Serializable
+private data class CompactTransactionsPayload(
+    val tx: List<CompactTransactionDto> = emptyList(),
+    val cc: List<CompactCreditCardDto> = emptyList(),
+)
+
+@Serializable
+private data class CompactPasswordDto(
+    val id: String,
+    val s: String,
+    val u: String,
+    val p: String,
+)
+
+@Serializable
+private data class CompactExamRegDto(
+    val id: String,
+    val s: String,
+    val n: String,
+    val d: String,
+    val reg: Boolean = false,
+    val dn: Boolean = false,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactExamStreamDto(
+    val id: String,
+    val n: String,
+    val o: Int = 0,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactExamResultDto(
+    val id: String,
+    val sid: String,
+    val n: String,
+    val trm: String,
+    val y: Int,
+    val f: Double,
+    val tt: Double,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactExamMarkDto(
+    val id: String,
+    val rid: String,
+    val n: String,
+    val m: Double,
+    val tt: Double,
+    val f: Double,
+    val o: Int = 0,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactExamYearDto(
+    val y: Int,
+    val tot: Int,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactExamsPayload(
+    val r: List<CompactExamRegDto> = emptyList(),
+    val s: List<CompactExamStreamDto> = emptyList(),
+    val res: List<CompactExamResultDto> = emptyList(),
+    val m: List<CompactExamMarkDto> = emptyList(),
+    val yc: List<CompactExamYearDto> = emptyList(),
+)
+
+@Serializable
+private data class CompactAcademicSummaryDto(
+    val id: String,
+    val ws: Long,
+    val we: Long,
+    val g: String = "",
+    val cnt: Int = 0,
+    val txt: String,
+    val man: Boolean = false,
+    val c: Long = 0L,
+)
+
+@Serializable
+private data class CompactEmailSummaryDto(
+    val id: String,
+    val bs: Long,
+    val be: Long,
+    val lbl: String = "",
+    val cnt: Int = 0,
+    val txt: String,
+    val c: Long = 0L,
+)
+
+@Serializable
+private data class CompactGitHubSummaryDto(
+    val id: String,
+    val d: String,
+    val cnt: Int = 0,
+    val r: String = "",
+    val txt: String,
+    val c: Long = 0L,
+)
+
+@Serializable
+private data class CompactGeminiChatMsgDto(
+    val id: String,
+    val d: String,
+    val r: String,
+    val txt: String,
+    val cat: String = "",
+    val c: Long = 0L,
+)
+
+@Serializable
+private data class CompactGeminiChatPayload(
+    val m: List<CompactGeminiChatMsgDto> = emptyList(),
+    val cat: List<String> = emptyList(),
+)
+
+@Serializable
+private data class CompactUsageAppDto(
+    val p: String,
+    val n: String,
+    val ms: Long,
+    val s: Int = 0,
+)
+
+@Serializable
+private data class CompactSub15mDto(
+    val n: String = "",
+    val ms: Long,
+    val s: Int = 0,
+)
+
+@Serializable
+private data class CompactUsageDayDto(
+    val d: String,
+    val dev: String,
+    val u: Long = 0L,
+    val a: List<CompactUsageAppDto> = emptyList(),
+    val sub: CompactSub15mDto? = null,
+)
+
+@Serializable
+private data class CompactAppUsagePayload(
+    val devs: Map<String, String> = emptyMap(),
+    val days: List<CompactUsageDayDto> = emptyList(),
+)
+
+@Serializable
+private data class CompactDocFolderDto(
+    val id: String,
+    val n: String,
+    val pid: String? = null,
+    val c: Long = 0L,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactVaultDocDto(
+    val id: String,
+    val fid: String? = null,
+    val t: String,
+    val fn: String,
+    val mt: String,
+    val os: Long = 0L,
+    val cs: Long = 0L,
+    val pg: Int = 1,
+    val md5: String = "",
+    val did: String = "",
+    val c: Long = 0L,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactDocumentsPayload(
+    val f: List<CompactDocFolderDto> = emptyList(),
+    val d: List<CompactVaultDocDto> = emptyList(),
+)
+
 data class DriveSyncSummary(
     val email: String,
     val folderId: String,
@@ -126,6 +367,7 @@ class GoogleDriveSyncManager(
         private const val DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val FILE_NOTES = "notes.json"
         private const val FILE_TASKS = "tasks.json"
+        private const val FILE_IMPORTED_TASKS = "imported_tasks.json"
         private const val FILE_TRANSACTIONS = "transactions.json"
         private const val FILE_PASSWORDS = "passwords.json"
         private const val FILE_EXAMS = "exams.json"
@@ -147,8 +389,8 @@ class GoogleDriveSyncManager(
 
     private val json = Json {
         ignoreUnknownKeys = true
-        prettyPrint = true
-        encodeDefaults = true
+        prettyPrint = false
+        encodeDefaults = false
     }
 
     suspend fun requestAuthorization(
@@ -264,7 +506,7 @@ class GoogleDriveSyncManager(
                     !cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true) &&
                         SyncTombstoneStore.normalizeCategoryKey(cat) in activeNoteCatDeletions
                 }
-                val localNotesJson = json.encodeToString(NotesSyncPayload(notes = localNotes, categories = localCategories))
+                val localNotesJson = encodeNotesPayload(localNotes, localCategories)
                 val remoteNotesFile = remoteFiles[FILE_NOTES]
                 if (!hasLocalTombstoned &&
                     isRemoteUnchanged(FILE_NOTES, remoteNotesFile) &&
@@ -304,7 +546,7 @@ class GoogleDriveSyncManager(
                         .distinct()
                         .ifEmpty { RemainderrRepository.defaultNoteCategories }
                     repository.replaceNotesAndCategories(normalizedMergedNotes, mergedCategories)
-                    val mergedNotesJson = json.encodeToString(NotesSyncPayload(notes = normalizedMergedNotes, categories = mergedCategories))
+                    val mergedNotesJson = encodeNotesPayload(normalizedMergedNotes, mergedCategories)
                     uploadIfNeeded(FILE_NOTES, remoteNotesFile, mergedNotesJson, remoteNotesText)
                     normalizedMergedNotes
                 }
@@ -312,10 +554,11 @@ class GoogleDriveSyncManager(
                 localNotes
             }
 
-            // 2. Tasks (only pinned / header-pinned tasks sync to Google Drive)
+            // 2. Tasks (pinned/header-pinned tasks + imported JSON schedule tasks sync to Google Drive)
             val localTasks = repository.getTasksOnce()
             val localPinnedTasks = localTasks.filter { it.isPinned || it.isHeaderPinned }
-            val mergedPinnedTasks: List<TaskEntity> = if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
+            val localImportedTasks = localTasks.filter { it.isImported }
+            val mergedSyncedTasks: List<TaskEntity> = if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
                 val activeTaskDeletions = tombstoneStore.activeDeletedMap(
                     mergedTombstones,
                     SyncTombstoneStore.BUCKET_TASKS,
@@ -324,14 +567,13 @@ class GoogleDriveSyncManager(
                     mergedTombstones,
                     SyncTombstoneStore.BUCKET_TASKS_UNPINNED,
                 )
-                val localUnpinnedTasks = localTasks.filter { !it.isPinned && !it.isHeaderPinned }
-                val hasLocalTombstoned = localTasks.any { it.id in activeTaskDeletions } ||
+                val hasPinnedTombstoned = localTasks.any { it.id in activeTaskDeletions } ||
                     localPinnedTasks.any { it.id in activeTaskUnpinned }
-                val localTasksJson = json.encodeToString(localPinnedTasks)
+                val localPinnedJson = encodeTasks(localPinnedTasks)
                 val remoteTasksFile = remoteFiles[FILE_TASKS]
-                if (!hasLocalTombstoned &&
+                val resolvedPinned = if (!hasPinnedTombstoned &&
                     isRemoteUnchanged(FILE_TASKS, remoteTasksFile) &&
-                    remoteTasksFile?.md5Checksum?.equals(md5Hex(localTasksJson), ignoreCase = true) == true
+                    remoteTasksFile?.md5Checksum?.equals(md5Hex(localPinnedJson), ignoreCase = true) == true
                 ) {
                     updatedHashes[FILE_TASKS] = remoteTasksFile.md5Checksum!!
                     skippedFiles++
@@ -343,7 +585,9 @@ class GoogleDriveSyncManager(
                         .filterNot { it.id in activeTaskDeletions || it.id in activeTaskUnpinned }
                     val filteredLocalPinned = localPinnedTasks
                         .filterNot { it.id in activeTaskDeletions || it.id in activeTaskUnpinned }
-                    val rawMerged = mergeById(filteredLocalPinned, remotePinnedTasks) { local, _ -> local }
+                    val rawMerged = mergeById(filteredLocalPinned, remotePinnedTasks) { local, remote ->
+                        local.copy(isImported = local.isImported || remote.isImported)
+                    }
                     var seenHeader = false
                     val resolved = rawMerged.map { task ->
                         if (task.isHeaderPinned) {
@@ -357,15 +601,64 @@ class GoogleDriveSyncManager(
                             task
                         }
                     }
-                    val mergedPinnedIds = resolved.map { it.id }.toSet()
-                    val filteredLocalUnpinned = localUnpinnedTasks.filterNot { it.id in activeTaskDeletions }
-                    val combinedTasks = filteredLocalUnpinned.filter { it.id !in mergedPinnedIds } + resolved
-                    repository.replaceTasks(combinedTasks)
-                    uploadIfNeeded(FILE_TASKS, remoteTasksFile, json.encodeToString(resolved), remoteTasksText)
+                    uploadIfNeeded(FILE_TASKS, remoteTasksFile, encodeTasks(resolved), remoteTasksText)
                     resolved
                 }
+
+                val hasImportedTombstoned = localImportedTasks.any { it.id in activeTaskDeletions }
+                val localImportedJson = encodeTasks(localImportedTasks, importedMode = true)
+                val remoteImportedFile = remoteFiles[FILE_IMPORTED_TASKS]
+                val resolvedImported = if (!hasImportedTombstoned &&
+                    isRemoteUnchanged(FILE_IMPORTED_TASKS, remoteImportedFile) &&
+                    remoteImportedFile?.md5Checksum?.equals(md5Hex(localImportedJson), ignoreCase = true) == true
+                ) {
+                    updatedHashes[FILE_IMPORTED_TASKS] = remoteImportedFile.md5Checksum!!
+                    skippedFiles++
+                    localImportedTasks
+                } else {
+                    val remoteImportedText = remoteImportedFile?.let { readFileTextById(accessToken, it.id) }
+                    val remoteImportedTasks = remoteImportedText?.let {
+                        decodeTasks(it, importedMode = true)
+                    }.orEmpty().filterNot { it.id in activeTaskDeletions }
+                    val filteredLocalImported = localImportedTasks
+                        .filterNot { it.id in activeTaskDeletions }
+                    val mergedImported = mergeById(filteredLocalImported, remoteImportedTasks) { local, _ ->
+                        local.copy(isImported = true)
+                    }.map { it.copy(isImported = true) }
+                    uploadIfNeeded(
+                        FILE_IMPORTED_TASKS,
+                        remoteImportedFile,
+                        encodeTasks(mergedImported, importedMode = true),
+                        remoteImportedText,
+                    )
+                    mergedImported
+                }
+
+                val mergedSyncedMap = linkedMapOf<String, TaskEntity>()
+                resolvedPinned.forEach { mergedSyncedMap[it.id] = it }
+                resolvedImported.forEach { imp ->
+                    val existing = mergedSyncedMap[imp.id]
+                    mergedSyncedMap[imp.id] = if (existing == null) {
+                        val effectiveImp = if (imp.id in activeTaskUnpinned) {
+                            imp.copy(isPinned = false, isHeaderPinned = false, isImported = true)
+                        } else {
+                            imp
+                        }
+                        effectiveImp
+                    } else {
+                        existing.copy(isImported = true)
+                    }
+                }
+                val mergedSyncedList = mergedSyncedMap.values.toList()
+                val syncedIds = mergedSyncedList.map { it.id }.toSet()
+                val localOtherTasks = localTasks.filter {
+                    !it.isPinned && !it.isHeaderPinned && !it.isImported &&
+                        it.id !in activeTaskDeletions && it.id !in syncedIds
+                }
+                repository.replaceTasks(localOtherTasks + mergedSyncedList)
+                mergedSyncedList
             } else {
-                localPinnedTasks
+                (localPinnedTasks + localImportedTasks).distinctBy { it.id }
             }
 
             // 3. Transactions (+ Credit Cards)
@@ -382,7 +675,7 @@ class GoogleDriveSyncManager(
                 val localCards = repository.getCreditCardsOnce()
                 val hasLocalTombstoned = localTxs.any { it.id in activeTxDeletions } ||
                     localCards.any { it.id in activeCardDeletions }
-                val localTxJson = json.encodeToString(TransactionsSyncPayload(transactions = localTxs, creditCards = localCards))
+                val localTxJson = encodeTransactionsPayload(localTxs, localCards)
                 val remoteTxFile = remoteFiles[FILE_TRANSACTIONS]
                 if (!hasLocalTombstoned &&
                     isRemoteUnchanged(FILE_TRANSACTIONS, remoteTxFile) &&
@@ -401,7 +694,7 @@ class GoogleDriveSyncManager(
                     val merged = mergeById(filteredLocalTxs, filteredRemoteTxs) { _, b -> b }
                     val mergedCards = mergeById(filteredLocalCards, filteredRemoteCards) { _, b -> b }
                     repository.replaceTransactionsAndCards(merged, mergedCards)
-                    val mergedTxJson = json.encodeToString(TransactionsSyncPayload(transactions = merged, creditCards = mergedCards))
+                    val mergedTxJson = encodeTransactionsPayload(merged, mergedCards)
                     uploadIfNeeded(FILE_TRANSACTIONS, remoteTxFile, mergedTxJson, remoteTxText)
                     merged
                 }
@@ -417,7 +710,7 @@ class GoogleDriveSyncManager(
                     SyncTombstoneStore.BUCKET_PASSWORDS,
                 )
                 val hasLocalTombstoned = localPasswords.any { it.id in activePassDeletions }
-                val localPasswordsJson = json.encodeToString(localPasswords)
+                val localPasswordsJson = encodePasswords(localPasswords)
                 val remotePasswordsFile = remoteFiles[FILE_PASSWORDS]
                 if (!hasLocalTombstoned &&
                     isRemoteUnchanged(FILE_PASSWORDS, remotePasswordsFile) &&
@@ -433,7 +726,7 @@ class GoogleDriveSyncManager(
                     val filteredLocalPasswords = localPasswords.filterNot { it.id in activePassDeletions }
                     val merged = mergeById(filteredLocalPasswords, remotePasswords) { _, b -> b }
                     repository.replacePasswords(merged)
-                    uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, json.encodeToString(merged), remotePasswordsText)
+                    uploadIfNeeded(FILE_PASSWORDS, remotePasswordsFile, encodePasswords(merged), remotePasswordsText)
                     merged
                 }
             } else {
@@ -475,7 +768,7 @@ class GoogleDriveSyncManager(
                         localResults.any { tombstoneStore.isDeleted(activeResultDeletions, it.id, it.updatedAt) } ||
                         localMarks.any { tombstoneStore.isDeleted(activeMarkDeletions, it.id, it.updatedAt) } ||
                         localYearConfigs.any { tombstoneStore.isDeleted(activeYearConfigDeletions, "year_${it.year}", it.updatedAt) }
-                val localExamsJson = json.encodeToString(
+                val localExamsJson = encodeExamsPayload(
                     ExamsSyncPayload(
                         registrations = localRegs,
                         streams = localStreams,
@@ -533,7 +826,7 @@ class GoogleDriveSyncManager(
                         if (b.updatedAt > a.updatedAt) b else a
                     }
                     repository.replaceExamsData(mergedRegs, mergedStreams, mergedResults, mergedMarks, mergedYearConfigs)
-                    val mergedExamsJson = json.encodeToString(
+                    val mergedExamsJson = encodeExamsPayload(
                         ExamsSyncPayload(
                             registrations = mergedRegs,
                             streams = mergedStreams,
@@ -560,7 +853,7 @@ class GoogleDriveSyncManager(
                     val hasLocalTombstoned = localSummaries.any {
                         tombstoneStore.isDeleted(activeAcademicDeletions, it.id, it.createdAt)
                     }
-                    val localSummariesJson = json.encodeToString(localSummaries)
+                    val localSummariesJson = encodeAcademicSummaries(localSummaries)
                     val remoteSummariesFile = remoteFiles[FILE_ACADEMIC_SUMMARIES]
                     if (!hasLocalTombstoned &&
                         isRemoteUnchanged(FILE_ACADEMIC_SUMMARIES, remoteSummariesFile) &&
@@ -587,7 +880,7 @@ class GoogleDriveSyncManager(
                         uploadIfNeeded(
                             FILE_ACADEMIC_SUMMARIES,
                             remoteSummariesFile,
-                            json.encodeToString(merged),
+                            encodeAcademicSummaries(merged),
                             remoteSummariesText,
                         )
                         merged
@@ -607,7 +900,7 @@ class GoogleDriveSyncManager(
                     val hasLocalTombstoned = localEmailSummaries.any {
                         tombstoneStore.isDeleted(activeEmailDeletions, it.id, it.createdAt)
                     }
-                    val localEmailSummariesJson = json.encodeToString(localEmailSummaries)
+                    val localEmailSummariesJson = encodeEmailSummaries(localEmailSummaries)
                     val remoteEmailSummariesFile = remoteFiles[FILE_EMAIL_SUMMARIES]
                     if (!hasLocalTombstoned &&
                         isRemoteUnchanged(FILE_EMAIL_SUMMARIES, remoteEmailSummariesFile) &&
@@ -634,7 +927,7 @@ class GoogleDriveSyncManager(
                         uploadIfNeeded(
                             FILE_EMAIL_SUMMARIES,
                             remoteEmailSummariesFile,
-                            json.encodeToString(merged),
+                            encodeEmailSummaries(merged),
                             remoteEmailSummariesText,
                         )
                         merged
@@ -654,7 +947,7 @@ class GoogleDriveSyncManager(
                     val hasLocalTombstoned = localGitHubSummaries.any {
                         tombstoneStore.isDeleted(activeGitHubDeletions, it.id, it.createdAt)
                     }
-                    val localGitHubSummariesJson = json.encodeToString(localGitHubSummaries)
+                    val localGitHubSummariesJson = encodeGitHubSummaries(localGitHubSummaries)
                     val remoteGitHubSummariesFile = remoteFiles[FILE_GITHUB_SUMMARIES]
                     if (!hasLocalTombstoned &&
                         isRemoteUnchanged(FILE_GITHUB_SUMMARIES, remoteGitHubSummariesFile) &&
@@ -681,7 +974,7 @@ class GoogleDriveSyncManager(
                         uploadIfNeeded(
                             FILE_GITHUB_SUMMARIES,
                             remoteGitHubSummariesFile,
-                            json.encodeToString(merged),
+                            encodeGitHubSummaries(merged),
                             remoteGitHubText,
                         )
                         merged
@@ -709,9 +1002,7 @@ class GoogleDriveSyncManager(
                         !cat.equals(SecureConfigStore.DEFAULT_CHAT_CATEGORY, ignoreCase = true) &&
                             SyncTombstoneStore.normalizeCategoryKey(cat) in activeChatCatDeletions
                     }
-                    val localChatJson = json.encodeToString(
-                        GeminiChatSyncPayload(messages = localGeminiChat, categories = localChatCategories),
-                    )
+                    val localChatJson = encodeGeminiChatPayload(localGeminiChat, localChatCategories)
                     val remoteChatFile = remoteFiles[FILE_GEMINI_CHAT_SUMMARIES]
                     if (!hasLocalTombstoned &&
                         isRemoteUnchanged(FILE_GEMINI_CHAT_SUMMARIES, remoteChatFile) &&
@@ -754,9 +1045,7 @@ class GoogleDriveSyncManager(
                             filteredLocalChatCats + filteredRemoteChatCats,
                         )
                         repository.replaceGeminiChatMessages(mergedMsgs)
-                        val mergedChatJson = json.encodeToString(
-                            GeminiChatSyncPayload(messages = mergedMsgs, categories = mergedChatCategories),
-                        )
+                        val mergedChatJson = encodeGeminiChatPayload(mergedMsgs, mergedChatCategories)
                         uploadIfNeeded(
                             FILE_GEMINI_CHAT_SUMMARIES,
                             remoteChatFile,
@@ -769,14 +1058,14 @@ class GoogleDriveSyncManager(
                     localGeminiChat
                 }
 
-            // 10. Daily App Usage History
+            // 10. Daily App Usage History (per-device ID, sub-15m compressed)
             if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
                 runCatching { repository.recordUsageFromDevice() }
             }
             val localAppUsage = repository.getDailyAppUsageOnce()
             val mergedAppUsage: List<DailyAppUsageEntity> =
                 if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
-                    val localAppUsageJson = json.encodeToString(localAppUsage)
+                    val localAppUsageJson = encodeDailyAppUsage(localAppUsage)
                     val remoteAppUsageFile = remoteFiles[FILE_APP_USAGE]
                     if (isRemoteUnchanged(FILE_APP_USAGE, remoteAppUsageFile) &&
                         remoteAppUsageFile?.md5Checksum?.equals(md5Hex(localAppUsageJson), ignoreCase = true) == true
@@ -787,19 +1076,12 @@ class GoogleDriveSyncManager(
                     } else {
                         val remoteAppUsageText = remoteAppUsageFile?.let { readFileTextById(accessToken, it.id) }
                         val remoteAppUsage = remoteAppUsageText?.let { decodeDailyAppUsage(it) }.orEmpty()
-                        val merged = mergeById(localAppUsage, remoteAppUsage) { a, b ->
-                            when {
-                                b.durationMillis > a.durationMillis -> b
-                                a.durationMillis > b.durationMillis -> a
-                                b.updatedAt > a.updatedAt -> b
-                                else -> a
-                            }
-                        }.sortedWith(compareByDescending<DailyAppUsageEntity> { it.dayIso }.thenByDescending { it.durationMillis })
+                        val merged = mergeDailyAppUsageRecords(localAppUsage, remoteAppUsage)
                         repository.replaceDailyAppUsage(merged)
                         uploadIfNeeded(
                             FILE_APP_USAGE,
                             remoteAppUsageFile,
-                            json.encodeToString(merged),
+                            encodeDailyAppUsage(merged),
                             remoteAppUsageText,
                         )
                         merged
@@ -829,9 +1111,7 @@ class GoogleDriveSyncManager(
                     val allLocalBinariesReady = localDocs.all {
                         it.driveFileId.isNotBlank() && java.io.File(it.localPath).exists()
                     }
-                    val localDocsJson = json.encodeToString(
-                        DocumentsSyncPayload(folders = localDocFolders, documents = localDocs),
-                    )
+                    val localDocsJson = encodeDocumentsPayload(localDocFolders, localDocs)
                     val remoteDocsManifestFile = remoteFiles[FILE_DOCUMENTS_MANIFEST]
                     if (!hasLocalTombstoned &&
                         allLocalBinariesReady &&
@@ -918,9 +1198,7 @@ class GoogleDriveSyncManager(
                             downloadMissingFromRemote = true,
                         )
                         repository.replaceDocumentsData(mergedFolders, syncedDocs)
-                        val mergedDocsJson = json.encodeToString(
-                            DocumentsSyncPayload(folders = mergedFolders, documents = syncedDocs),
-                        )
+                        val mergedDocsJson = encodeDocumentsPayload(mergedFolders, syncedDocs)
                         uploadIfNeeded(
                             FILE_DOCUMENTS_MANIFEST,
                             remoteDocsManifestFile,
@@ -966,7 +1244,7 @@ class GoogleDriveSyncManager(
                 email = email.ifBlank { secureConfigStore.getDriveEmail() },
                 folderId = folderId,
                 notesCount = mergedNotes.size,
-                tasksCount = mergedPinnedTasks.size,
+                tasksCount = mergedSyncedTasks.size,
                 transactionsCount = mergedTxs.size,
                 passwordsCount = mergedPasswords.size,
                 examsCount = mergedRegs.size + mergedResults.size,
@@ -1002,7 +1280,9 @@ class GoogleDriveSyncManager(
 
             val notes = repository.getNotesOnce()
             val categories = repository.getCategoriesOnce().ifEmpty { RemainderrRepository.defaultNoteCategories }
-            val tasks = repository.getTasksOnce().filter { it.isPinned || it.isHeaderPinned }
+            val allTasks = repository.getTasksOnce()
+            val pinnedTasks = allTasks.filter { it.isPinned || it.isHeaderPinned }
+            val importedTasks = allTasks.filter { it.isImported }
             val txs = repository.getTransactionsOnce()
             val cards = repository.getCreditCardsOnce()
             val passwords = repository.getPasswordsOnce()
@@ -1038,20 +1318,21 @@ class GoogleDriveSyncManager(
 
             val payloads = buildList {
                 if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
-                    add(FILE_NOTES to json.encodeToString(NotesSyncPayload(notes = notes, categories = categories)))
+                    add(FILE_NOTES to encodeNotesPayload(notes, categories))
                 }
                 if (SecureConfigStore.SYNC_KEY_TASKS in enabledItems) {
-                    add(FILE_TASKS to json.encodeToString(tasks))
+                    add(FILE_TASKS to encodeTasks(pinnedTasks))
+                    add(FILE_IMPORTED_TASKS to encodeTasks(importedTasks, importedMode = true))
                 }
                 if (SecureConfigStore.SYNC_KEY_TRANSACTIONS in enabledItems) {
-                    add(FILE_TRANSACTIONS to json.encodeToString(TransactionsSyncPayload(transactions = txs, creditCards = cards)))
+                    add(FILE_TRANSACTIONS to encodeTransactionsPayload(txs, cards))
                 }
                 if (SecureConfigStore.SYNC_KEY_PASSWORDS in enabledItems) {
-                    add(FILE_PASSWORDS to json.encodeToString(passwords))
+                    add(FILE_PASSWORDS to encodePasswords(passwords))
                 }
                 if (SecureConfigStore.SYNC_KEY_EXAMS in enabledItems) {
                     add(
-                        FILE_EXAMS to json.encodeToString(
+                        FILE_EXAMS to encodeExamsPayload(
                             ExamsSyncPayload(
                                 registrations = regs,
                                 streams = streams,
@@ -1063,29 +1344,25 @@ class GoogleDriveSyncManager(
                     )
                 }
                 if (SecureConfigStore.SYNC_KEY_ACADEMIC_SUMMARIES in enabledItems) {
-                    add(FILE_ACADEMIC_SUMMARIES to json.encodeToString(summaries))
+                    add(FILE_ACADEMIC_SUMMARIES to encodeAcademicSummaries(summaries))
                 }
                 if (SecureConfigStore.SYNC_KEY_EMAIL_SUMMARIES in enabledItems) {
-                    add(FILE_EMAIL_SUMMARIES to json.encodeToString(emailSummaries))
+                    add(FILE_EMAIL_SUMMARIES to encodeEmailSummaries(emailSummaries))
                 }
                 if (SecureConfigStore.SYNC_KEY_GITHUB_SUMMARIES in enabledItems) {
-                    add(FILE_GITHUB_SUMMARIES to json.encodeToString(gitHubSummaries))
+                    add(FILE_GITHUB_SUMMARIES to encodeGitHubSummaries(gitHubSummaries))
                 }
                 if (SecureConfigStore.SYNC_KEY_GEMINI_CHAT in enabledItems) {
                     add(
-                        FILE_GEMINI_CHAT_SUMMARIES to json.encodeToString(
-                            GeminiChatSyncPayload(messages = geminiChatMessages, categories = geminiChatCategories),
-                        ),
+                        FILE_GEMINI_CHAT_SUMMARIES to encodeGeminiChatPayload(geminiChatMessages, geminiChatCategories),
                     )
                 }
                 if (SecureConfigStore.SYNC_KEY_APP_USAGE in enabledItems) {
-                    add(FILE_APP_USAGE to json.encodeToString(appUsageRecords))
+                    add(FILE_APP_USAGE to encodeDailyAppUsage(appUsageRecords))
                 }
                 if (SecureConfigStore.SYNC_KEY_DOCUMENTS in enabledItems) {
                     add(
-                        FILE_DOCUMENTS_MANIFEST to json.encodeToString(
-                            DocumentsSyncPayload(folders = rawDocFolders, documents = uploadedDocs),
-                        ),
+                        FILE_DOCUMENTS_MANIFEST to encodeDocumentsPayload(rawDocFolders, uploadedDocs),
                     )
                 }
             }
@@ -1143,7 +1420,7 @@ class GoogleDriveSyncManager(
                 email = email.ifBlank { secureConfigStore.getDriveEmail() },
                 folderId = folderId,
                 notesCount = notes.size,
-                tasksCount = tasks.size,
+                tasksCount = (pinnedTasks + importedTasks).distinctBy { it.id }.size,
                 transactionsCount = txs.size,
                 passwordsCount = passwords.size,
                 examsCount = regs.size + results.size,
@@ -1185,6 +1462,7 @@ class GoogleDriveSyncManager(
 
             val notesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_NOTES, FILE_NOTES)
             val tasksText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_TASKS, FILE_TASKS)
+            val importedTasksText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_TASKS, FILE_IMPORTED_TASKS)
             val txsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_TRANSACTIONS, FILE_TRANSACTIONS)
             val passwordsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_PASSWORDS, FILE_PASSWORDS)
             val examsText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_EXAMS, FILE_EXAMS)
@@ -1195,16 +1473,16 @@ class GoogleDriveSyncManager(
             val appUsageText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_APP_USAGE, FILE_APP_USAGE)
             val documentsManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DOCUMENTS, FILE_DOCUMENTS_MANIFEST)
 
-            if (notesText == null && tasksText == null && txsText == null && passwordsText == null &&
-                examsText == null && summariesText == null && emailSummariesText == null &&
-                gitHubSummariesText == null && geminiChatText == null && appUsageText == null &&
-                documentsManifestText == null
+            if (notesText == null && tasksText == null && importedTasksText == null && txsText == null &&
+                passwordsText == null && examsText == null && summariesText == null &&
+                emailSummariesText == null && gitHubSummariesText == null && geminiChatText == null &&
+                appUsageText == null && documentsManifestText == null
             ) {
                 throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
 
             var notesCount = repository.getNotesOnce().size
-            var tasksCount = repository.getTasksOnce().count { it.isPinned || it.isHeaderPinned }
+            var tasksCount = repository.getTasksOnce().count { it.isPinned || it.isHeaderPinned || it.isImported }
             var txsCount = repository.getTransactionsOnce().size
             var passwordsCount = repository.getPasswordsOnce().size
             var examsCount = repository.getExamRegistrationsOnce().size + repository.getExamResultsOnce().size
@@ -1225,14 +1503,32 @@ class GoogleDriveSyncManager(
                 restoredBucketIds[SyncTombstoneStore.BUCKET_NOTE_CATEGORIES] =
                     payload.categories.map { c -> SyncTombstoneStore.normalizeCategoryKey(c) }
             }
-            tasksText?.let {
-                val remotePinned = decodeTasks(it).filter { t -> t.isPinned || t.isHeaderPinned }
-                val localUnpinned = repository.getTasksOnce().filter { t -> !t.isPinned && !t.isHeaderPinned }
-                val pinnedIds = remotePinned.map { t -> t.id }.toSet()
-                repository.replaceTasks(localUnpinned.filter { t -> t.id !in pinnedIds } + remotePinned)
-                tasksCount = remotePinned.size
-                restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS] = pinnedIds
-                restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS_UNPINNED] = pinnedIds
+            if (tasksText != null || importedTasksText != null) {
+                val remotePinned = tasksText?.let { txt ->
+                    decodeTasks(txt).filter { t -> t.isPinned || t.isHeaderPinned }
+                }.orEmpty()
+                val remoteImported = importedTasksText?.let { txt ->
+                    decodeTasks(txt, importedMode = true).map { t -> t.copy(isImported = true) }
+                }.orEmpty()
+
+                val syncedMap = linkedMapOf<String, TaskEntity>()
+                remotePinned.forEach { syncedMap[it.id] = it }
+                remoteImported.forEach { imp ->
+                    val existing = syncedMap[imp.id]
+                    syncedMap[imp.id] = if (existing == null) imp else existing.copy(isImported = true)
+                }
+                val syncedList = syncedMap.values.toList()
+                val syncedIds = syncedList.map { it.id }.toSet()
+                val localOther = repository.getTasksOnce().filter { t ->
+                    !t.isPinned && !t.isHeaderPinned && !t.isImported && t.id !in syncedIds
+                }
+                repository.replaceTasks(localOther + syncedList)
+                tasksCount = syncedList.size
+                restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS] = syncedIds
+                val pinnedIds = syncedList.filter { it.isPinned || it.isHeaderPinned }.map { it.id }
+                if (pinnedIds.isNotEmpty()) {
+                    restoredBucketIds[SyncTombstoneStore.BUCKET_TASKS_UNPINNED] = pinnedIds
+                }
             }
             txsText?.let {
                 val payload = decodeTransactionsPayload(it)
@@ -1341,57 +1637,768 @@ class GoogleDriveSyncManager(
         secureConfigStore.clearDriveSyncMetadata()
     }
 
-    private fun decodeNotesPayload(text: String): NotesSyncPayload {
-        return runCatching { json.decodeFromString<NotesSyncPayload>(text) }.getOrElse {
-            val notes = runCatching { json.decodeFromString<List<NoteEntity>>(text) }.getOrDefault(emptyList())
-            NotesSyncPayload(notes = notes, categories = RemainderrRepository.defaultNoteCategories)
-        }
+    private fun encodeNotesPayload(notes: List<NoteEntity>, categories: List<String>): String {
+        val compact = CompactNotesPayload(
+            n = notes.map { note ->
+                CompactNoteDto(
+                    id = note.id,
+                    t = note.title,
+                    c = note.content,
+                    ca = note.createdAt,
+                    fav = note.isFavorite,
+                    dn = note.isCompleted,
+                    cat = note.category,
+                )
+            },
+            cat = categories,
+        )
+        return json.encodeToString(compact)
     }
 
-    private fun decodeTasks(text: String): List<TaskEntity> {
-        return runCatching { json.decodeFromString<List<TaskEntity>>(text) }.getOrDefault(emptyList())
+    private fun decodeNotesPayload(text: String): NotesSyncPayload {
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            when (elem) {
+                is JsonObject -> {
+                    if ("n" in elem || ("cat" in elem && "notes" !in elem)) {
+                        val compact = json.decodeFromJsonElement<CompactNotesPayload>(elem)
+                        NotesSyncPayload(
+                            notes = compact.n.map { dto ->
+                                NoteEntity(
+                                    id = dto.id,
+                                    title = dto.t,
+                                    content = dto.c,
+                                    createdAt = dto.ca,
+                                    isFavorite = dto.fav,
+                                    isCompleted = dto.dn,
+                                    category = dto.cat,
+                                )
+                            },
+                            categories = compact.cat.ifEmpty { RemainderrRepository.defaultNoteCategories },
+                        )
+                    } else {
+                        json.decodeFromJsonElement<NotesSyncPayload>(elem)
+                    }
+                }
+                is JsonArray -> {
+                    val notes = json.decodeFromJsonElement<List<NoteEntity>>(elem)
+                    NotesSyncPayload(notes = notes, categories = RemainderrRepository.defaultNoteCategories)
+                }
+                else -> NotesSyncPayload()
+            }
+        }.getOrDefault(NotesSyncPayload())
+    }
+
+    private fun encodeTasks(tasks: List<TaskEntity>, importedMode: Boolean = false): String {
+        val compact = tasks.map { task ->
+            CompactTaskDto(
+                id = task.id,
+                t = task.title,
+                d = task.description,
+                ok = task.completed,
+                dt = task.date,
+                st = task.startTime,
+                et = task.endTime,
+                p = task.isPinned,
+                hp = task.isHeaderPinned,
+                imp = if (importedMode) false else task.isImported,
+            )
+        }
+        return json.encodeToString(compact)
+    }
+
+    private fun decodeTasks(text: String, importedMode: Boolean = false): List<TaskEntity> {
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonArray || elem.isEmpty()) return@runCatching emptyList()
+            val firstObj = elem.firstOrNull() as? JsonObject ?: return@runCatching emptyList()
+            if ("t" in firstObj || "dt" in firstObj) {
+                json.decodeFromJsonElement<List<CompactTaskDto>>(elem).map { dto ->
+                    TaskEntity(
+                        id = dto.id,
+                        title = dto.t,
+                        description = dto.d,
+                        completed = dto.ok,
+                        date = dto.dt,
+                        startTime = dto.st,
+                        endTime = dto.et,
+                        createdDate = null,
+                        isPinned = dto.p,
+                        isHeaderPinned = dto.hp,
+                        isImported = dto.imp || importedMode,
+                    )
+                }
+            } else {
+                json.decodeFromJsonElement<List<TaskEntity>>(elem).map { t ->
+                    if (importedMode) t.copy(isImported = true) else t
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeTransactionsPayload(
+        transactions: List<TransactionEntity>,
+        creditCards: List<CreditCardEntity>,
+    ): String {
+        val compact = CompactTransactionsPayload(
+            tx = transactions.map { tx ->
+                CompactTransactionDto(id = tx.id, t = tx.title, a = tx.amount, c = tx.category, d = tx.date)
+            },
+            cc = creditCards.map { card ->
+                CompactCreditCardDto(
+                    id = card.id,
+                    bn = card.bankName,
+                    num = card.cardNumber,
+                    exp = card.expiry,
+                    tp = card.type,
+                    h = card.cardHolder,
+                    col = card.color,
+                )
+            },
+        )
+        return json.encodeToString(compact)
     }
 
     private fun decodeTransactionsPayload(text: String): TransactionsSyncPayload {
-        return runCatching { json.decodeFromString<TransactionsSyncPayload>(text) }.getOrElse {
-            val txs = runCatching { json.decodeFromString<List<TransactionEntity>>(text) }.getOrDefault(emptyList())
-            TransactionsSyncPayload(transactions = txs, creditCards = emptyList())
-        }
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            when (elem) {
+                is JsonObject -> {
+                    if ("tx" in elem || ("cc" in elem && "transactions" !in elem)) {
+                        val compact = json.decodeFromJsonElement<CompactTransactionsPayload>(elem)
+                        TransactionsSyncPayload(
+                            transactions = compact.tx.map { dto ->
+                                TransactionEntity(id = dto.id, title = dto.t, amount = dto.a, category = dto.c, date = dto.d)
+                            },
+                            creditCards = compact.cc.map { dto ->
+                                CreditCardEntity(
+                                    id = dto.id,
+                                    bankName = dto.bn,
+                                    cardNumber = dto.num,
+                                    expiry = dto.exp,
+                                    type = dto.tp,
+                                    cardHolder = dto.h,
+                                    color = dto.col,
+                                )
+                            },
+                        )
+                    } else {
+                        json.decodeFromJsonElement<TransactionsSyncPayload>(elem)
+                    }
+                }
+                is JsonArray -> {
+                    val txs = json.decodeFromJsonElement<List<TransactionEntity>>(elem)
+                    TransactionsSyncPayload(transactions = txs, creditCards = emptyList())
+                }
+                else -> TransactionsSyncPayload()
+            }
+        }.getOrDefault(TransactionsSyncPayload())
+    }
+
+    private fun encodePasswords(passwords: List<PasswordEntity>): String {
+        return json.encodeToString(
+            passwords.map { CompactPasswordDto(id = it.id, s = it.site, u = it.username, p = it.password) },
+        )
     }
 
     private fun decodePasswords(text: String): List<PasswordEntity> {
-        return runCatching { json.decodeFromString<List<PasswordEntity>>(text) }.getOrDefault(emptyList())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonArray || elem.isEmpty()) return@runCatching emptyList()
+            val firstObj = elem.firstOrNull() as? JsonObject ?: return@runCatching emptyList()
+            if ("s" in firstObj && "site" !in firstObj) {
+                json.decodeFromJsonElement<List<CompactPasswordDto>>(elem).map {
+                    PasswordEntity(id = it.id, site = it.s, username = it.u, password = it.p)
+                }
+            } else {
+                json.decodeFromJsonElement<List<PasswordEntity>>(elem)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeExamsPayload(payload: ExamsSyncPayload): String {
+        val compact = CompactExamsPayload(
+            r = payload.registrations.map {
+                CompactExamRegDto(
+                    id = it.id,
+                    s = it.stream,
+                    n = it.examName,
+                    d = it.examDate,
+                    reg = it.isRegistered,
+                    dn = it.isCompleted,
+                    u = it.updatedAt,
+                )
+            },
+            s = payload.streams.map {
+                CompactExamStreamDto(id = it.id, n = it.name, o = it.sortOrder, u = it.updatedAt)
+            },
+            res = payload.results.map {
+                CompactExamResultDto(
+                    id = it.id,
+                    sid = it.streamId,
+                    n = it.examName,
+                    trm = it.term,
+                    y = it.year,
+                    f = it.totalOutOfFinal,
+                    tt = it.totalOutOfThisTerm,
+                    u = it.updatedAt,
+                )
+            },
+            m = payload.subjectMarks.map {
+                CompactExamMarkDto(
+                    id = it.id,
+                    rid = it.examResultId,
+                    n = it.name,
+                    m = it.marksObtained,
+                    tt = it.outOfThisTerm,
+                    f = it.outOfFinal,
+                    o = it.sortOrder,
+                    u = it.updatedAt,
+                )
+            },
+            yc = payload.yearConfigs.map {
+                CompactExamYearDto(y = it.year, tot = it.totalExams, u = it.updatedAt)
+            },
+        )
+        return json.encodeToString(compact)
     }
 
     private fun decodeExamsPayload(text: String): ExamsSyncPayload {
-        return runCatching { json.decodeFromString<ExamsSyncPayload>(text) }.getOrDefault(ExamsSyncPayload())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonObject) return@runCatching ExamsSyncPayload()
+            val isLegacy = "registrations" in elem || "streams" in elem || "results" in elem || "subjectMarks" in elem
+            if (!isLegacy && ("r" in elem || "s" in elem || "res" in elem || "m" in elem || "yc" in elem)) {
+                val c = json.decodeFromJsonElement<CompactExamsPayload>(elem)
+                ExamsSyncPayload(
+                    registrations = c.r.map {
+                        ExamRegistrationEntity(
+                            id = it.id,
+                            stream = it.s,
+                            examName = it.n,
+                            examDate = it.d,
+                            isRegistered = it.reg,
+                            isCompleted = it.dn,
+                            receiptPath = null,
+                            updatedAt = it.u,
+                        )
+                    },
+                    streams = c.s.map {
+                        ExamStreamEntity(id = it.id, name = it.n, sortOrder = it.o, updatedAt = it.u)
+                    },
+                    results = c.res.map {
+                        ExamResultEntity(
+                            id = it.id,
+                            streamId = it.sid,
+                            examName = it.n,
+                            term = it.trm,
+                            year = it.y,
+                            totalOutOfFinal = it.f,
+                            totalOutOfThisTerm = it.tt,
+                            updatedAt = it.u,
+                        )
+                    },
+                    subjectMarks = c.m.map {
+                        ExamSubjectMarkEntity(
+                            id = it.id,
+                            examResultId = it.rid,
+                            name = it.n,
+                            marksObtained = it.m,
+                            outOfThisTerm = it.tt,
+                            outOfFinal = it.f,
+                            sortOrder = it.o,
+                            updatedAt = it.u,
+                        )
+                    },
+                    yearConfigs = c.yc.map {
+                        ExamYearConfigEntity(year = it.y, totalExams = it.tot, updatedAt = it.u)
+                    },
+                )
+            } else {
+                json.decodeFromJsonElement<ExamsSyncPayload>(elem)
+            }
+        }.getOrDefault(ExamsSyncPayload())
+    }
+
+    private fun encodeAcademicSummaries(items: List<AcademicSummaryEntity>): String {
+        return json.encodeToString(
+            items.map {
+                CompactAcademicSummaryDto(
+                    id = it.id,
+                    ws = it.windowStartMillis,
+                    we = it.windowEndMillis,
+                    g = it.groupSummary,
+                    cnt = it.messageCount,
+                    txt = it.summaryText,
+                    man = it.isManual,
+                    c = it.createdAt,
+                )
+            },
+        )
     }
 
     private fun decodeAcademicSummaries(text: String): List<AcademicSummaryEntity> {
-        return runCatching { json.decodeFromString<List<AcademicSummaryEntity>>(text) }.getOrDefault(emptyList())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonArray || elem.isEmpty()) return@runCatching emptyList()
+            val firstObj = elem.firstOrNull() as? JsonObject ?: return@runCatching emptyList()
+            if ("txt" in firstObj) {
+                json.decodeFromJsonElement<List<CompactAcademicSummaryDto>>(elem).map {
+                    AcademicSummaryEntity(
+                        id = it.id,
+                        windowStartMillis = it.ws,
+                        windowEndMillis = it.we,
+                        groupSummary = it.g,
+                        messageCount = it.cnt,
+                        summaryText = it.txt,
+                        isManual = it.man,
+                        createdAt = it.c,
+                    )
+                }
+            } else {
+                json.decodeFromJsonElement<List<AcademicSummaryEntity>>(elem)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeEmailSummaries(items: List<EmailBatchSummaryEntity>): String {
+        return json.encodeToString(
+            items.map {
+                CompactEmailSummaryDto(
+                    id = it.id,
+                    bs = it.batchStartMillis,
+                    be = it.batchEndMillis,
+                    lbl = it.trackedEmailsLabel,
+                    cnt = it.emailCount,
+                    txt = it.summaryText,
+                    c = it.createdAt,
+                )
+            },
+        )
     }
 
     private fun decodeEmailSummaries(text: String): List<EmailBatchSummaryEntity> {
-        return runCatching { json.decodeFromString<List<EmailBatchSummaryEntity>>(text) }.getOrDefault(emptyList())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonArray || elem.isEmpty()) return@runCatching emptyList()
+            val firstObj = elem.firstOrNull() as? JsonObject ?: return@runCatching emptyList()
+            if ("txt" in firstObj) {
+                json.decodeFromJsonElement<List<CompactEmailSummaryDto>>(elem).map {
+                    EmailBatchSummaryEntity(
+                        id = it.id,
+                        batchStartMillis = it.bs,
+                        batchEndMillis = it.be,
+                        trackedEmailsLabel = it.lbl,
+                        emailCount = it.cnt,
+                        summaryText = it.txt,
+                        modelId = "",
+                        createdAt = it.c,
+                    )
+                }
+            } else {
+                json.decodeFromJsonElement<List<EmailBatchSummaryEntity>>(elem)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeGitHubSummaries(items: List<GitHubDailySummaryEntity>): String {
+        return json.encodeToString(
+            items.map {
+                CompactGitHubSummaryDto(
+                    id = it.id,
+                    d = it.dayIso,
+                    cnt = it.commitCount,
+                    r = it.repoSummary,
+                    txt = it.summaryText,
+                    c = it.createdAt,
+                )
+            },
+        )
     }
 
     private fun decodeGitHubSummaries(text: String): List<GitHubDailySummaryEntity> {
-        return runCatching { json.decodeFromString<List<GitHubDailySummaryEntity>>(text) }.getOrDefault(emptyList())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonArray || elem.isEmpty()) return@runCatching emptyList()
+            val firstObj = elem.firstOrNull() as? JsonObject ?: return@runCatching emptyList()
+            if ("txt" in firstObj) {
+                json.decodeFromJsonElement<List<CompactGitHubSummaryDto>>(elem).map {
+                    GitHubDailySummaryEntity(
+                        id = it.id,
+                        dayIso = it.d,
+                        commitCount = it.cnt,
+                        repoSummary = it.r,
+                        summaryText = it.txt,
+                        modelId = "",
+                        createdAt = it.c,
+                    )
+                }
+            } else {
+                json.decodeFromJsonElement<List<GitHubDailySummaryEntity>>(elem)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeGeminiChatPayload(
+        messages: List<GeminiChatMessageEntity>,
+        categories: List<String>,
+    ): String {
+        val compact = CompactGeminiChatPayload(
+            m = messages.map {
+                CompactGeminiChatMsgDto(
+                    id = it.id,
+                    d = it.dayIso,
+                    r = it.role,
+                    txt = it.content,
+                    cat = it.category,
+                    c = it.createdAt,
+                )
+            },
+            cat = categories,
+        )
+        return json.encodeToString(compact)
     }
 
     private fun decodeGeminiChatPayload(text: String): GeminiChatSyncPayload {
-        return runCatching { json.decodeFromString<GeminiChatSyncPayload>(text) }.getOrElse {
-            val msgs = runCatching { json.decodeFromString<List<GeminiChatMessageEntity>>(text) }.getOrDefault(emptyList())
-            GeminiChatSyncPayload(messages = msgs, categories = emptyList())
-        }
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            when (elem) {
+                is JsonObject -> {
+                    if ("m" in elem || ("cat" in elem && "messages" !in elem)) {
+                        val compact = json.decodeFromJsonElement<CompactGeminiChatPayload>(elem)
+                        GeminiChatSyncPayload(
+                            messages = compact.m.map { dto ->
+                                GeminiChatMessageEntity(
+                                    id = dto.id,
+                                    dayIso = dto.d,
+                                    role = dto.r,
+                                    content = dto.txt,
+                                    modelId = "",
+                                    imagePath = null,
+                                    category = dto.cat,
+                                    createdAt = dto.c,
+                                )
+                            },
+                            categories = compact.cat,
+                        )
+                    } else {
+                        json.decodeFromJsonElement<GeminiChatSyncPayload>(elem)
+                    }
+                }
+                is JsonArray -> {
+                    val msgs = json.decodeFromJsonElement<List<GeminiChatMessageEntity>>(elem)
+                    GeminiChatSyncPayload(messages = msgs, categories = emptyList())
+                }
+                else -> GeminiChatSyncPayload()
+            }
+        }.getOrDefault(GeminiChatSyncPayload())
+    }
+
+    private fun encodeDailyAppUsage(records: List<DailyAppUsageEntity>): String {
+        val currentDevId = secureConfigStore.getOrCreateDeviceId()
+        val currentDevName = secureConfigStore.getDeviceName()
+        val devsMap = linkedMapOf<String, String>()
+        val daysList = mutableListOf<CompactUsageDayDto>()
+
+        val grouped = records
+            .filter { it.durationMillis > 0L }
+            .groupBy { entity ->
+                val devId = entity.deviceId.ifBlank { currentDevId }
+                entity.dayIso to devId
+            }
+
+        grouped.entries
+            .sortedWith(compareByDescending<Map.Entry<Pair<String, String>, List<DailyAppUsageEntity>>> { it.key.first }.thenBy { it.key.second })
+            .forEach { (key, rows) ->
+                val (dayIso, devId) = key
+                val devName = rows.firstNotNullOfOrNull { it.deviceName.takeIf { n -> n.isNotBlank() } }
+                    ?: if (devId == currentDevId) currentDevName else "Device ${devId.take(6)}"
+                devsMap[devId] = devName
+
+                val compressed = AppUsageStatsHelper.compressUnder15mItems(
+                    rows.map { r ->
+                        AppUsageItem(
+                            packageName = r.packageName,
+                            appName = r.appName,
+                            durationMillis = r.durationMillis,
+                            colorInt = r.colorInt,
+                            sessionCount = r.sessionCount,
+                        )
+                    },
+                )
+                val majorApps = compressed
+                    .filter { it.packageName != AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE }
+                    .map { app ->
+                        CompactUsageAppDto(
+                            p = app.packageName,
+                            n = app.appName,
+                            ms = app.durationMillis,
+                            s = app.sessionCount,
+                        )
+                    }
+                val sub15m = compressed
+                    .firstOrNull { it.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE }
+                    ?.let { sub ->
+                        CompactSub15mDto(
+                            n = sub.appName,
+                            ms = sub.durationMillis,
+                            s = sub.sessionCount,
+                        )
+                    }
+
+                if (majorApps.isNotEmpty() || sub15m != null) {
+                    daysList.add(
+                        CompactUsageDayDto(
+                            d = dayIso,
+                            dev = devId,
+                            u = rows.maxOfOrNull { it.updatedAt } ?: System.currentTimeMillis(),
+                            a = majorApps,
+                            sub = sub15m,
+                        ),
+                    )
+                }
+            }
+
+        return json.encodeToString(CompactAppUsagePayload(devs = devsMap, days = daysList))
     }
 
     private fun decodeDailyAppUsage(text: String): List<DailyAppUsageEntity> {
-        return runCatching { json.decodeFromString<List<DailyAppUsageEntity>>(text) }.getOrDefault(emptyList())
+        val currentDevId = secureConfigStore.getOrCreateDeviceId()
+        val currentDevName = secureConfigStore.getDeviceName()
+
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            when (elem) {
+                is JsonObject -> {
+                    val compact = json.decodeFromJsonElement<CompactAppUsagePayload>(elem)
+                    val out = mutableListOf<DailyAppUsageEntity>()
+                    compact.days.forEach { day ->
+                        val devId = day.dev.ifBlank { currentDevId }
+                        val devName = compact.devs[devId].orEmpty().ifBlank {
+                            if (devId == currentDevId) currentDevName else "Device ${devId.take(6)}"
+                        }
+                        val rawItems = day.a.mapIndexed { idx, app ->
+                            AppUsageItem(
+                                packageName = app.p,
+                                appName = app.n,
+                                durationMillis = app.ms,
+                                colorInt = AppUsageStatsHelper.colorForIndex(idx),
+                                sessionCount = app.s,
+                            )
+                        } + listOfNotNull(
+                            day.sub?.let { sub ->
+                                AppUsageItem(
+                                    packageName = AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE,
+                                    appName = sub.n,
+                                    durationMillis = sub.ms,
+                                    colorInt = AppUsageStatsHelper.OTHER_SLICE_COLOR,
+                                    sessionCount = sub.s,
+                                )
+                            },
+                        )
+                        AppUsageStatsHelper.compressUnder15mItems(rawItems).forEach { item ->
+                            out.add(
+                                DailyAppUsageEntity(
+                                    id = "${day.d}|$devId|${item.packageName}",
+                                    dayIso = day.d,
+                                    packageName = item.packageName,
+                                    appName = item.appName,
+                                    durationMillis = item.durationMillis,
+                                    sessionCount = item.sessionCount,
+                                    colorInt = item.colorInt,
+                                    updatedAt = day.u,
+                                    deviceId = devId,
+                                    deviceName = devName,
+                                ),
+                            )
+                        }
+                    }
+                    out
+                }
+                is JsonArray -> {
+                    val legacy = json.decodeFromJsonElement<List<DailyAppUsageEntity>>(elem)
+                    legacy.groupBy { r ->
+                        r.dayIso to r.deviceId.ifBlank { currentDevId }
+                    }.flatMap { (key, rows) ->
+                        val (dayIso, devId) = key
+                        val devName = rows.firstNotNullOfOrNull { it.deviceName.takeIf { n -> n.isNotBlank() } }
+                            ?: if (devId == currentDevId) currentDevName else "Device ${devId.take(6)}"
+                        val updatedAt = rows.maxOfOrNull { it.updatedAt } ?: System.currentTimeMillis()
+                        val compressed = AppUsageStatsHelper.compressUnder15mItems(
+                            rows.map { r ->
+                                AppUsageItem(
+                                    packageName = r.packageName,
+                                    appName = r.appName,
+                                    durationMillis = r.durationMillis,
+                                    colorInt = r.colorInt,
+                                    sessionCount = r.sessionCount,
+                                )
+                            },
+                        )
+                        compressed.map { item ->
+                            DailyAppUsageEntity(
+                                id = "$dayIso|$devId|${item.packageName}",
+                                dayIso = dayIso,
+                                packageName = item.packageName,
+                                appName = item.appName,
+                                durationMillis = item.durationMillis,
+                                sessionCount = item.sessionCount,
+                                colorInt = item.colorInt,
+                                updatedAt = updatedAt,
+                                deviceId = devId,
+                                deviceName = devName,
+                            )
+                        }
+                    }
+                }
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun mergeDailyAppUsageRecords(
+        local: List<DailyAppUsageEntity>,
+        remote: List<DailyAppUsageEntity>,
+    ): List<DailyAppUsageEntity> {
+        val currentDevId = secureConfigStore.getOrCreateDeviceId()
+        val currentDevName = secureConfigStore.getDeviceName()
+
+        fun normalizeGroupKey(r: DailyAppUsageEntity): Pair<String, String> =
+            r.dayIso to r.deviceId.ifBlank { currentDevId }
+
+        val localByDayDev = local.filter { it.durationMillis > 0L }.groupBy(::normalizeGroupKey)
+        val remoteByDayDev = remote.filter { it.durationMillis > 0L }.groupBy(::normalizeGroupKey)
+        val allKeys = (localByDayDev.keys + remoteByDayDev.keys).toSet()
+
+        val result = mutableListOf<DailyAppUsageEntity>()
+        allKeys.forEach { key ->
+            val (dayIso, devId) = key
+            val lRows = localByDayDev[key].orEmpty()
+            val rRows = remoteByDayDev[key].orEmpty()
+            val mergedRaw = mergeById(
+                lRows.map { it.copy(id = "$dayIso|$devId|${it.packageName}", deviceId = devId) },
+                rRows.map { it.copy(id = "$dayIso|$devId|${it.packageName}", deviceId = devId) },
+            ) { a, b ->
+                when {
+                    a.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE -> {
+                        val picked = if (b.updatedAt > a.updatedAt) b else a
+                        val combinedNames = listOf(a.appName, b.appName)
+                            .flatMap { it.split(",") }
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                            .joinToString(", ")
+                        picked.copy(
+                            appName = combinedNames.ifBlank { picked.appName },
+                            durationMillis = maxOf(a.durationMillis, b.durationMillis),
+                            sessionCount = maxOf(a.sessionCount, b.sessionCount),
+                        )
+                    }
+                    b.durationMillis > a.durationMillis -> b
+                    a.durationMillis > b.durationMillis -> a
+                    b.updatedAt > a.updatedAt -> b
+                    else -> a
+                }
+            }
+            val devName = mergedRaw.firstNotNullOfOrNull { it.deviceName.takeIf { n -> n.isNotBlank() } }
+                ?: if (devId == currentDevId) currentDevName else "Device ${devId.take(6)}"
+            val maxUpdatedAt = mergedRaw.maxOfOrNull { it.updatedAt } ?: System.currentTimeMillis()
+            val compressed = AppUsageStatsHelper.compressUnder15mItems(
+                mergedRaw.map { r ->
+                    AppUsageItem(
+                        packageName = r.packageName,
+                        appName = r.appName,
+                        durationMillis = r.durationMillis,
+                        colorInt = r.colorInt,
+                        sessionCount = r.sessionCount,
+                    )
+                },
+            )
+            compressed.forEach { item ->
+                result.add(
+                    DailyAppUsageEntity(
+                        id = "$dayIso|$devId|${item.packageName}",
+                        dayIso = dayIso,
+                        packageName = item.packageName,
+                        appName = item.appName,
+                        durationMillis = item.durationMillis,
+                        sessionCount = item.sessionCount,
+                        colorInt = item.colorInt,
+                        updatedAt = maxUpdatedAt,
+                        deviceId = devId,
+                        deviceName = devName,
+                    ),
+                )
+            }
+        }
+        return result.sortedWith(
+            compareByDescending<DailyAppUsageEntity> { it.dayIso }
+                .thenBy { it.deviceId }
+                .thenByDescending { it.durationMillis },
+        )
+    }
+
+    private fun encodeDocumentsPayload(
+        folders: List<DocumentFolderEntity>,
+        documents: List<VaultDocumentEntity>,
+    ): String {
+        val compact = CompactDocumentsPayload(
+            f = folders.map {
+                CompactDocFolderDto(id = it.id, n = it.name, pid = it.parentId, c = it.createdAt, u = it.updatedAt)
+            },
+            d = documents.map {
+                CompactVaultDocDto(
+                    id = it.id,
+                    fid = it.folderId,
+                    t = it.title,
+                    fn = it.fileName,
+                    mt = it.mimeType,
+                    os = it.originalSizeBytes,
+                    cs = it.compressedSizeBytes,
+                    pg = it.pageCount,
+                    md5 = it.fileMd5,
+                    did = it.driveFileId,
+                    c = it.createdAt,
+                    u = it.updatedAt,
+                )
+            },
+        )
+        return json.encodeToString(compact)
     }
 
     private fun decodeDocumentsPayload(text: String): DocumentsSyncPayload {
-        return runCatching { json.decodeFromString<DocumentsSyncPayload>(text) }.getOrDefault(DocumentsSyncPayload())
+        return runCatching {
+            val elem = json.parseToJsonElement(text)
+            if (elem !is JsonObject) return@runCatching DocumentsSyncPayload()
+            val isLegacy = "folders" in elem || "documents" in elem
+            if (!isLegacy && ("f" in elem || "d" in elem)) {
+                val compact = json.decodeFromJsonElement<CompactDocumentsPayload>(elem)
+                DocumentsSyncPayload(
+                    folders = compact.f.map {
+                        DocumentFolderEntity(id = it.id, name = it.n, parentId = it.pid, createdAt = it.c, updatedAt = it.u)
+                    },
+                    documents = compact.d.map {
+                        VaultDocumentEntity(
+                            id = it.id,
+                            folderId = it.fid,
+                            title = it.t,
+                            fileName = it.fn,
+                            mimeType = it.mt,
+                            localPath = "",
+                            originalSizeBytes = it.os,
+                            compressedSizeBytes = it.cs,
+                            pageCount = it.pg,
+                            fileMd5 = it.md5,
+                            driveFileId = it.did,
+                            createdAt = it.c,
+                            updatedAt = it.u,
+                        )
+                    },
+                )
+            } else {
+                json.decodeFromJsonElement<DocumentsSyncPayload>(elem)
+            }
+        }.getOrDefault(DocumentsSyncPayload())
     }
 
     private fun decodeTombstonesPayload(text: String): SyncTombstonesPayload {

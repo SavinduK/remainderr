@@ -64,6 +64,7 @@ import com.example.R
 import com.example.RemainderrApplication
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.AppDatabase
+import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.EmailBatchSummaryEntity
 import com.example.data.local.ExamRegistrationEntity
 import com.example.data.local.GitHubCommitEntity
@@ -81,6 +82,7 @@ import com.example.ui.exams.ExamCardTone
 import androidx.glance.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -103,6 +105,8 @@ private data class InitialWidgetSnapshot(
     val scheduledResults: List<ScheduledAiResultEntity>,
     val gitHubCommits: List<GitHubCommitEntity>,
     val gitHubSummaries: List<GitHubDailySummaryEntity>,
+    val dailyAppUsage: List<DailyAppUsageEntity>,
+    val liveUsageSnapshot: AppUsageSnapshot,
 )
 
 class RemainderrWidget : GlanceAppWidget() {
@@ -113,7 +117,8 @@ class RemainderrWidget : GlanceAppWidget() {
         const val PAGE_MSG_SUMMARIES = 2
         const val PAGE_SCHEDULED_AI = 3
         const val PAGE_GITHUB_SUMMARIES = 4
-        const val PAGE_COUNT = 5
+        const val PAGE_USAGE = 5
+        const val PAGE_COUNT = 6
 
         const val EXTRA_WIDGET_DESTINATION = "widget_destination"
         const val DEST_TASKS = "tasks"
@@ -123,6 +128,8 @@ class RemainderrWidget : GlanceAppWidget() {
         const val DEST_EMAIL_TRACKING = "email_tracking"
         const val DEST_GITHUB_ACTIVITY = "github_activity"
         const val DEST_SCHEDULED_AI = "scheduled_ai"
+        const val DEST_APP_USAGE = "app_usage"
+        const val DEST_WIDGET_CUSTOMIZE = "widget_customize"
 
         private val widgetRepoColors = listOf(
             Color(0xFF3B82F6),
@@ -158,6 +165,13 @@ class RemainderrWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val db = AppDatabase.getInstance(context)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val todayIso = today.toString()
+        val configStore = SecureConfigStore(context)
+        val currentDeviceId = configStore.getOrCreateDeviceId()
+        val currentDeviceName = configStore.getDeviceName()
+
         val initial = withContext(Dispatchers.IO) {
             InitialWidgetSnapshot(
                 tasks = db.taskDao().getAllOnce(),
@@ -167,12 +181,15 @@ class RemainderrWidget : GlanceAppWidget() {
                 scheduledResults = db.scheduledAiResultDao().getAllOnce(),
                 gitHubCommits = db.gitHubCommitDao().getAllOnce(),
                 gitHubSummaries = db.gitHubDailySummaryDao().getAllOnce(),
+                dailyAppUsage = db.dailyAppUsageDao().getByDayOnce(todayIso),
+                liveUsageSnapshot = AppUsageStatsHelper.loadTodayAppUsage(context),
             )
         }
-        val optionalTabs = SecureConfigStore(context).getWidgetOptionalTabs()
+        val optionalTabs = configStore.getWidgetOptionalTabs()
         val visiblePages = buildList {
             add(PAGE_TASKS)
             add(PAGE_MSG_SUMMARIES)
+            add(PAGE_USAGE)
             if (SecureConfigStore.WIDGET_TAB_EMAIL in optionalTabs) add(PAGE_EMAIL_SUMMARIES)
             if (SecureConfigStore.WIDGET_TAB_GITHUB in optionalTabs) add(PAGE_GITHUB_SUMMARIES)
             if (SecureConfigStore.WIDGET_TAB_SCHEDULED in optionalTabs) add(PAGE_SCHEDULED_AI)
@@ -192,6 +209,7 @@ class RemainderrWidget : GlanceAppWidget() {
             val scheduledResults by db.scheduledAiResultDao().observeAll().collectAsState(initial = initial.scheduledResults)
             val gitHubCommits by db.gitHubCommitDao().observeAll().collectAsState(initial = initial.gitHubCommits)
             val gitHubSummaries by db.gitHubDailySummaryDao().observeAll().collectAsState(initial = initial.gitHubSummaries)
+            val todayUsageRows by db.dailyAppUsageDao().observeByDay(todayIso).collectAsState(initial = initial.dailyAppUsage)
 
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
@@ -247,6 +265,19 @@ class RemainderrWidget : GlanceAppWidget() {
 
             val examSummary = buildExamSummary(registrations, today)
 
+            val usageSnapshot = buildWidgetUsageSnapshot(
+                context = context,
+                liveSnapshot = initial.liveUsageSnapshot,
+                persistedRows = todayUsageRows,
+                currentDeviceId = currentDeviceId,
+            )
+            val syncedDeviceTotals = buildSyncedDeviceTotals(
+                persistedRows = todayUsageRows,
+                liveSnapshot = initial.liveUsageSnapshot,
+                currentDeviceId = currentDeviceId,
+                currentDeviceName = currentDeviceName,
+            )
+
             WidgetRoot(
                 currentPage = currentPage,
                 visiblePages = visiblePages,
@@ -259,6 +290,8 @@ class RemainderrWidget : GlanceAppWidget() {
                 scheduledResults = latestScheduledResults,
                 gitHubCommits = gitHubCommits,
                 gitHubSummaries = latestGitHubSummaries,
+                usageSnapshot = usageSnapshot,
+                syncedDeviceTotals = syncedDeviceTotals,
                 isRefreshing = isRefreshing,
                 refreshStatus = refreshStatus,
                 zone = zone,
@@ -322,6 +355,8 @@ class RemainderrWidget : GlanceAppWidget() {
         scheduledResults: List<ScheduledAiResultEntity>,
         gitHubCommits: List<GitHubCommitEntity>,
         gitHubSummaries: List<GitHubDailySummaryEntity>,
+        usageSnapshot: AppUsageSnapshot,
+        syncedDeviceTotals: List<Pair<String, Long>>,
         isRefreshing: Boolean,
         refreshStatus: String,
         zone: ZoneId,
@@ -344,6 +379,13 @@ class RemainderrWidget : GlanceAppWidget() {
                         isRefreshing = isRefreshing,
                         refreshStatus = refreshStatus,
                         zone = zone,
+                    )
+                    PAGE_USAGE -> UsagePage(
+                        today = today,
+                        snapshot = usageSnapshot,
+                        syncedDeviceTotals = syncedDeviceTotals,
+                        isRefreshing = isRefreshing,
+                        refreshStatus = refreshStatus,
                     )
                     PAGE_EMAIL_SUMMARIES -> EmailSummariesPage(
                         summaries = emailSummaries,
@@ -1050,6 +1092,284 @@ class RemainderrWidget : GlanceAppWidget() {
     }
 
     @Composable
+    private fun UsagePage(
+        today: LocalDate,
+        snapshot: AppUsageSnapshot,
+        syncedDeviceTotals: List<Pair<String, Long>>,
+        isRefreshing: Boolean,
+        refreshStatus: String,
+    ) {
+        val context = LocalContext.current
+        val openUsageAction = actionStartActivity(buildOpenAppIntent(context, DEST_APP_USAGE))
+        val grantAccessAction = actionStartActivity(AppUsageStatsHelper.buildUsageAccessSettingsIntent(context))
+        val pieBitmap = AppUsageStatsHelper.renderAppUsagePieChartBitmap(snapshot, sizePx = 380)
+        val totalDevicesMillis = syncedDeviceTotals.sumOf { it.second }
+        val statusText = refreshStatus.ifBlank {
+            val dateShort = today.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+            if (totalDevicesMillis > 0L && syncedDeviceTotals.size > 1) {
+                "$dateShort • ${syncedDeviceTotals.size} devices (${AppUsageStatsHelper.formatDurationShort(totalDevicesMillis)})"
+            } else if (snapshot.totalMillis > 0L) {
+                "$dateShort • ${AppUsageStatsHelper.formatDurationShort(snapshot.totalMillis)}"
+            } else {
+                dateShort
+            }
+        }
+
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            SummaryPageHeader(
+                title = "USAGE",
+                pillColor = Color(0x5510B981),
+                titleColor = Color(0xFF6EE7B7),
+                destination = DEST_APP_USAGE,
+                isRefreshing = isRefreshing,
+                refreshStatus = statusText,
+            )
+
+            if (!snapshot.hasPermission && snapshot.items.isEmpty()) {
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .cornerRadius(14.dp)
+                        .background(Color(0x24FFFFFF))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Usage Access Needed",
+                        style = TextStyle(
+                            color = ColorProvider(Color.White),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                    Spacer(modifier = GlanceModifier.height(4.dp))
+                    Text(
+                        text = "Allow Usage Access to view today's app usage breakdown.",
+                        style = TextStyle(
+                            color = ColorProvider(Color(0xB8FFFFFF)),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 2,
+                    )
+                    Spacer(modifier = GlanceModifier.height(8.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .cornerRadius(10.dp)
+                            .background(Color(0xFF10B981))
+                            .clickable(grantAccessAction)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Grant Access",
+                            style = TextStyle(
+                                color = ColorProvider(Color.White),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .cornerRadius(14.dp)
+                        .background(Color(0x20FFFFFF))
+                        .clickable(openUsageAction)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .defaultWeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(
+                            provider = ImageProvider(pieBitmap),
+                            contentDescription = "Today's app usage pie chart",
+                            modifier = GlanceModifier.size(106.dp),
+                        )
+
+                        Spacer(modifier = GlanceModifier.width(10.dp))
+
+                        if (snapshot.topSlicesForChart.isEmpty() || snapshot.totalMillis <= 0L) {
+                            Column(
+                                modifier = GlanceModifier.defaultWeight(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No usage yet today",
+                                    style = TextStyle(
+                                        color = ColorProvider(Color.White),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                                Spacer(modifier = GlanceModifier.height(3.dp))
+                                Text(
+                                    text = "App foreground times appear here as you use apps.",
+                                    style = TextStyle(
+                                        color = ColorProvider(Color(0xA6FFFFFF)),
+                                        fontSize = 10.5.sp,
+                                    ),
+                                    maxLines = 3,
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = GlanceModifier.defaultWeight(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                snapshot.topSlicesForChart.take(5).forEach { slice ->
+                                    val pct = if (snapshot.totalMillis > 0L) {
+                                        ((slice.durationMillis.toFloat() / snapshot.totalMillis.toFloat()) * 100f)
+                                            .roundToInt()
+                                    } else {
+                                        0
+                                    }
+                                    Row(
+                                        modifier = GlanceModifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 1.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = GlanceModifier
+                                                .size(7.dp)
+                                                .cornerRadius(4.dp)
+                                                .background(Color(slice.colorInt)),
+                                        ) {}
+                                        Spacer(modifier = GlanceModifier.width(5.dp))
+                                        Text(
+                                            text = slice.appName,
+                                            style = TextStyle(
+                                                color = ColorProvider(Color.White),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            modifier = GlanceModifier.defaultWeight(),
+                                            maxLines = 1,
+                                        )
+                                        Spacer(modifier = GlanceModifier.width(5.dp))
+                                        Text(
+                                            text = AppUsageStatsHelper.formatDurationShort(slice.durationMillis),
+                                            style = TextStyle(
+                                                color = ColorProvider(Color(0xFF93C5FD)),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            maxLines = 1,
+                                        )
+                                        Spacer(modifier = GlanceModifier.width(4.dp))
+                                        Text(
+                                            text = "${pct}%",
+                                            style = TextStyle(
+                                                color = ColorProvider(Color(0x99FFFFFF)),
+                                                fontSize = 9.5.sp,
+                                            ),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (syncedDeviceTotals.size > 1) {
+                        Spacer(modifier = GlanceModifier.height(4.dp))
+                        val deviceSummary = syncedDeviceTotals.take(3).joinToString(" • ") { (name, ms) ->
+                            "${name.take(12)}: ${AppUsageStatsHelper.formatDurationShort(ms)}"
+                        }
+                        Text(
+                            text = deviceSummary,
+                            style = TextStyle(
+                                color = ColorProvider(Color(0xAAFFFFFF)),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildWidgetUsageSnapshot(
+        context: Context,
+        liveSnapshot: AppUsageSnapshot,
+        persistedRows: List<DailyAppUsageEntity>,
+        currentDeviceId: String,
+    ): AppUsageSnapshot {
+        val currentPersisted = persistedRows.filter { row ->
+            row.deviceId.isBlank() || row.deviceId == currentDeviceId
+        }
+        if (liveSnapshot.hasPermission && liveSnapshot.items.isNotEmpty()) {
+            return liveSnapshot
+        }
+        val sourceRows = if (currentPersisted.isNotEmpty()) currentPersisted else persistedRows
+        if (sourceRows.isEmpty()) return liveSnapshot
+
+        val grouped = sourceRows.groupBy { it.packageName }.map { (pkg, entries) ->
+            val first = entries.first()
+            val resolvedName = if (pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) {
+                entries.flatMap { it.appName.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { "Apps <15m" }
+            } else {
+                AppUsageStatsHelper.resolveAppLabel(context, pkg, first.appName)
+            }
+            AppUsageItem(
+                packageName = pkg,
+                appName = resolvedName,
+                durationMillis = entries.sumOf { it.durationMillis },
+                colorInt = first.colorInt,
+                sessionCount = entries.sumOf { it.sessionCount },
+            )
+        }
+        val compressed = AppUsageStatsHelper.compressUnder15mItems(grouped)
+        val total = compressed.sumOf { it.durationMillis }
+        return AppUsageSnapshot(
+            hasPermission = liveSnapshot.hasPermission || compressed.isNotEmpty(),
+            totalMillis = total,
+            items = compressed,
+            topSlicesForChart = AppUsageStatsHelper.buildTopSlices(compressed),
+        )
+    }
+
+    private fun buildSyncedDeviceTotals(
+        persistedRows: List<DailyAppUsageEntity>,
+        liveSnapshot: AppUsageSnapshot,
+        currentDeviceId: String,
+        currentDeviceName: String,
+    ): List<Pair<String, Long>> {
+        val totalsByDevice = linkedMapOf<String, Pair<String, Long>>()
+        persistedRows.forEach { row ->
+            val devId = row.deviceId.ifBlank { currentDeviceId }
+            val devName = row.deviceName.ifBlank {
+                if (devId == currentDeviceId) currentDeviceName else "Device ${devId.take(4)}"
+            }
+            val prev = totalsByDevice[devId]
+            totalsByDevice[devId] = devName to ((prev?.second ?: 0L) + row.durationMillis)
+        }
+        if (liveSnapshot.hasPermission && liveSnapshot.totalMillis > 0L) {
+            totalsByDevice[currentDeviceId] = currentDeviceName to liveSnapshot.totalMillis
+        }
+        return totalsByDevice.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Pair<String, Long>>> { it.key == currentDeviceId }
+                    .thenByDescending { it.value.second },
+            )
+            .map { it.value }
+    }
+
+    @Composable
     private fun SummaryPageHeader(
         title: String,
         pillColor: Color,
@@ -1183,14 +1503,14 @@ class RemainderrWidget : GlanceAppWidget() {
                             actionParametersOf(PARAM_TARGET_PAGE to prevPage),
                         ),
                     )
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_widget_chevron_left),
                     contentDescription = "Previous widget screen",
                     colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
-                    modifier = GlanceModifier.size(15.dp),
+                    modifier = GlanceModifier.size(14.dp),
                 )
             }
 
@@ -1198,13 +1518,14 @@ class RemainderrWidget : GlanceAppWidget() {
 
             visiblePages.forEachIndexed { idx, page ->
                 if (idx > 0) {
-                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    Spacer(modifier = GlanceModifier.width(3.dp))
                 }
                 val label = when (page) {
                     PAGE_TASKS -> "Tasks"
                     PAGE_MSG_SUMMARIES -> "Msgs"
-                    PAGE_EMAIL_SUMMARIES -> "Emails"
-                    PAGE_GITHUB_SUMMARIES -> "GitHub"
+                    PAGE_USAGE -> "Usage"
+                    PAGE_EMAIL_SUMMARIES -> "Mail"
+                    PAGE_GITHUB_SUMMARIES -> "Git"
                     PAGE_SCHEDULED_AI -> "Sched"
                     else -> "Tab"
                 }
@@ -1223,17 +1544,17 @@ class RemainderrWidget : GlanceAppWidget() {
                         .cornerRadius(10.dp)
                         .background(Color(0x28FFFFFF))
                         .clickable(actionRunCallback<RefreshWidgetSummariesAction>())
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
                         provider = ImageProvider(R.drawable.ic_widget_refresh),
                         contentDescription = if (isRefreshing) "Refreshing summaries" else "Refresh summaries",
                         colorFilter = ColorFilter.tint(ColorProvider(Color(0xDDFFFFFF))),
-                        modifier = GlanceModifier.size(14.dp),
+                        modifier = GlanceModifier.size(13.dp),
                     )
                 }
-                Spacer(modifier = GlanceModifier.width(4.dp))
+                Spacer(modifier = GlanceModifier.width(3.dp))
             }
 
             Box(
@@ -1245,14 +1566,14 @@ class RemainderrWidget : GlanceAppWidget() {
                             actionParametersOf(PARAM_TARGET_PAGE to nextPage),
                         ),
                     )
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
                     provider = ImageProvider(R.drawable.ic_widget_chevron_right),
                     contentDescription = "Next widget screen",
                     colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
-                    modifier = GlanceModifier.size(15.dp),
+                    modifier = GlanceModifier.size(14.dp),
                 )
             }
         }
@@ -1273,14 +1594,14 @@ class RemainderrWidget : GlanceAppWidget() {
                         actionParametersOf(PARAM_TARGET_PAGE to targetPage),
                     ),
                 )
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 5.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 style = TextStyle(
                     color = ColorProvider(if (selected) Color.White else Color(0xB8FFFFFF)),
-                    fontSize = 9.5.sp,
+                    fontSize = 8.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
                 maxLines = 1,
@@ -1637,6 +1958,10 @@ class RefreshWidgetSummariesAction : ActionCallback {
                 createdAny = true
             }
 
+            runCatching {
+                app?.container?.repository?.recordUsageFromDevice(daysBack = 7)
+            }
+
             val timeLabel = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
             if (createdAny) "New • $timeLabel" else "Synced $timeLabel"
         }
@@ -1646,6 +1971,7 @@ class RefreshWidgetSummariesAction : ActionCallback {
             prefs[RemainderrWidget.KEY_REFRESH_STATUS] = statusNote
         }
         RemainderrWidget().updateAll(context)
+        DeviceUsageWidget().updateAll(context)
     }
 }
 

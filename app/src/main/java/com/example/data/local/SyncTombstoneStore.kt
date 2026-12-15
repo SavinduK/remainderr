@@ -26,7 +26,11 @@ class SyncTombstoneStore(context: Context) {
         private const val MAX_ENTRIES_PER_BUCKET = 1500
 
         private val lock = Any()
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            prettyPrint = false
+            encodeDefaults = false
+        }
 
         const val BUCKET_NOTES = "notes"
         const val BUCKET_NOTE_CATEGORIES = "note_categories"

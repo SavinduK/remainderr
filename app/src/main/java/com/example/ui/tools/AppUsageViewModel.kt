@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.DailyAppUsageEntity
+import com.example.data.local.SecureConfigStore
 import com.example.data.repository.RemainderrRepository
 import com.example.widget.AppUsageItem
 import com.example.widget.AppUsageStatsHelper
@@ -28,6 +29,12 @@ enum class UsageReportTab {
     DAILY,
     WEEKLY,
 }
+
+data class UsageDeviceOption(
+    val deviceId: String,
+    val deviceName: String,
+    val isCurrentDevice: Boolean,
+)
 
 data class DailyUsageUiSummary(
     val dayIso: String = LocalDate.now().toString(),
@@ -83,6 +90,9 @@ data class AppUsageUiState(
     val selectedWeekStart: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
     val hasPermission: Boolean = false,
     val isRefreshing: Boolean = false,
+    val currentDeviceId: String = "",
+    val selectedDeviceId: String = "",
+    val availableDevices: List<UsageDeviceOption> = emptyList(),
     val recordedDayIsos: Set<String> = emptySet(),
     val totalRecordedDays: Int = 0,
     val dailySummary: DailyUsageUiSummary = DailyUsageUiSummary(),
@@ -95,10 +105,19 @@ class AppUsageViewModel(
     private val repository: RemainderrRepository,
 ) : ViewModel() {
 
+    companion object {
+        const val ALL_DEVICES_ID = "_ALL_"
+    }
+
+    private val configStore = SecureConfigStore(appContext)
+    private val currentDeviceId = configStore.getOrCreateDeviceId()
+    private val currentDeviceName = configStore.getDeviceName()
+
     private data class SelectionState(
         val tab: UsageReportTab = UsageReportTab.DAILY,
         val date: LocalDate = LocalDate.now(),
         val weekStart: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
+        val deviceId: String = "",
         val hasPermission: Boolean = false,
         val isRefreshing: Boolean = false,
         val statusMessage: String? = null,
@@ -106,6 +125,7 @@ class AppUsageViewModel(
 
     private val selectionState = MutableStateFlow(
         SelectionState(
+            deviceId = currentDeviceId,
             hasPermission = AppUsageStatsHelper.hasUsageStatsPermission(appContext),
         ),
     )
@@ -119,13 +139,71 @@ class AppUsageViewModel(
         selectionState,
         liveDailyOverride,
     ) { allRecords, sel, liveOverride ->
-        val byDay = allRecords.groupBy { it.dayIso }
+        val deviceNames = linkedMapOf<String, String>()
+        deviceNames[currentDeviceId] = currentDeviceName
+        allRecords.forEach { record ->
+            val devId = record.deviceId.ifBlank { currentDeviceId }
+            val devName = record.deviceName.ifBlank {
+                if (devId == currentDeviceId) currentDeviceName else "Device ${devId.take(6)}"
+            }
+            if (devId == currentDeviceId) {
+                deviceNames[devId] = currentDeviceName
+            } else {
+                deviceNames.putIfAbsent(devId, devName)
+            }
+        }
+
+        val deviceOptions = buildList {
+            add(
+                UsageDeviceOption(
+                    deviceId = currentDeviceId,
+                    deviceName = currentDeviceName,
+                    isCurrentDevice = true,
+                ),
+            )
+            deviceNames.entries
+                .filter { it.key != currentDeviceId }
+                .sortedBy { it.value.lowercase(Locale.US) }
+                .forEach { (id, name) ->
+                    add(
+                        UsageDeviceOption(
+                            deviceId = id,
+                            deviceName = name,
+                            isCurrentDevice = false,
+                        ),
+                    )
+                }
+            if (size > 1) {
+                add(
+                    UsageDeviceOption(
+                        deviceId = ALL_DEVICES_ID,
+                        deviceName = "All Devices",
+                        isCurrentDevice = false,
+                    ),
+                )
+            }
+        }
+
+        val validIds = deviceOptions.map { it.deviceId }.toSet()
+        val effectiveDeviceId = if (sel.deviceId in validIds) sel.deviceId else currentDeviceId
+
+        val filteredRecords = if (effectiveDeviceId == ALL_DEVICES_ID) {
+            allRecords
+        } else {
+            allRecords.filter {
+                val dev = it.deviceId.ifBlank { currentDeviceId }
+                dev == effectiveDeviceId
+            }
+        }
+
+        val byDay = filteredRecords.groupBy { it.dayIso }
         val recordedDayIsos = byDay.keys.toSet()
 
         val selectedDayIso = sel.date.toString()
         val persistedForDay = byDay[selectedDayIso].orEmpty()
         val dailySummary = buildDailySummary(
             dayIso = selectedDayIso,
+            effectiveDeviceId = effectiveDeviceId,
             persisted = persistedForDay,
             liveFallback = liveOverride?.takeIf { it.dayIso == selectedDayIso },
         )
@@ -141,6 +219,9 @@ class AppUsageViewModel(
             selectedWeekStart = sel.weekStart,
             hasPermission = sel.hasPermission,
             isRefreshing = sel.isRefreshing,
+            currentDeviceId = currentDeviceId,
+            selectedDeviceId = effectiveDeviceId,
+            availableDevices = deviceOptions,
             recordedDayIsos = recordedDayIsos,
             totalRecordedDays = recordedDayIsos.size,
             dailySummary = dailySummary,
@@ -151,6 +232,8 @@ class AppUsageViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AppUsageUiState(
+            currentDeviceId = currentDeviceId,
+            selectedDeviceId = currentDeviceId,
             hasPermission = AppUsageStatsHelper.hasUsageStatsPermission(appContext),
         ),
     )
@@ -161,6 +244,10 @@ class AppUsageViewModel(
 
     fun selectTab(tab: UsageReportTab) {
         selectionState.value = selectionState.value.copy(tab = tab)
+    }
+
+    fun selectDevice(deviceId: String) {
+        selectionState.value = selectionState.value.copy(deviceId = deviceId)
     }
 
     fun selectDate(date: LocalDate) {
@@ -249,7 +336,7 @@ class AppUsageViewModel(
                 isRefreshing = false,
                 statusMessage = when {
                     silent -> null
-                    recorded -> "Recorded latest daily usage from device."
+                    recorded -> "Recorded latest daily usage from $currentDeviceName."
                     else -> "Usage stats refreshed."
                 },
             )
@@ -272,13 +359,66 @@ class AppUsageViewModel(
 
     private fun buildDailySummary(
         dayIso: String,
+        effectiveDeviceId: String,
         persisted: List<DailyAppUsageEntity>,
         liveFallback: DailyAppUsageResult?,
     ): DailyUsageUiSummary {
+        val todayIso = LocalDate.now().toString()
+        if (effectiveDeviceId == ALL_DEVICES_ID) {
+            val otherDevicesRows = persisted.filter {
+                val dev = it.deviceId.ifBlank { currentDeviceId }
+                dev != currentDeviceId
+            }
+            val currentDevicePersisted = persisted.filter {
+                val dev = it.deviceId.ifBlank { currentDeviceId }
+                dev == currentDeviceId
+            }
+            val currentItems = if (
+                liveFallback != null &&
+                liveFallback.items.isNotEmpty() &&
+                (currentDevicePersisted.isEmpty() || dayIso == todayIso || liveFallback.totalMillis > currentDevicePersisted.sumOf { it.durationMillis })
+            ) {
+                liveFallback.items
+            } else {
+                entitiesToItems(currentDevicePersisted)
+            }
+            val combinedRaw = currentItems + entitiesToItems(otherDevicesRows)
+            val mergedByPkg = combinedRaw
+                .filter { it.durationMillis > 0L }
+                .groupBy { it.packageName }
+                .entries
+                .map { (pkg, list) ->
+                    val mergedName = if (pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) {
+                        mergeSub15mNames(list.map { it.appName })
+                    } else {
+                        list.firstOrNull { it.appName.isNotBlank() }?.appName ?: pkg
+                    }
+                    AppUsageItem(
+                        packageName = pkg,
+                        appName = mergedName,
+                        durationMillis = list.sumOf { it.durationMillis },
+                        colorInt = list.first().colorInt,
+                        sessionCount = list.sumOf { it.sessionCount },
+                    )
+                }
+            val compressed = AppUsageStatsHelper.compressUnder15mItems(mergedByPkg)
+            return DailyUsageUiSummary(
+                dayIso = dayIso,
+                totalMillis = compressed.sumOf { it.durationMillis },
+                totalSessions = compressed.sumOf { it.sessionCount },
+                items = compressed,
+                topSlices = AppUsageStatsHelper.buildTopSlices(compressed),
+                isPersistedInDb = persisted.isNotEmpty(),
+                lastRecordedAt = persisted.maxOfOrNull { it.updatedAt } ?: (liveFallback?.updatedAtMillis ?: 0L),
+            )
+        }
+
+        val isCurrentDevice = effectiveDeviceId == currentDeviceId
         val persistedTotal = persisted.sumOf { it.durationMillis }
-        val useLive = liveFallback != null &&
+        val useLive = isCurrentDevice &&
+            liveFallback != null &&
             liveFallback.items.isNotEmpty() &&
-            (persisted.isEmpty() || dayIso == LocalDate.now().toString() || liveFallback.totalMillis > persistedTotal)
+            (persisted.isEmpty() || dayIso == todayIso || liveFallback.totalMillis > persistedTotal)
 
         if (useLive && liveFallback != null) {
             return DailyUsageUiSummary(
@@ -292,26 +432,7 @@ class AppUsageViewModel(
             )
         }
 
-        val sortedPersisted = persisted
-            .filter { it.durationMillis > 0L }
-            .sortedByDescending { it.durationMillis }
-
-        val items = sortedPersisted.mapIndexed { index, entity ->
-            val resolvedColor = if (entity.colorInt != 0) entity.colorInt else AppUsageStatsHelper.colorForIndex(index)
-            val resolvedName = AppUsageStatsHelper.resolveAppLabel(
-                context = appContext,
-                packageName = entity.packageName,
-                fallbackName = entity.appName,
-            )
-            AppUsageItem(
-                packageName = entity.packageName,
-                appName = resolvedName,
-                durationMillis = entity.durationMillis,
-                colorInt = resolvedColor,
-                sessionCount = entity.sessionCount,
-            )
-        }
-
+        val items = AppUsageStatsHelper.compressUnder15mItems(entitiesToItems(persisted))
         return DailyUsageUiSummary(
             dayIso = dayIso,
             totalMillis = items.sumOf { it.durationMillis },
@@ -321,6 +442,45 @@ class AppUsageViewModel(
             isPersistedInDb = persisted.isNotEmpty(),
             lastRecordedAt = persisted.maxOfOrNull { it.updatedAt } ?: 0L,
         )
+    }
+
+    private fun entitiesToItems(entities: List<DailyAppUsageEntity>): List<AppUsageItem> {
+        return entities
+            .filter { it.durationMillis > 0L }
+            .sortedByDescending { it.durationMillis }
+            .mapIndexed { index, entity ->
+                val resolvedColor = when {
+                    entity.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE ->
+                        AppUsageStatsHelper.OTHER_SLICE_COLOR
+                    entity.colorInt != 0 -> entity.colorInt
+                    else -> AppUsageStatsHelper.colorForIndex(index)
+                }
+                val resolvedName = AppUsageStatsHelper.resolveAppLabel(
+                    context = appContext,
+                    packageName = entity.packageName,
+                    fallbackName = entity.appName,
+                )
+                AppUsageItem(
+                    packageName = entity.packageName,
+                    appName = resolvedName,
+                    durationMillis = entity.durationMillis,
+                    colorInt = resolvedColor,
+                    sessionCount = entity.sessionCount,
+                )
+            }
+    }
+
+    private fun mergeSub15mNames(namesList: List<String>): String {
+        val unique = linkedMapOf<String, String>()
+        namesList.forEach { raw ->
+            raw.split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { name ->
+                    unique.putIfAbsent(name.lowercase(Locale.US), name)
+                }
+        }
+        return unique.values.joinToString(", ").ifBlank { "Apps <15m" }
     }
 
     private fun buildWeeklyReport(
@@ -378,8 +538,12 @@ class AppUsageViewModel(
                 val sumMillis = entries.sumOf { it.durationMillis }
                 val sumSessions = entries.sumOf { it.sessionCount }
                 val appActiveDays = entries.map { it.dayIso }.distinct().size
-                val fallbackName = entries.maxByOrNull { it.updatedAt }?.appName.orEmpty()
-                val label = AppUsageStatsHelper.resolveAppLabel(appContext, pkg, fallbackName)
+                val label = if (pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) {
+                    mergeSub15mNames(entries.map { it.appName })
+                } else {
+                    val fallbackName = entries.maxByOrNull { it.updatedAt }?.appName.orEmpty()
+                    AppUsageStatsHelper.resolveAppLabel(appContext, pkg, fallbackName)
+                }
                 Triple(pkg, label, Triple(sumMillis, appActiveDays, sumSessions))
             }
             .sortedByDescending { it.third.first }
@@ -391,6 +555,11 @@ class AppUsageViewModel(
             } else {
                 0f
             }
+            val colorInt = if (pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) {
+                AppUsageStatsHelper.OTHER_SLICE_COLOR
+            } else {
+                AppUsageStatsHelper.colorForIndex(index)
+            }
             WeeklyAppSummary(
                 packageName = pkg,
                 appName = label,
@@ -398,7 +567,7 @@ class AppUsageViewModel(
                 dailyAvgMillis = if (activeDaysCount > 0) sumMillis / activeDaysCount else sumMillis,
                 activeDays = appActiveDays,
                 sessionCount = sumSessions,
-                colorInt = AppUsageStatsHelper.colorForIndex(index),
+                colorInt = colorInt,
                 shareFraction = share,
             )
         }

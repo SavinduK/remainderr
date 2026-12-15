@@ -28,6 +28,7 @@ import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
 import com.example.data.local.ScheduledAiRequestEntity
 import com.example.data.local.ScheduledAiResultEntity
+import com.example.data.local.SecureConfigStore
 import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.TaskEntity
 import com.example.data.local.TrackedEmailMessageEntity
@@ -36,7 +37,7 @@ import com.example.data.local.TrackedUpdateRuleEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.VaultDocumentEntity
 import com.example.widget.AppUsageStatsHelper
-import com.example.widget.AppUsageWidget
+import com.example.widget.DeviceUsageWidget
 import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ class RemainderrRepository(
     private val db: AppDatabase,
 ) {
     private val tombstoneStore = SyncTombstoneStore(context)
+    private val configStore = SecureConfigStore(context)
     val documentVaultStore = DocumentVaultStore(context)
 
     companion object {
@@ -166,6 +168,15 @@ class RemainderrRepository(
         db.withTransaction {
             db.taskDao().deleteAll()
             if (normalized.isNotEmpty()) db.taskDao().insertAll(normalized)
+        }
+        refreshWidget()
+    }
+
+    suspend fun eraseAllTasks() {
+        val existingIds = db.taskDao().getAllOnce().map { it.id }
+        db.taskDao().deleteAll()
+        if (existingIds.isNotEmpty()) {
+            tombstoneStore.recordDeletions(SyncTombstoneStore.BUCKET_TASKS, existingIds)
         }
         refreshWidget()
     }
@@ -954,7 +965,8 @@ class RemainderrRepository(
     }
 
     suspend fun refreshAppUsageWidget() {
-        runCatching { AppUsageWidget().updateAll(context) }
+        runCatching { DeviceUsageWidget().updateAll(context) }
+        runCatching { RemainderrWidget().updateAll(context) }
     }
 
     suspend fun getTodayChatTurnCount(): Int {
@@ -983,6 +995,50 @@ class RemainderrRepository(
     }
 
     suspend fun recordUsageFromDevice(daysBack: Int = 7): Boolean = withContext(Dispatchers.IO) {
+        val currentDeviceId = configStore.getOrCreateDeviceId()
+        val currentDeviceName = configStore.getDeviceName()
+
+        // Adopt any legacy rows that lack a deviceId
+        val allExisting = db.dailyAppUsageDao().getAllOnce()
+        val legacyRows = allExisting.filter { it.deviceId.isBlank() }
+        if (legacyRows.isNotEmpty()) {
+            db.withTransaction {
+                legacyRows.groupBy { it.dayIso }.forEach { (dayIso, dayRows) ->
+                    val existingForDev = allExisting.filter { it.dayIso == dayIso && it.deviceId == currentDeviceId }
+                    db.dailyAppUsageDao().deleteByDayForDevice(dayIso, currentDeviceId)
+                    if (existingForDev.isEmpty()) {
+                        val adopted = AppUsageStatsHelper.compressUnder15mItems(
+                            dayRows.map {
+                                com.example.widget.AppUsageItem(
+                                    packageName = it.packageName,
+                                    appName = it.appName,
+                                    durationMillis = it.durationMillis,
+                                    colorInt = it.colorInt,
+                                    sessionCount = it.sessionCount,
+                                )
+                            },
+                        ).map { item ->
+                            DailyAppUsageEntity(
+                                id = "$dayIso|$currentDeviceId|${item.packageName}",
+                                dayIso = dayIso,
+                                packageName = item.packageName,
+                                appName = item.appName,
+                                durationMillis = item.durationMillis,
+                                sessionCount = item.sessionCount,
+                                colorInt = item.colorInt,
+                                updatedAt = dayRows.maxOfOrNull { it.updatedAt } ?: System.currentTimeMillis(),
+                                deviceId = currentDeviceId,
+                                deviceName = currentDeviceName,
+                            )
+                        }
+                        if (adopted.isNotEmpty()) db.dailyAppUsageDao().insertAll(adopted)
+                    } else {
+                        db.dailyAppUsageDao().insertAll(existingForDev)
+                    }
+                }
+            }
+        }
+
         if (!AppUsageStatsHelper.hasUsageStatsPermission(context)) {
             return@withContext false
         }
@@ -994,21 +1050,24 @@ class RemainderrRepository(
         db.withTransaction {
             computedByDate.forEach { (date, result) ->
                 val dayIso = date.toString()
-                if (result.items.isEmpty() || result.totalMillis <= 0L) return@forEach
+                val compressedItems = AppUsageStatsHelper.compressUnder15mItems(result.items)
+                val computedTotal = compressedItems.sumOf { it.durationMillis }
+                if (compressedItems.isEmpty() || computedTotal <= 0L) return@forEach
 
-                val existingForDay = db.dailyAppUsageDao().getByDayOnce(dayIso)
-                val existingTotal = existingForDay.sumOf { it.durationMillis }
+                val existingForDayThisDevice = db.dailyAppUsageDao().getByDayOnce(dayIso)
+                    .filter { it.deviceId == currentDeviceId || it.deviceId.isBlank() }
+                val existingTotal = existingForDayThisDevice.sumOf { it.durationMillis }
                 val shouldWrite = when {
                     dayIso == todayIso -> true
-                    existingForDay.isEmpty() -> true
-                    result.totalMillis >= existingTotal -> true
+                    existingForDayThisDevice.isEmpty() -> true
+                    computedTotal >= existingTotal -> true
                     else -> false
                 }
 
                 if (shouldWrite) {
-                    val freshEntities = result.items.map { item ->
+                    val freshEntities = compressedItems.map { item ->
                         DailyAppUsageEntity(
-                            id = "$dayIso|${item.packageName}",
+                            id = "$dayIso|$currentDeviceId|${item.packageName}",
                             dayIso = dayIso,
                             packageName = item.packageName,
                             appName = item.appName,
@@ -1016,15 +1075,12 @@ class RemainderrRepository(
                             sessionCount = item.sessionCount,
                             colorInt = item.colorInt,
                             updatedAt = result.updatedAtMillis,
+                            deviceId = currentDeviceId,
+                            deviceName = currentDeviceName,
                         )
                     }
-                    if (dayIso == todayIso || existingForDay.isEmpty() || result.totalMillis > existingTotal) {
-                        db.dailyAppUsageDao().deleteByDay(dayIso)
-                        db.dailyAppUsageDao().insertAll(freshEntities)
-                    } else {
-                        // Equal total on past day: refresh labels/sessions cleanly
-                        db.dailyAppUsageDao().insertAll(freshEntities)
-                    }
+                    db.dailyAppUsageDao().deleteByDayForDevice(dayIso, currentDeviceId)
+                    db.dailyAppUsageDao().insertAll(freshEntities)
                     anyChanged = true
                 }
             }

@@ -213,6 +213,7 @@ object ScheduleJsonImporter {
                 startTime = startIso,
                 endTime = endIso,
                 createdDate = createdDate,
+                isImported = true,
             ),
             localDate = localDate,
             hasExplicitId = rawId != null,

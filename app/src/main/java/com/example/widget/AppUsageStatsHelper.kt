@@ -62,7 +62,9 @@ object AppUsageStatsHelper {
         Color.parseColor("#14B8A6"), // Teal
     )
 
-    private val OTHER_SLICE_COLOR = Color.parseColor("#64748B")
+    val OTHER_SLICE_COLOR = Color.parseColor("#64748B")
+    const val COMPACT_UNDER_15M_PACKAGE = "_under_15m_"
+    const val UNDER_15M_THRESHOLD_MILLIS = 15L * 60L * 1000L
     private const val PRE_MIDNIGHT_LOOKBACK_MILLIS = 12L * 60L * 60L * 1000L
     private const val MAX_UNCLOSED_LIVE_SESSION_MILLIS = 4L * 60L * 60L * 1000L
     private const val MAX_UNCLOSED_PAST_SESSION_MILLIS = 30L * 60L * 1000L
@@ -147,11 +149,66 @@ object AppUsageStatsHelper {
         return CHART_COLORS[idx]
     }
 
+    fun compressUnder15mItems(items: List<AppUsageItem>): List<AppUsageItem> {
+        if (items.isEmpty()) return emptyList()
+        val major = mutableListOf<AppUsageItem>()
+        val minorNames = linkedMapOf<String, String>()
+        var minorDuration = 0L
+        var minorSessions = 0
+
+        items.forEach { item ->
+            if (item.durationMillis <= 0L) return@forEach
+            val isSub15m = item.packageName == COMPACT_UNDER_15M_PACKAGE ||
+                item.durationMillis < UNDER_15M_THRESHOLD_MILLIS
+            if (isSub15m) {
+                minorDuration += item.durationMillis
+                minorSessions += item.sessionCount
+                if (item.packageName == COMPACT_UNDER_15M_PACKAGE) {
+                    item.appName.split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { name ->
+                            minorNames.putIfAbsent(name.lowercase(), name)
+                        }
+                } else {
+                    val clean = item.appName.trim()
+                    if (clean.isNotEmpty()) {
+                        minorNames.putIfAbsent(clean.lowercase(), clean)
+                    }
+                }
+            } else {
+                major.add(item)
+            }
+        }
+
+        val sortedMajor = major
+            .sortedByDescending { it.durationMillis }
+            .mapIndexed { idx, item -> item.copy(colorInt = colorForIndex(idx)) }
+
+        if (minorDuration <= 0L) return sortedMajor
+
+        val compressedItem = AppUsageItem(
+            packageName = COMPACT_UNDER_15M_PACKAGE,
+            appName = minorNames.values.joinToString(", ").ifBlank { "Other Apps" },
+            durationMillis = minorDuration,
+            colorInt = OTHER_SLICE_COLOR,
+            sessionCount = minorSessions,
+        )
+        return (sortedMajor + compressedItem).sortedByDescending { it.durationMillis }
+    }
+
     fun buildTopSlices(items: List<AppUsageItem>, maxSlices: Int = 5): List<AppUsageItem> {
-        if (items.size <= maxSlices) return items
-        val top = items.take(maxSlices)
-        val otherMillis = items.drop(maxSlices).sumOf { it.durationMillis }
-        val otherSessions = items.drop(maxSlices).sumOf { it.sessionCount }
+        val displayNormalized = items.map { item ->
+            if (item.packageName == COMPACT_UNDER_15M_PACKAGE) {
+                item.copy(appName = "Apps <15m", colorInt = OTHER_SLICE_COLOR)
+            } else {
+                item
+            }
+        }
+        if (displayNormalized.size <= maxSlices) return displayNormalized
+        val top = displayNormalized.take(maxSlices)
+        val otherMillis = displayNormalized.drop(maxSlices).sumOf { it.durationMillis }
+        val otherSessions = displayNormalized.drop(maxSlices).sumOf { it.sessionCount }
         return if (otherMillis > 0L) {
             top + AppUsageItem(
                 packageName = "_other_",
@@ -421,20 +478,24 @@ object AppUsageStatsHelper {
             )
         }
 
-        val totalMillis = items.sumOf { it.durationMillis }
-        val topSlices = buildTopSlices(items)
+        val compressedItems = compressUnder15mItems(items)
+        val totalMillis = compressedItems.sumOf { it.durationMillis }
+        val topSlices = buildTopSlices(compressedItems)
 
         return DailyAppUsageResult(
             dayIso = dayIso,
             hasPermission = true,
             totalMillis = totalMillis,
-            items = items,
+            items = compressedItems,
             topSlicesForChart = topSlices,
             updatedAtMillis = nowMillis,
         )
     }
 
     fun resolveAppLabel(context: Context, packageName: String, fallbackName: String = ""): String {
+        if (packageName == COMPACT_UNDER_15M_PACKAGE || packageName == "_other_") {
+            return fallbackName.ifBlank { "Apps <15m" }
+        }
         val pm = context.packageManager
         val resolved = runCatching {
             val appInfo = pm.getApplicationInfo(packageName, 0)

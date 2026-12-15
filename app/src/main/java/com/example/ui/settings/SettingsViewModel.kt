@@ -17,7 +17,8 @@ import com.example.notifications.GeminiModelOption
 import com.example.notifications.GeminiNotificationSummarizer
 import com.example.widget.AppUsageSnapshot
 import com.example.widget.AppUsageStatsHelper
-import com.example.widget.AppUsageWidgetReceiver
+import com.example.widget.DeviceTotalUsageItem
+import com.example.widget.DeviceUsageWidgetReceiver
 import com.example.widget.GeminiChatWidgetReceiver
 import com.example.widget.RemainderrWidgetReceiver
 import com.google.android.gms.common.api.ApiException
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.ZoneId
 
 enum class DriveAction {
     CONNECT,
@@ -40,7 +43,7 @@ enum class DriveAction {
 enum class WidgetCardKind {
     OVERVIEW,
     GEMINI_CHAT,
-    APP_USAGE,
+    DEVICE_USAGE,
 }
 
 data class SettingsUiState(
@@ -71,10 +74,11 @@ data class SettingsUiState(
     val enabledDriveSyncItems: Set<String> = SecureConfigStore.ALL_DRIVE_SYNC_KEYS.toSet(),
     val overviewWidgetCount: Int = 0,
     val chatWidgetCount: Int = 0,
-    val appUsageWidgetCount: Int = 0,
+    val deviceUsageWidgetCount: Int = 0,
     val canPinWidgets: Boolean = false,
     val todayChatTurnsCount: Int = 0,
     val appUsageSnapshot: AppUsageSnapshot = AppUsageSnapshot(),
+    val deviceUsageTotals: List<DeviceTotalUsageItem> = emptyList(),
     val isRefreshingWidgets: Boolean = false,
 ) {
     val isConnected: Boolean
@@ -627,12 +631,44 @@ class SettingsViewModel(
                     manager.getAppWidgetIds(ComponentName(appContext, GeminiChatWidgetReceiver::class.java)).size
                 }.getOrDefault(0)
                 val usageCount = runCatching {
-                    manager.getAppWidgetIds(ComponentName(appContext, AppUsageWidgetReceiver::class.java)).size
+                    manager.getAppWidgetIds(ComponentName(appContext, DeviceUsageWidgetReceiver::class.java)).size
                 }.getOrDefault(0)
                 val canPin = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
                 val chatTurns = runCatching { repository.getTodayChatTurnCount() }.getOrDefault(0)
                 val usageSnapshot = runCatching { AppUsageStatsHelper.loadTodayAppUsage(appContext) }
                     .getOrDefault(AppUsageSnapshot())
+                val todayIso = LocalDate.now(ZoneId.systemDefault()).toString()
+                val currentDeviceId = secureConfigStore.getOrCreateDeviceId()
+                val currentDeviceName = secureConfigStore.getDeviceName()
+                val persistedToday = runCatching {
+                    repository.getDailyAppUsageOnce().filter { it.dayIso == todayIso }
+                }.getOrDefault(emptyList())
+                val byDevice = linkedMapOf<String, Pair<String, Long>>()
+                persistedToday.forEach { row ->
+                    val devId = row.deviceId.ifBlank { currentDeviceId }
+                    val devName = row.deviceName.ifBlank {
+                        if (devId == currentDeviceId) currentDeviceName else "Device ${devId.take(4)}"
+                    }
+                    val prev = byDevice[devId]
+                    byDevice[devId] = devName to ((prev?.second ?: 0L) + row.durationMillis)
+                }
+                if (usageSnapshot.hasPermission && (usageSnapshot.totalMillis > 0L || currentDeviceId !in byDevice)) {
+                    val existingPersisted = byDevice[currentDeviceId]?.second ?: 0L
+                    byDevice[currentDeviceId] = currentDeviceName to maxOf(existingPersisted, usageSnapshot.totalMillis)
+                }
+                val deviceTotals = byDevice.entries
+                    .map { (devId, pair) ->
+                        DeviceTotalUsageItem(
+                            deviceId = devId,
+                            deviceName = pair.first,
+                            totalMillis = pair.second,
+                            isCurrentDevice = devId == currentDeviceId,
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<DeviceTotalUsageItem> { it.isCurrentDevice }
+                            .thenByDescending { it.totalMillis },
+                    )
                 WidgetOverviewData(
                     overviewCount = overviewCount,
                     chatCount = chatCount,
@@ -640,16 +676,18 @@ class SettingsViewModel(
                     canPin = canPin,
                     chatTurns = chatTurns,
                     usageSnapshot = usageSnapshot,
+                    deviceTotals = deviceTotals,
                 )
             }
             _uiState.update {
                 it.copy(
                     overviewWidgetCount = info.overviewCount,
                     chatWidgetCount = info.chatCount,
-                    appUsageWidgetCount = info.usageCount,
+                    deviceUsageWidgetCount = info.usageCount,
                     canPinWidgets = info.canPin,
                     todayChatTurnsCount = info.chatTurns,
                     appUsageSnapshot = info.usageSnapshot,
+                    deviceUsageTotals = info.deviceTotals,
                     isRefreshingWidgets = false,
                 )
             }
@@ -662,7 +700,10 @@ class SettingsViewModel(
             when (kind) {
                 WidgetCardKind.OVERVIEW -> repository.refreshWidget()
                 WidgetCardKind.GEMINI_CHAT -> repository.refreshChatWidget()
-                WidgetCardKind.APP_USAGE -> repository.refreshAppUsageWidget()
+                WidgetCardKind.DEVICE_USAGE -> {
+                    runCatching { repository.recordUsageFromDevice(daysBack = 7) }
+                    repository.refreshAppUsageWidget()
+                }
             }
             refreshWidgetsInfo(context)
         }
@@ -674,7 +715,7 @@ class SettingsViewModel(
         val provider = when (kind) {
             WidgetCardKind.OVERVIEW -> ComponentName(context, RemainderrWidgetReceiver::class.java)
             WidgetCardKind.GEMINI_CHAT -> ComponentName(context, GeminiChatWidgetReceiver::class.java)
-            WidgetCardKind.APP_USAGE -> ComponentName(context, AppUsageWidgetReceiver::class.java)
+            WidgetCardKind.DEVICE_USAGE -> ComponentName(context, DeviceUsageWidgetReceiver::class.java)
         }
         runCatching {
             manager.requestPinAppWidget(provider, null, null)
@@ -688,6 +729,7 @@ class SettingsViewModel(
         val canPin: Boolean,
         val chatTurns: Int,
         val usageSnapshot: AppUsageSnapshot,
+        val deviceTotals: List<DeviceTotalUsageItem>,
     )
 
     class Factory(
