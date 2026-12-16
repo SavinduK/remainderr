@@ -128,6 +128,7 @@ class RemainderrWidget : GlanceAppWidget() {
         const val DEST_EMAIL_TRACKING = "email_tracking"
         const val DEST_GITHUB_ACTIVITY = "github_activity"
         const val DEST_SCHEDULED_AI = "scheduled_ai"
+        const val DEST_GEMINI_CHAT = "gemini_chat"
         const val DEST_APP_USAGE = "app_usage"
         const val DEST_WIDGET_CUSTOMIZE = "widget_customize"
 
@@ -1486,39 +1487,14 @@ class RemainderrWidget : GlanceAppWidget() {
         visiblePages: List<Int>,
         isRefreshing: Boolean,
     ) {
-        val currentIdx = visiblePages.indexOf(currentPage).takeIf { it >= 0 } ?: 0
-        val prevPage = visiblePages[(currentIdx - 1 + visiblePages.size) % visiblePages.size]
-        val nextPage = visiblePages[(currentIdx + 1) % visiblePages.size]
-
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = GlanceModifier
-                    .cornerRadius(10.dp)
-                    .background(Color(0x30FFFFFF))
-                    .clickable(
-                        actionRunCallback<SwitchWidgetPageAction>(
-                            actionParametersOf(PARAM_TARGET_PAGE to prevPage),
-                        ),
-                    )
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_widget_chevron_left),
-                    contentDescription = "Previous widget screen",
-                    colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
-                    modifier = GlanceModifier.size(14.dp),
-                )
-            }
-
-            Spacer(modifier = GlanceModifier.defaultWeight())
-
             visiblePages.forEachIndexed { idx, page ->
                 if (idx > 0) {
-                    Spacer(modifier = GlanceModifier.width(3.dp))
+                    Spacer(modifier = GlanceModifier.width(4.dp))
                 }
                 val label = when (page) {
                     PAGE_TASKS -> "Tasks"
@@ -1536,9 +1512,8 @@ class RemainderrWidget : GlanceAppWidget() {
                 )
             }
 
-            Spacer(modifier = GlanceModifier.defaultWeight())
-
             if (currentPage == PAGE_TASKS) {
+                Spacer(modifier = GlanceModifier.width(4.dp))
                 Box(
                     modifier = GlanceModifier
                         .cornerRadius(10.dp)
@@ -1554,27 +1529,6 @@ class RemainderrWidget : GlanceAppWidget() {
                         modifier = GlanceModifier.size(13.dp),
                     )
                 }
-                Spacer(modifier = GlanceModifier.width(3.dp))
-            }
-
-            Box(
-                modifier = GlanceModifier
-                    .cornerRadius(10.dp)
-                    .background(Color(0x30FFFFFF))
-                    .clickable(
-                        actionRunCallback<SwitchWidgetPageAction>(
-                            actionParametersOf(PARAM_TARGET_PAGE to nextPage),
-                        ),
-                    )
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_widget_chevron_right),
-                    contentDescription = "Next widget screen",
-                    colorFilter = ColorFilter.tint(ColorProvider(Color.White)),
-                    modifier = GlanceModifier.size(14.dp),
-                )
             }
         }
     }
@@ -1594,14 +1548,14 @@ class RemainderrWidget : GlanceAppWidget() {
                         actionParametersOf(PARAM_TARGET_PAGE to targetPage),
                     ),
                 )
-                .padding(horizontal = 5.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 style = TextStyle(
                     color = ColorProvider(if (selected) Color.White else Color(0xB8FFFFFF)),
-                    fontSize = 8.5.sp,
+                    fontSize = 9.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
                 maxLines = 1,

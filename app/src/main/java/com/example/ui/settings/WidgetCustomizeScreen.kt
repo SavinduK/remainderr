@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToHomeScreen
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Lock
@@ -113,7 +112,7 @@ fun WidgetCustomizeScreen(
                     letterSpacing = (-0.5).sp,
                 )
                 Text(
-                    text = "3 home screen widgets available",
+                    text = "2 home screen widgets available",
                     color = palette.subtext,
                     fontSize = 12.5.sp,
                 )
@@ -125,7 +124,7 @@ fun WidgetCustomizeScreen(
                     .border(1.dp, palette.border, RoundedCornerShape(16.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
-                val activeTotal = state.overviewWidgetCount + state.chatWidgetCount + state.deviceUsageWidgetCount
+                val activeTotal = state.overviewWidgetCount + state.deviceUsageWidgetCount
                 Text(
                     text = if (activeTotal > 0) "$activeTotal active" else "Not placed",
                     color = if (activeTotal > 0) palette.success else palette.subtext,
@@ -153,18 +152,7 @@ fun WidgetCustomizeScreen(
                 onPin = { viewModel.requestPinWidget(context, WidgetCardKind.OVERVIEW) },
             )
 
-            // Card 2: Gemini Chat Widget
-            GeminiChatWidgetCard(
-                placedCount = state.chatWidgetCount,
-                todayChatTurnsCount = state.todayChatTurnsCount,
-                categoriesCount = state.chatCategories.size,
-                isGeminiKeySaved = state.isGeminiKeySaved,
-                canPin = state.canPinWidgets,
-                onRefresh = { viewModel.refreshSingleWidget(context, WidgetCardKind.GEMINI_CHAT) },
-                onPin = { viewModel.requestPinWidget(context, WidgetCardKind.GEMINI_CHAT) },
-            )
-
-            // Card 3: Compact 3×1 Device Usage Widget
+            // Card 2: Compact 3×1 Device Usage Widget
             DeviceUsageWidgetCard(
                 placedCount = state.deviceUsageWidgetCount,
                 snapshot = state.appUsageSnapshot,
@@ -521,110 +509,6 @@ private fun HomeOverviewWidgetCard(
 }
 
 @Composable
-private fun GeminiChatWidgetCard(
-    placedCount: Int,
-    todayChatTurnsCount: Int,
-    categoriesCount: Int,
-    isGeminiKeySaved: Boolean,
-    canPin: Boolean,
-    onRefresh: () -> Unit,
-    onPin: () -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    val cardAccent = Color(0xFF38BDF8)
-
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = palette.card),
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("widget_card_gemini_chat"),
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            WidgetCardHeader(
-                icon = Icons.Filled.AutoAwesome,
-                accentColor = cardAccent,
-                title = "Gemini Chat Widget",
-                subtitle = stringResource(R.string.gemini_chat_widget_description),
-                sizeLabel = "4×3 • Resizable",
-                placedCount = placedCount,
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "WIDGET DETAILS",
-                color = palette.subtext,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WidgetInfoMetricTile(
-                    label = "Today's Q&As",
-                    value = todayChatTurnsCount.toString(),
-                    valueColor = palette.title,
-                    modifier = Modifier.weight(1f),
-                )
-                WidgetInfoMetricTile(
-                    label = "Categories",
-                    value = categoriesCount.toString(),
-                    valueColor = palette.title,
-                    modifier = Modifier.weight(1f),
-                )
-                WidgetInfoMetricTile(
-                    label = "Gemini API",
-                    value = if (isGeminiKeySaved) "Ready" else "Not Set",
-                    valueColor = if (isGeminiKeySaved) palette.success else Color(0xFFF59E0B),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.background)
-                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "• Displays today's Q&A turns with categories & timestamps",
-                    color = palette.subtext,
-                    fontSize = 12.sp,
-                )
-                Text(
-                    text = "• Bottom Quick-Ask bar opens instant Gemini prompt overlay",
-                    color = palette.subtext,
-                    fontSize = 12.sp,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            WidgetCardActionsRow(
-                accentColor = cardAccent,
-                canPin = canPin,
-                refreshTestTag = "refresh_chat_widget_btn",
-                pinTestTag = "pin_chat_widget_btn",
-                onRefresh = onRefresh,
-                onPin = onPin,
-            )
-        }
-    }
-}
-
-@Composable
 private fun DeviceUsageWidgetCard(
     placedCount: Int,
     snapshot: AppUsageSnapshot,
@@ -826,40 +710,5 @@ private fun DeviceUsageWidgetCard(
                 onPin = onPin,
             )
         }
-    }
-}
-
-@Composable
-private fun WidgetInfoMetricTile(
-    label: String,
-    value: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val palette = RemainderrTheme.palette
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.background)
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = label,
-            color = palette.subtext,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

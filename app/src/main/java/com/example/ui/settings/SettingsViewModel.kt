@@ -19,7 +19,6 @@ import com.example.widget.AppUsageSnapshot
 import com.example.widget.AppUsageStatsHelper
 import com.example.widget.DeviceTotalUsageItem
 import com.example.widget.DeviceUsageWidgetReceiver
-import com.example.widget.GeminiChatWidgetReceiver
 import com.example.widget.RemainderrWidgetReceiver
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
@@ -42,7 +41,6 @@ enum class DriveAction {
 
 enum class WidgetCardKind {
     OVERVIEW,
-    GEMINI_CHAT,
     DEVICE_USAGE,
 }
 
@@ -73,10 +71,8 @@ data class SettingsUiState(
     val newChatCategoryInput: String = "",
     val enabledDriveSyncItems: Set<String> = SecureConfigStore.ALL_DRIVE_SYNC_KEYS.toSet(),
     val overviewWidgetCount: Int = 0,
-    val chatWidgetCount: Int = 0,
     val deviceUsageWidgetCount: Int = 0,
     val canPinWidgets: Boolean = false,
-    val todayChatTurnsCount: Int = 0,
     val appUsageSnapshot: AppUsageSnapshot = AppUsageSnapshot(),
     val deviceUsageTotals: List<DeviceTotalUsageItem> = emptyList(),
     val isRefreshingWidgets: Boolean = false,
@@ -627,14 +623,10 @@ class SettingsViewModel(
                 val overviewCount = runCatching {
                     manager.getAppWidgetIds(ComponentName(appContext, RemainderrWidgetReceiver::class.java)).size
                 }.getOrDefault(0)
-                val chatCount = runCatching {
-                    manager.getAppWidgetIds(ComponentName(appContext, GeminiChatWidgetReceiver::class.java)).size
-                }.getOrDefault(0)
                 val usageCount = runCatching {
                     manager.getAppWidgetIds(ComponentName(appContext, DeviceUsageWidgetReceiver::class.java)).size
                 }.getOrDefault(0)
                 val canPin = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
-                val chatTurns = runCatching { repository.getTodayChatTurnCount() }.getOrDefault(0)
                 val usageSnapshot = runCatching { AppUsageStatsHelper.loadTodayAppUsage(appContext) }
                     .getOrDefault(AppUsageSnapshot())
                 val todayIso = LocalDate.now(ZoneId.systemDefault()).toString()
@@ -671,10 +663,8 @@ class SettingsViewModel(
                     )
                 WidgetOverviewData(
                     overviewCount = overviewCount,
-                    chatCount = chatCount,
                     usageCount = usageCount,
                     canPin = canPin,
-                    chatTurns = chatTurns,
                     usageSnapshot = usageSnapshot,
                     deviceTotals = deviceTotals,
                 )
@@ -682,10 +672,8 @@ class SettingsViewModel(
             _uiState.update {
                 it.copy(
                     overviewWidgetCount = info.overviewCount,
-                    chatWidgetCount = info.chatCount,
                     deviceUsageWidgetCount = info.usageCount,
                     canPinWidgets = info.canPin,
-                    todayChatTurnsCount = info.chatTurns,
                     appUsageSnapshot = info.usageSnapshot,
                     deviceUsageTotals = info.deviceTotals,
                     isRefreshingWidgets = false,
@@ -699,7 +687,6 @@ class SettingsViewModel(
         viewModelScope.launch {
             when (kind) {
                 WidgetCardKind.OVERVIEW -> repository.refreshWidget()
-                WidgetCardKind.GEMINI_CHAT -> repository.refreshChatWidget()
                 WidgetCardKind.DEVICE_USAGE -> {
                     runCatching { repository.recordUsageFromDevice(daysBack = 7) }
                     repository.refreshAppUsageWidget()
@@ -714,7 +701,6 @@ class SettingsViewModel(
         if (!manager.isRequestPinAppWidgetSupported) return
         val provider = when (kind) {
             WidgetCardKind.OVERVIEW -> ComponentName(context, RemainderrWidgetReceiver::class.java)
-            WidgetCardKind.GEMINI_CHAT -> ComponentName(context, GeminiChatWidgetReceiver::class.java)
             WidgetCardKind.DEVICE_USAGE -> ComponentName(context, DeviceUsageWidgetReceiver::class.java)
         }
         runCatching {
@@ -724,10 +710,8 @@ class SettingsViewModel(
 
     private data class WidgetOverviewData(
         val overviewCount: Int,
-        val chatCount: Int,
         val usageCount: Int,
         val canPin: Boolean,
-        val chatTurns: Int,
         val usageSnapshot: AppUsageSnapshot,
         val deviceTotals: List<DeviceTotalUsageItem>,
     )

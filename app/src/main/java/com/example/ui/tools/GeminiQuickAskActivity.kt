@@ -71,7 +71,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.RemainderrApplication
 import com.example.ui.theme.RemainderrTheme
-import com.example.widget.GeminiChatWidget
+import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.launch
 
 class GeminiQuickAskActivity : ComponentActivity() {
@@ -97,7 +97,12 @@ class GeminiQuickAskActivity : ComponentActivity() {
                         )
                     },
                     onOpenFullChat = {
-                        startActivity(GeminiChatWidget.buildOpenChatAppIntent(this@GeminiQuickAskActivity))
+                        startActivity(
+                            RemainderrWidget.buildOpenAppIntent(
+                                this@GeminiQuickAskActivity,
+                                RemainderrWidget.DEST_GEMINI_CHAT,
+                            ),
+                        )
                         finish()
                     },
                     onDismiss = { finish() },

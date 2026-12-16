@@ -38,7 +38,6 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.VaultDocumentEntity
 import com.example.widget.AppUsageStatsHelper
 import com.example.widget.DeviceUsageWidget
-import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -865,13 +864,11 @@ class RemainderrRepository(
             db.geminiChatMessageDao().deleteAll()
             if (messages.isNotEmpty()) db.geminiChatMessageDao().insertAll(messages)
         }
-        refreshChatWidget()
     }
 
     suspend fun saveGeminiChatMessage(message: GeminiChatMessageEntity) {
         db.geminiChatMessageDao().insert(message)
         tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES, message.id)
-        refreshChatWidget()
     }
 
     suspend fun saveGeminiChatMessages(messages: List<GeminiChatMessageEntity>) {
@@ -881,7 +878,6 @@ class RemainderrRepository(
             SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES,
             messages.map { it.id },
         )
-        refreshChatWidget()
     }
 
     suspend fun deleteGeminiChatMessage(id: String) {
@@ -889,7 +885,6 @@ class RemainderrRepository(
         db.geminiChatMessageDao().deleteById(id)
         tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_GEMINI_CHAT_MESSAGES, id)
         deleteChatImageFile(existing?.imagePath)
-        refreshChatWidget()
     }
 
     suspend fun deleteGeminiChatDay(dayIso: String) {
@@ -900,12 +895,10 @@ class RemainderrRepository(
             dayMsgs.map { it.id },
         )
         dayMsgs.forEach { deleteChatImageFile(it.imagePath) }
-        refreshChatWidget()
     }
 
     suspend fun reassignGeminiChatCategory(oldCategory: String, fallbackCategory: String) {
         db.geminiChatMessageDao().reassignCategory(oldCategory, fallbackCategory)
-        refreshChatWidget()
     }
 
     suspend fun clearAllGeminiChatMessages() {
@@ -916,7 +909,6 @@ class RemainderrRepository(
             all.map { it.id },
         )
         all.forEach { deleteChatImageFile(it.imagePath) }
-        refreshChatWidget()
     }
 
     suspend fun saveChatImageFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
@@ -960,19 +952,9 @@ class RemainderrRepository(
         }
     }
 
-    suspend fun refreshChatWidget() {
-        runCatching { GeminiChatWidget().updateAll(context) }
-    }
-
     suspend fun refreshAppUsageWidget() {
         runCatching { DeviceUsageWidget().updateAll(context) }
         runCatching { RemainderrWidget().updateAll(context) }
-    }
-
-    suspend fun getTodayChatTurnCount(): Int {
-        val todayIso = LocalDate.now().toString()
-        val msgs = db.geminiChatMessageDao().getByDayOnce(todayIso)
-        return msgs.count { it.role == GeminiChatMessageEntity.ROLE_USER }
     }
 
     // --- DAILY APP USAGE HISTORY (SYNCED TO GOOGLE DRIVE) ---

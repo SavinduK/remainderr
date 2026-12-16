@@ -121,7 +121,6 @@ import com.example.ui.tools.ToolsScreen
 import com.example.ui.transactions.AddTransactionScreen
 import com.example.ui.transactions.TransactionsScreen
 import com.example.ui.transactions.TransactionsViewModel
-import com.example.widget.GeminiChatWidget
 import com.example.widget.RemainderrWidget
 
 class MainActivity : ComponentActivity() {
@@ -353,7 +352,7 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         }
-                        GeminiChatWidget.DEST_GEMINI_CHAT -> {
+                        RemainderrWidget.DEST_GEMINI_CHAT -> {
                             navController.navigate(GeminiChatRoute) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
@@ -434,7 +433,6 @@ class MainActivity : ComponentActivity() {
                                 ScheduledAiScheduler.scheduleDailyCheck(this@MainActivity)
                                 lifecycleScope.launch {
                                     container.repository.refreshWidget()
-                                    container.repository.refreshChatWidget()
                                     container.repository.refreshAppUsageWidget()
                                 }
                                 lifecycleScope.launch(Dispatchers.IO) {
