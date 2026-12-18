@@ -1222,6 +1222,14 @@ class RemainderrRepository(
             }
         }
     }
+
+    fun recordDiaryDeletion(entryId: Long) {
+        tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_DIARY_ENTRIES, entryId.toString())
+    }
+
+    fun recordDiaryRevival(entryId: Long) {
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_DIARY_ENTRIES, entryId.toString())
+    }
 }
 
 

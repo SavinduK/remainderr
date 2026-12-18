@@ -7,6 +7,10 @@ import android.util.Patterns
 import com.example.data.local.AcademicSummaryEntity
 import com.example.data.local.CreditCardEntity
 import com.example.data.local.DailyAppUsageEntity
+import com.example.data.local.DiaryEntryJson
+import com.example.data.local.DiaryEntryModel
+import com.example.data.local.DiaryFileStore
+import com.example.data.local.DiaryQaItem
 import com.example.data.local.DocumentFolderEntity
 import com.example.data.local.DocumentVaultStore
 import com.example.data.local.EmailBatchSummaryEntity
@@ -325,6 +329,29 @@ private data class CompactDocumentsPayload(
     val d: List<CompactVaultDocDto> = emptyList(),
 )
 
+@Serializable
+private data class CompactDiaryEntryDto(
+    val id: Long,
+    val t: String = "",
+    val txt: String = "",
+    val d: String,
+    val imgs: List<String> = emptyList(),
+    val sum: String = "",
+    val qa: List<DiaryQaItem> = emptyList(),
+    val raw: String = "",
+    val gem: Boolean = false,
+    val dfid: String = "",
+    val tfid: String = "",
+    val ifids: Map<String, String> = emptyMap(),
+    val ds: Long = 0L,
+    val u: Long = 0L,
+)
+
+@Serializable
+private data class CompactDiaryPayload(
+    val e: List<CompactDiaryEntryDto> = emptyList(),
+)
+
 data class DriveSyncSummary(
     val email: String,
     val folderId: String,
@@ -339,6 +366,7 @@ data class DriveSyncSummary(
     val geminiChatCount: Int = 0,
     val appUsageDaysCount: Int = 0,
     val documentsCount: Int = 0,
+    val diaryEntriesCount: Int = 0,
     val uploadedFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
     val syncedAt: Long,
@@ -364,6 +392,7 @@ class GoogleDriveSyncManager(
     companion object {
         const val SYNC_FOLDER_NAME = "Remainderr Sync"
         private const val DOCS_ROOT_FOLDER_NAME = "Documents"
+        private const val DIARY_ROOT_FOLDER_NAME = "Diary"
         private const val DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val FILE_NOTES = "notes.json"
         private const val FILE_TASKS = "tasks.json"
@@ -377,6 +406,7 @@ class GoogleDriveSyncManager(
         private const val FILE_GEMINI_CHAT_SUMMARIES = "gemini_chat_summaries.json"
         private const val FILE_APP_USAGE = "daily_app_usage.json"
         private const val FILE_DOCUMENTS_MANIFEST = "documents_manifest.json"
+        private const val FILE_DIARY_MANIFEST = "diary_manifest.json"
         private const val FILE_TOMBSTONES = "sync_tombstones.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
@@ -386,6 +416,7 @@ class GoogleDriveSyncManager(
     }
 
     private val tombstoneStore = SyncTombstoneStore(context)
+    private val diaryFileStore = DiaryFileStore(context)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -1211,6 +1242,90 @@ class GoogleDriveSyncManager(
                     localDocs
                 }
 
+            // 12. Diary Entries (separate per-day folders with .txt entry & compressed .jpg photos)
+            val localDiaryEntries = diaryFileStore.loadEntries()
+            val mergedDiaryEntries: List<DiaryEntryModel> =
+                if (SecureConfigStore.SYNC_KEY_DIARY in enabledItems) {
+                    val activeDiaryDeletions = tombstoneStore.activeDeletedMap(
+                        mergedTombstones,
+                        SyncTombstoneStore.BUCKET_DIARY_ENTRIES,
+                    )
+                    val filteredLocalDiary = localDiaryEntries.filterNot {
+                        tombstoneStore.isDeleted(activeDiaryDeletions, it.id.toString(), it.updatedAt)
+                    }
+                    val remoteDiaryManifestFile = remoteFiles[FILE_DIARY_MANIFEST]
+                    val remoteDiaryText = remoteDiaryManifestFile?.let { readFileTextById(accessToken, it.id) }
+                    val remoteDiaryEntries = remoteDiaryText?.let { decodeDiaryManifest(it) }.orEmpty()
+                        .filterNot {
+                            tombstoneStore.isDeleted(activeDiaryDeletions, it.id.toString(), it.updatedAt)
+                        }
+
+                    val diaryRootId = ensureChildFolder(accessToken, folderId, DIARY_ROOT_FOLDER_NAME)
+                    val remoteById = remoteDiaryEntries.associateBy { it.id }
+                    val localById = filteredLocalDiary.associateBy { it.id }
+                    val allIds = (localById.keys + remoteById.keys).distinct()
+                    val resultEntries = mutableListOf<DiaryEntryModel>()
+
+                    for (entryId in allIds) {
+                        val local = localById[entryId]
+                        val remote = remoteById[entryId]
+                        val chosen = when {
+                            local == null && remote != null -> {
+                                val dayDirId = remote.driveFolderId.takeIf { it.isNotBlank() }
+                                    ?: ensureChildFolder(accessToken, diaryRootId, remote.date.take(10))
+                                val dayChildren = listChildItems(accessToken, dayDirId)
+                                val downloadedImgs = linkedMapOf<String, ByteArray>()
+                                remote.images.forEach { fname ->
+                                    val fid = remote.driveImageFileIds[fname]
+                                        ?: dayChildren.firstOrNull { it.name == fname }?.id
+                                    if (!fid.isNullOrBlank()) {
+                                        runCatching { downloadBinaryFile(accessToken, fid) }.getOrNull()?.let { bytes ->
+                                            if (bytes.isNotEmpty()) downloadedImgs[fname] = bytes
+                                        }
+                                    }
+                                }
+                                diaryFileStore.upsertRestoredEntryFromDrive(remote, downloadedImgs)
+                            }
+                            local != null && remote == null -> {
+                                syncSingleDiaryEntryInternal(accessToken, diaryRootId, local)
+                            }
+                            local != null && remote != null -> {
+                                if (remote.updatedAt > local.updatedAt) {
+                                    val dayDirId = remote.driveFolderId.takeIf { it.isNotBlank() }
+                                        ?: ensureChildFolder(accessToken, diaryRootId, remote.date.take(10))
+                                    val dayChildren = listChildItems(accessToken, dayDirId)
+                                    val downloadedImgs = linkedMapOf<String, ByteArray>()
+                                    remote.images.forEach { fname ->
+                                        val fid = remote.driveImageFileIds[fname]
+                                            ?: dayChildren.firstOrNull { it.name == fname }?.id
+                                        if (!fid.isNullOrBlank()) {
+                                            runCatching { downloadBinaryFile(accessToken, fid) }.getOrNull()?.let { bytes ->
+                                                if (bytes.isNotEmpty()) downloadedImgs[fname] = bytes
+                                            }
+                                        }
+                                    }
+                                    diaryFileStore.upsertRestoredEntryFromDrive(remote, downloadedImgs)
+                                } else {
+                                    syncSingleDiaryEntryInternal(accessToken, diaryRootId, local)
+                                }
+                            }
+                            else -> null
+                        }
+                        if (chosen != null) resultEntries.add(chosen)
+                    }
+
+                    val diaryManifestJson = encodeDiaryManifest(resultEntries)
+                    uploadIfNeeded(
+                        FILE_DIARY_MANIFEST,
+                        remoteDiaryManifestFile,
+                        diaryManifestJson,
+                        remoteDiaryText,
+                    )
+                    resultEntries
+                } else {
+                    localDiaryEntries
+                }
+
             if (mergedTombstones.deletions.isNotEmpty() ||
                 mergedTombstones.revivals.isNotEmpty() ||
                 remoteTombstonesFile != null
@@ -1254,6 +1369,7 @@ class GoogleDriveSyncManager(
                 geminiChatCount = mergedGeminiChat.size,
                 appUsageDaysCount = mergedAppUsage.map { it.dayIso }.distinct().size,
                 documentsCount = mergedDocs.size,
+                diaryEntriesCount = mergedDiaryEntries.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -1316,6 +1432,16 @@ class GoogleDriveSyncManager(
                 rawDocs
             }
 
+            val rawDiaryEntries = diaryFileStore.loadEntries()
+            val uploadedDiaryEntries = if (SecureConfigStore.SYNC_KEY_DIARY in enabledItems) {
+                val diaryRootId = ensureChildFolder(accessToken, folderId, DIARY_ROOT_FOLDER_NAME)
+                rawDiaryEntries.map { entry ->
+                    syncSingleDiaryEntryInternal(accessToken, diaryRootId, entry)
+                }
+            } else {
+                rawDiaryEntries
+            }
+
             val payloads = buildList {
                 if (SecureConfigStore.SYNC_KEY_NOTES in enabledItems) {
                     add(FILE_NOTES to encodeNotesPayload(notes, categories))
@@ -1363,6 +1489,11 @@ class GoogleDriveSyncManager(
                 if (SecureConfigStore.SYNC_KEY_DOCUMENTS in enabledItems) {
                     add(
                         FILE_DOCUMENTS_MANIFEST to encodeDocumentsPayload(rawDocFolders, uploadedDocs),
+                    )
+                }
+                if (SecureConfigStore.SYNC_KEY_DIARY in enabledItems) {
+                    add(
+                        FILE_DIARY_MANIFEST to encodeDiaryManifest(uploadedDiaryEntries),
                     )
                 }
             }
@@ -1430,6 +1561,7 @@ class GoogleDriveSyncManager(
                 geminiChatCount = geminiChatMessages.size,
                 appUsageDaysCount = appUsageRecords.map { it.dayIso }.distinct().size,
                 documentsCount = uploadedDocs.size,
+                diaryEntriesCount = uploadedDiaryEntries.size,
                 uploadedFilesCount = uploadedFiles,
                 skippedFilesCount = skippedFiles,
                 syncedAt = now,
@@ -1472,11 +1604,12 @@ class GoogleDriveSyncManager(
             val geminiChatText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_GEMINI_CHAT, FILE_GEMINI_CHAT_SUMMARIES)
             val appUsageText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_APP_USAGE, FILE_APP_USAGE)
             val documentsManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DOCUMENTS, FILE_DOCUMENTS_MANIFEST)
+            val diaryManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DIARY, FILE_DIARY_MANIFEST)
 
             if (notesText == null && tasksText == null && importedTasksText == null && txsText == null &&
                 passwordsText == null && examsText == null && summariesText == null &&
                 emailSummariesText == null && gitHubSummariesText == null && geminiChatText == null &&
-                appUsageText == null && documentsManifestText == null
+                appUsageText == null && documentsManifestText == null && diaryManifestText == null
             ) {
                 throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
@@ -1492,6 +1625,7 @@ class GoogleDriveSyncManager(
             var geminiChatCount = repository.getGeminiChatMessagesOnce().size
             var appUsageDaysCount = repository.getDailyAppUsageOnce().map { it.dayIso }.distinct().size
             var documentsCount = repository.getVaultDocumentsOnce().size
+            var diaryEntriesCount = diaryFileStore.loadEntries().size
 
             val restoredBucketIds = linkedMapOf<String, Collection<String>>()
 
@@ -1605,6 +1739,32 @@ class GoogleDriveSyncManager(
                 restoredBucketIds[SyncTombstoneStore.BUCKET_DOCUMENT_FOLDERS] = payload.folders.map { f -> f.id }
                 restoredBucketIds[SyncTombstoneStore.BUCKET_VAULT_DOCUMENTS] = restoredDocs.map { d -> d.id }
             }
+            diaryManifestText?.let {
+                val remoteEntries = decodeDiaryManifest(it)
+                val diaryRootId = ensureChildFolder(accessToken, folderId, DIARY_ROOT_FOLDER_NAME)
+                val restoredDiaryIds = mutableListOf<String>()
+                for (remote in remoteEntries) {
+                    val dayDirId = remote.driveFolderId.takeIf { id -> id.isNotBlank() }
+                        ?: ensureChildFolder(accessToken, diaryRootId, remote.date.take(10))
+                    val dayChildren = listChildItems(accessToken, dayDirId)
+                    val downloadedImgs = linkedMapOf<String, ByteArray>()
+                    remote.images.forEach { fname ->
+                        val fid = remote.driveImageFileIds[fname]
+                            ?: dayChildren.firstOrNull { c -> c.name == fname }?.id
+                        if (!fid.isNullOrBlank()) {
+                            runCatching { downloadBinaryFile(accessToken, fid) }.getOrNull()?.let { bytes ->
+                                if (bytes.isNotEmpty()) downloadedImgs[fname] = bytes
+                            }
+                        }
+                    }
+                    diaryFileStore.upsertRestoredEntryFromDrive(remote, downloadedImgs)
+                    restoredDiaryIds.add(remote.id.toString())
+                }
+                diaryEntriesCount = restoredDiaryIds.size
+                if (restoredDiaryIds.isNotEmpty()) {
+                    restoredBucketIds[SyncTombstoneStore.BUCKET_DIARY_ENTRIES] = restoredDiaryIds
+                }
+            }
 
             if (restoredBucketIds.isNotEmpty()) {
                 tombstoneStore.markRestoredFromDrive(restoredBucketIds)
@@ -1628,6 +1788,7 @@ class GoogleDriveSyncManager(
                 geminiChatCount = geminiChatCount,
                 appUsageDaysCount = appUsageDaysCount,
                 documentsCount = documentsCount,
+                diaryEntriesCount = diaryEntriesCount,
                 syncedAt = now,
             )
         }
@@ -2970,5 +3131,162 @@ class GoogleDriveSyncManager(
                 doc
             }
         }
+    }
+
+    // --- DIARY SEPARATE PER-DAY DRIVE EXPORT & SYNC (.txt + compressed .jpg files) ---
+
+    suspend fun saveDiaryEntryToDrive(
+        accessToken: String,
+        entry: DiaryEntryModel,
+    ): Result<DiaryEntryModel> = withContext(Dispatchers.IO) {
+        runCatching {
+            val email = fetchUserEmail(accessToken).trim()
+            if (email.isNotBlank()) secureConfigStore.setDriveEmail(email)
+            val rootFolderId = ensureSyncFolder(accessToken)
+            val diaryRootId = ensureChildFolder(accessToken, rootFolderId, DIARY_ROOT_FOLDER_NAME)
+            val updatedEntry = syncSingleDiaryEntryInternal(accessToken, diaryRootId, entry)
+
+            // Keep compact diary_manifest.json updated with this entry so multi-device restore sees it too
+            val allEntries = diaryFileStore.loadEntries()
+            val remoteManifestId = findFileId(accessToken, rootFolderId, FILE_DIARY_MANIFEST)
+            upsertJsonFile(
+                accessToken = accessToken,
+                folderId = rootFolderId,
+                fileName = FILE_DIARY_MANIFEST,
+                content = encodeDiaryManifest(allEntries),
+                knownExistingId = remoteManifestId,
+            )
+            updatedEntry
+        }
+    }
+
+    private suspend fun syncSingleDiaryEntryInternal(
+        accessToken: String,
+        diaryRootId: String,
+        entry: DiaryEntryModel,
+    ): DiaryEntryModel {
+        val dayFolderName = entry.dayIso
+        val dayFolderId = ensureChildFolder(accessToken, diaryRootId, dayFolderName)
+        val existingRemoteFiles = listChildItems(accessToken, dayFolderId)
+            .filter { it.mimeType != DRIVE_FOLDER_MIME }
+
+        // 1. Separate Text File for the day/entry (text/plain)
+        val textTitleBase = DiaryFileStore.sanitizeDriveFileBaseName(entry.title, "diary")
+        val textFileName = "${textTitleBase}_${entry.id}.txt"
+        val plainTextBytes = DiaryFileStore.formatEntryAsPlainText(entry).toByteArray(Charsets.UTF_8)
+        val textMd5 = DiaryFileStore.md5Hex(plainTextBytes)
+
+        val existingTextRemote = entry.driveTextFileId.takeIf { it.isNotBlank() }?.let { id ->
+            existingRemoteFiles.firstOrNull { it.id == id }
+        } ?: existingRemoteFiles.firstOrNull { it.name == textFileName }
+
+        val textFileId = if (existingTextRemote != null &&
+            existingTextRemote.md5Checksum?.equals(textMd5, ignoreCase = true) == true
+        ) {
+            existingTextRemote.id
+        } else {
+            val uploadedText = upsertBinaryFile(
+                accessToken = accessToken,
+                parentFolderId = dayFolderId,
+                fileName = textFileName,
+                mimeType = "text/plain; charset=UTF-8",
+                bytes = plainTextBytes,
+                knownExistingId = existingTextRemote?.id,
+            )
+            uploadedText.id
+        }
+
+        // 2. Separate compressed JPEG image files for the day
+        val updatedImageIds = linkedMapOf<String, String>()
+        entry.imagePaths.forEach { localPath ->
+            val file = java.io.File(localPath)
+            if (!file.exists() || file.length() <= 0L) return@forEach
+            val fileName = file.name
+            val bytes = file.readBytes()
+            val localMd5 = DiaryFileStore.md5Hex(bytes)
+
+            val existingImgRemote = entry.driveImageFileIds[fileName]?.takeIf { it.isNotBlank() }?.let { id ->
+                existingRemoteFiles.firstOrNull { it.id == id }
+            } ?: existingRemoteFiles.firstOrNull { it.name == fileName }
+
+            val remoteId = if (existingImgRemote != null &&
+                existingImgRemote.md5Checksum?.equals(localMd5, ignoreCase = true) == true
+            ) {
+                existingImgRemote.id
+            } else {
+                val uploadedImg = upsertBinaryFile(
+                    accessToken = accessToken,
+                    parentFolderId = dayFolderId,
+                    fileName = fileName,
+                    mimeType = "image/jpeg",
+                    bytes = bytes,
+                    knownExistingId = existingImgRemote?.id,
+                )
+                uploadedImg.id
+            }
+            updatedImageIds[fileName] = remoteId
+        }
+
+        val now = System.currentTimeMillis()
+        return diaryFileStore.updateDriveSyncMetadata(
+            folderPath = entry.folderPath,
+            driveSyncedAt = now,
+            driveFolderId = dayFolderId,
+            driveTextFileId = textFileId,
+            driveImageFileIds = updatedImageIds,
+        ) ?: entry.copy(
+            driveSyncedAt = now,
+            driveFolderId = dayFolderId,
+            driveTextFileId = textFileId,
+            driveImageFileIds = updatedImageIds,
+        )
+    }
+
+    private fun encodeDiaryManifest(entries: List<DiaryEntryModel>): String {
+        val compact = CompactDiaryPayload(
+            e = entries.map { entry ->
+                CompactDiaryEntryDto(
+                    id = entry.id,
+                    t = entry.title,
+                    txt = entry.text,
+                    d = entry.dateIso,
+                    imgs = entry.imagePaths.map { java.io.File(it).name },
+                    sum = entry.summarySection,
+                    qa = entry.qaItems,
+                    raw = entry.rawNotes,
+                    gem = entry.compiledWithGemini,
+                    dfid = entry.driveFolderId,
+                    tfid = entry.driveTextFileId,
+                    ifids = entry.driveImageFileIds,
+                    ds = entry.driveSyncedAt,
+                    u = entry.updatedAt,
+                )
+            },
+        )
+        return json.encodeToString(compact)
+    }
+
+    private fun decodeDiaryManifest(text: String): List<DiaryEntryJson> {
+        return runCatching {
+            val payload = json.decodeFromString<CompactDiaryPayload>(text)
+            payload.e.map { dto ->
+                DiaryEntryJson(
+                    id = dto.id,
+                    title = dto.t,
+                    text = dto.txt,
+                    date = dto.d,
+                    images = dto.imgs,
+                    summarySection = dto.sum,
+                    qaItems = dto.qa,
+                    rawNotes = dto.raw,
+                    compiledWithGemini = dto.gem,
+                    driveSyncedAt = dto.ds,
+                    driveFolderId = dto.dfid,
+                    driveTextFileId = dto.tfid,
+                    driveImageFileIds = dto.ifids,
+                    updatedAt = dto.u,
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 }

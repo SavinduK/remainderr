@@ -161,7 +161,12 @@ class MainActivity : ComponentActivity() {
                     factory = TasksViewModel.Factory(container.repository),
                 )
                 val diaryViewModel: DiaryViewModel = viewModel(
-                    factory = DiaryViewModel.Factory(container.diaryFileStore),
+                    factory = DiaryViewModel.Factory(
+                        container.diaryFileStore,
+                        container.repository,
+                        container.secureConfigStore,
+                        container.googleDriveSyncManager,
+                    ),
                 )
                 val transactionsViewModel: TransactionsViewModel = viewModel(
                     factory = TransactionsViewModel.Factory(container.repository),

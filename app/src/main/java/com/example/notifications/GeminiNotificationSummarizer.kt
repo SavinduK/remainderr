@@ -2,6 +2,7 @@ package com.example.notifications
 
 import android.util.Base64
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.DiaryQaItem
 import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubCommitEntity
 import com.example.data.local.TrackedEmailMessageEntity
@@ -37,6 +38,11 @@ data class ExtractedExamRegistration(
 data class FocusedChatReply(
     val text: String,
     val category: String,
+)
+
+data class CompiledDiaryDraft(
+    val title: String,
+    val body: String,
 )
 
 object GeminiNotificationSummarizer {
@@ -446,6 +452,282 @@ object GeminiNotificationSummarizer {
                 allowedCategories = resolvedCategories,
                 fallbackCategory = fallbackCategory,
             )
+        }
+    }
+
+    fun defaultDiaryQuestions(): List<String> = listOf(
+        "What was the highlight or most meaningful moment of your day?",
+        "What did you finish or make solid progress on today?",
+        "Did anything challenge, surprise, or drain your energy today?",
+        "Who did you connect with, or what small detail do you want to remember?",
+        "What are you grateful for or looking forward to tomorrow?",
+    )
+
+    suspend fun generateDiaryQuestions(
+        apiKey: String,
+        modelId: String,
+        dateLabel: String,
+        daySummaryContext: String,
+    ): Result<List<String>> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Save a Gemini API key in Settings → AI Configuration first."))
+        }
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val contextBlock = if (daySummaryContext.isNotBlank()) {
+            "Context from the user's tasks and GitHub activity on $dateLabel:\n${daySummaryContext.take(1800)}"
+        } else {
+            "No tasks or commits were imported yet for $dateLabel."
+        }
+        val prompt = """
+            Generate 5 thoughtful, conversational personal journal questions for $dateLabel to help the user reflect on their day in Question & Answer mode.
+            $contextBlock
+
+            Rules:
+            - Make at least 2 questions gently reference their tasks or coding/work progress if provided, and keep the remaining ones grounded in mood, moments, people, and tomorrow.
+            - Keep each question concise (under 18 words), warm, and specific.
+            - Return STRICT valid JSON array of 5 strings ONLY (no markdown fences, no commentary).
+        """.trimIndent()
+
+        return generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = prompt,
+            maxOutputTokens = 320,
+            temperature = 0.55,
+        ).map { raw ->
+            val parsed = parseQuestionArray(raw)
+            if (parsed.isNotEmpty()) parsed else defaultDiaryQuestions()
+        }
+    }
+
+    suspend fun compileDiaryEntry(
+        apiKey: String,
+        modelId: String,
+        dateLabel: String,
+        daySummary: String,
+        qaPairs: List<DiaryQaItem>,
+        rawNotes: String,
+        compressedImagePaths: List<String> = emptyList(),
+    ): Result<CompiledDiaryDraft> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Save a Gemini API key in Settings → AI Configuration first."))
+        }
+
+        val answeredQa = qaPairs.filter { it.question.isNotBlank() && it.answer.isNotBlank() }
+        if (daySummary.isBlank() && answeredQa.isEmpty() && rawNotes.isBlank() && compressedImagePaths.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Add notes, answer at least one Q&A question, import a day summary, or attach a photo first."))
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val encodedImages = withContext(Dispatchers.IO) {
+            compressedImagePaths.take(4).mapNotNull { path ->
+                val file = File(path)
+                if (file.exists() && file.length() > 0L) {
+                    runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+        }
+
+        val qaBlock = if (answeredQa.isNotEmpty()) {
+            answeredQa.joinToString("\n\n") { item ->
+                "Q: ${item.question.trim()}\nA: ${item.answer.trim()}"
+            }
+        } else {
+            "(No Q&A answers provided)"
+        }
+
+        val promptText = """
+            Compile everything below into a warm, authentic, cohesive personal diary entry for $dateLabel written in natural first-person ("I").
+
+            Inputs:
+            1) Imported Day Summary (Tasks & GitHub):
+            ${daySummary.ifBlank { "(None imported)" }.take(2200)}
+
+            2) Q&A Reflections:
+            ${qaBlock.take(2600)}
+
+            3) Additional Personal Notes:
+            ${rawNotes.ifBlank { "(None)" }.take(2200)}
+
+            4) Attached Photos: ${encodedImages.size} compressed image(s) included inline below (weave genuine visual details naturally into the story if photos are attached).
+
+            Strict output format:
+            Return STRICT valid JSON object ONLY (no markdown fences) with two string fields:
+            - "title": a short, memorable, natural journal title (3 to 8 words, plain text, no quotes or emojis overload)
+            - "body": a well-structured personal journal narrative (2 to 4 natural paragraphs reflecting the user's real answers, notes, moments, and accomplishments — do NOT invent facts not supported by the inputs or images).
+        """.trimIndent()
+
+        return generateMultimodalPrompt(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            imagesBase64 = encodedImages,
+            maxOutputTokens = 900,
+            temperature = 0.45,
+        ).map { raw ->
+            parseCompiledDiaryDraft(raw, dateLabel)
+        }
+    }
+
+    private fun parseQuestionArray(raw: String): List<String> {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        if (start >= 0 && end > start) {
+            runCatching {
+                val arr = JSONArray(cleaned.substring(start, end + 1))
+                return buildList {
+                    for (i in 0 until arr.length()) {
+                        val q = arr.optString(i).trim()
+                        if (q.isNotBlank()) add(q.take(140))
+                    }
+                }.take(6)
+            }
+        }
+        return raw.lines()
+            .map { it.trim().replaceFirst(Regex("""^(\d+[.)]|[-•*])\s*"""), "") }
+            .filter { it.length > 10 && it.endsWith("?") }
+            .take(5)
+    }
+
+    private fun parseCompiledDiaryDraft(raw: String, dateLabel: String): CompiledDiaryDraft {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            val parsed = runCatching {
+                val obj = JSONObject(cleaned.substring(start, end + 1))
+                val title = obj.optString("title").trim()
+                val body = obj.optString("body").trim()
+                if (body.isNotBlank()) {
+                    CompiledDiaryDraft(
+                        title = title.ifBlank { "Reflections on $dateLabel" },
+                        body = body.replace("**", ""),
+                    )
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val lines = cleaned.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val fallbackTitle = lines.firstOrNull()?.take(60)?.removePrefix("#")?.trim().orEmpty()
+            .ifBlank { "Reflections on $dateLabel" }
+        val fallbackBody = if (lines.size > 1) lines.drop(1).joinToString("\n\n") else cleaned
+        return CompiledDiaryDraft(
+            title = fallbackTitle,
+            body = fallbackBody.replace("**", "").trim(),
+        )
+    }
+
+    private suspend fun generateMultimodalPrompt(
+        apiKey: String,
+        modelId: String,
+        promptText: String,
+        imagesBase64: List<String>,
+        maxOutputTokens: Int,
+        temperature: Double = 0.4,
+    ): Result<String> {
+        return withContext(Dispatchers.IO) {
+            try {
+                withTimeout(55_000L) {
+                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 20_000
+                        readTimeout = 50_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        setRequestProperty("x-goog-api-key", apiKey)
+                    }
+
+                    val partsArray = JSONArray().apply {
+                        put(JSONObject().put("text", promptText))
+                        imagesBase64.forEach { b64 ->
+                            put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject().apply {
+                                        put("mimeType", "image/jpeg")
+                                        put("data", b64)
+                                    },
+                                ),
+                            )
+                        }
+                    }
+
+                    val payload = JSONObject().apply {
+                        put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject().apply {
+                                    put("role", "user")
+                                    put("parts", partsArray)
+                                },
+                            ),
+                        )
+                        put(
+                            "generationConfig",
+                            JSONObject().apply {
+                                put("temperature", temperature)
+                                put("maxOutputTokens", maxOutputTokens)
+                            },
+                        )
+                    }
+
+                    conn.outputStream.use { out ->
+                        out.write(payload.toString().toByteArray(Charsets.UTF_8))
+                    }
+
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    conn.disconnect()
+
+                    if (code !in 200..299) {
+                        val errMsg = parseApiError(raw) ?: "Gemini API error (HTTP $code)"
+                        return@withTimeout Result.failure(IllegalStateException(errMsg))
+                    }
+
+                    val responseJson = JSONObject(raw)
+                    val candidates = responseJson.optJSONArray("candidates")
+                    val firstCandidate = candidates?.optJSONObject(0)
+                    val parts = firstCandidate?.optJSONObject("content")?.optJSONArray("parts")
+                    val text = buildString {
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val partText = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                if (partText.isNotBlank()) {
+                                    if (isNotEmpty()) append("\n")
+                                    append(partText.trim())
+                                }
+                            }
+                        }
+                    }.trim()
+
+                    if (text.isBlank()) {
+                        Result.failure(IllegalStateException("Gemini returned an empty response."))
+                    } else {
+                        Result.success(text)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 
