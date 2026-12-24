@@ -128,6 +128,10 @@ fun SettingsScreen(
         authLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshDiarySyncStatus()
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -222,7 +226,34 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val diaryStatusText = remember(
+                        state.diaryTotalCount,
+                        state.diaryPendingSyncCount,
+                        state.diaryPendingCompileCount,
+                    ) {
+                        buildList {
+                            if (state.diaryPendingSyncCount > 0) {
+                                add("${state.diaryPendingSyncCount} pending upload")
+                            } else if (state.diaryTotalCount > 0) {
+                                add("All entries synced")
+                            } else {
+                                add("No entries yet")
+                            }
+                            if (state.diaryPendingCompileCount > 0) {
+                                add("${state.diaryPendingCompileCount} pending compile")
+                            }
+                        }.joinToString(" • ")
+                    }
+                    Text(
+                        text = "Diary: $diaryStatusText",
+                        color = palette.subtext,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.testTag("settings_diary_sync_status"),
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     if (!state.isConnected) {
                         Button(

@@ -1,12 +1,14 @@
 package com.example.ui.diary
 
 import android.app.Activity
-import android.content.Intent
-import android.content.IntentSender
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.DateFilteredPickResult
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryFileStore
 import com.example.data.local.DiaryPlace
@@ -17,7 +19,6 @@ import com.example.data.local.StagedDiaryImage
 import com.example.data.local.TravelScheduleItem
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
-import com.example.notifications.CompiledDiaryDraft
 import com.example.notifications.GeminiNotificationSummarizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -36,8 +38,10 @@ data class DaySummaryImportResult(
     val summaryText: String,
     val completedTasks: Int,
     val totalTasks: Int,
+    val completedTaskTitles: List<String> = emptyList(),
     val gitHubCommits: Int,
     val gitHubRepos: Int,
+    val gitHubRepoNames: List<String> = emptyList(),
 )
 
 enum class DiaryTab {
@@ -54,33 +58,26 @@ enum class TravelMapFilter {
 data class DiaryComposerState(
     val selectedDate: LocalDate = LocalDate.now(),
     val title: String = "",
-    val compiledStory: String = "",
     val rawNotes: String = "",
     val summarySection: String = "",
+    val includeSummary: Boolean = false,
     val completedTasksCount: Int = 0,
     val totalTasksCount: Int = 0,
+    val completedTaskTitles: List<String> = emptyList(),
     val gitHubCommitsCount: Int = 0,
     val gitHubRepoCount: Int = 0,
+    val gitHubRepoNames: List<String> = emptyList(),
     val hasImportedSummary: Boolean = false,
     val isImportingSummary: Boolean = false,
     val qaItems: List<DiaryQaItem> = GeminiNotificationSummarizer.defaultDiaryQuestions()
         .map { DiaryQaItem(question = it, answer = "") },
     val activeQaIndex: Int = 0,
-    val isGeneratingQuestions: Boolean = false,
     val stagedImages: List<StagedDiaryImage> = emptyList(),
     val places: List<DiaryPlace> = emptyList(),
-    val filterImagesToSelectedDayOnly: Boolean = false,
     val isProcessingImages: Boolean = false,
-    val isCompilingGemini: Boolean = false,
-    val compiledWithGemini: Boolean = false,
-    val geminiError: String? = null,
+    val photoSkipNotice: String? = null,
     val isGeminiKeyConfigured: Boolean = false,
 )
-
-private enum class PendingDiaryDriveOp {
-    UPLOAD_SINGLE_ENTRY,
-    SYNC_ALL_DIARY,
-}
 
 data class DiaryUiState(
     val entries: List<DiaryEntryModel> = emptyList(),
@@ -89,8 +86,6 @@ data class DiaryUiState(
     val mapFilter: TravelMapFilter = TravelMapFilter.ALL,
     val focusedMapTarget: Pair<Double, Double>? = null,
     val composer: DiaryComposerState = DiaryComposerState(),
-    val isBusyDrive: Boolean = false,
-    val pendingDriveResolution: IntentSender? = null,
     val statusBanner: String? = null,
     val isStatusError: Boolean = false,
 )
@@ -105,10 +100,9 @@ class DiaryViewModel(
     private val _uiState = MutableStateFlow(DiaryUiState())
     val uiState: StateFlow<DiaryUiState> = _uiState.asStateFlow()
 
-    private var pendingDriveOp: PendingDiaryDriveOp? = null
-    private var pendingDriveEntry: DiaryEntryModel? = null
-    private var pendingAfterDriveSuccess: ((DiaryEntryModel) -> Unit)? = null
     private var pendingPreselectedPlace: DiaryPlace? = null
+    private var isRetryingPendingWork: Boolean = false
+    private val compilingFolderPaths = mutableSetOf<String>()
 
     init {
         loadEntries()
@@ -272,7 +266,7 @@ class DiaryViewModel(
         }
         viewModelScope.launch {
             diaryStore.clearStagingDir()
-            discoverCandidateImagesForDate(initialDate, replaceAutoDiscovered = true)
+            discoverCandidateImagesForDate(initialDate, keepMatchingExisting = false)
             importDaySummaryForComposer(initialDate)
         }
     }
@@ -280,18 +274,18 @@ class DiaryViewModel(
     fun setComposerDate(newDate: LocalDate) {
         val targetIso = newDate.toString()
         _uiState.update { state ->
-            val updatedStaged = state.composer.stagedImages.map { img ->
-                img.copy(matchesSelectedDay = img.captureDayIso == targetIso)
-            }
+            // Strict selected-date rule: drop any staged photos not taken on the new date
+            val keptMatching = state.composer.stagedImages.filter { it.captureDayIso == targetIso }
             state.copy(
                 composer = state.composer.copy(
                     selectedDate = newDate,
-                    stagedImages = updatedStaged,
+                    stagedImages = keptMatching,
                     hasImportedSummary = false,
+                    photoSkipNotice = null,
                 ),
             )
         }
-        discoverCandidateImagesForDate(newDate, replaceAutoDiscovered = true)
+        discoverCandidateImagesForDate(newDate, keepMatchingExisting = true)
         importDaySummaryForComposer(newDate)
     }
 
@@ -299,16 +293,30 @@ class DiaryViewModel(
         _uiState.update { it.copy(composer = it.composer.copy(title = title)) }
     }
 
-    fun updateComposerStory(story: String) {
-        _uiState.update { it.copy(composer = it.composer.copy(compiledStory = story)) }
-    }
-
     fun updateComposerRawNotes(notes: String) {
         _uiState.update { it.copy(composer = it.composer.copy(rawNotes = notes)) }
     }
 
     fun updateComposerSummarySection(summary: String) {
-        _uiState.update { it.copy(composer = it.composer.copy(summarySection = summary)) }
+        _uiState.update {
+            it.copy(
+                composer = it.composer.copy(
+                    summarySection = summary,
+                    hasImportedSummary = true,
+                ),
+            )
+        }
+    }
+
+    fun toggleIncludeSummary() {
+        val current = _uiState.value.composer
+        val nextInclude = !current.includeSummary
+        _uiState.update { state ->
+            state.copy(composer = state.composer.copy(includeSummary = nextInclude))
+        }
+        if (nextInclude && !current.hasImportedSummary && !current.isImportingSummary) {
+            importDaySummaryForComposer(current.selectedDate)
+        }
     }
 
     fun setActiveQaIndex(index: Int) {
@@ -329,30 +337,6 @@ class DiaryViewModel(
         }
     }
 
-    fun addCustomQuestion(questionText: String) {
-        val trimmed = questionText.trim()
-        if (trimmed.isEmpty()) return
-        _uiState.update { state ->
-            val updated = state.composer.qaItems + DiaryQaItem(question = trimmed, answer = "")
-            state.copy(
-                composer = state.composer.copy(
-                    qaItems = updated,
-                    activeQaIndex = updated.lastIndex,
-                ),
-            )
-        }
-    }
-
-    fun toggleFilterImagesToDay() {
-        _uiState.update { state ->
-            state.copy(
-                composer = state.composer.copy(
-                    filterImagesToSelectedDayOnly = !state.composer.filterImagesToSelectedDayOnly,
-                ),
-            )
-        }
-    }
-
     fun toggleStagedImageSelection(imageId: String) {
         _uiState.update { state ->
             val updated = state.composer.stagedImages.map { img ->
@@ -362,27 +346,51 @@ class DiaryViewModel(
         }
     }
 
-    fun removeStagedImage(imageId: String) {
+    fun deselectStagedImage(imageId: String) {
         _uiState.update { state ->
-            val updated = state.composer.stagedImages.filterNot { it.id == imageId }
+            val updated = state.composer.stagedImages.map { img ->
+                if (img.id == imageId) img.copy(selected = false) else img
+            }
             state.copy(composer = state.composer.copy(stagedImages = updated))
         }
     }
 
-    fun importPickedImagesToComposer(uris: List<Uri>) {
+    fun clearPhotoSkipNotice() {
+        _uiState.update { it.copy(composer = it.composer.copy(photoSkipNotice = null)) }
+    }
+
+    fun importPickedImagesForSelectedDateOnly(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val targetDate = _uiState.value.composer.selectedDate
+        val dateLabel = targetDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
         viewModelScope.launch {
-            _uiState.update { it.copy(composer = it.composer.copy(isProcessingImages = true)) }
-            val staged = diaryStore.stageAndCompressPickedUris(uris, targetDate)
+            _uiState.update {
+                it.copy(
+                    composer = it.composer.copy(
+                        isProcessingImages = true,
+                        photoSkipNotice = null,
+                    ),
+                )
+            }
+            val result = diaryStore.stageAndCompressUrisForDateOnly(uris, targetDate)
             _uiState.update { state ->
                 val existingNames = state.composer.stagedImages.map { it.displayName }.toSet()
-                val newOnes = staged.filter { it.displayName !in existingNames || it.captureDayIso == null }
-                val combined = state.composer.stagedImages + if (newOnes.isNotEmpty()) newOnes else staged
+                val uniqueNew = result.matched.filter { it.displayName !in existingNames }
+                val updatedExisting = state.composer.stagedImages.map { existing ->
+                    val rePicked = result.matched.any { it.displayName == existing.displayName }
+                    if (rePicked) existing.copy(selected = true) else existing
+                }
+                val notice = if (result.skippedNonMatchingCount > 0) {
+                    val skipped = result.skippedNonMatchingCount
+                    "Skipped $skipped photo${if (skipped == 1) "" else "s"} not from $dateLabel"
+                } else {
+                    null
+                }
                 state.copy(
                     composer = state.composer.copy(
-                        stagedImages = combined,
+                        stagedImages = updatedExisting + uniqueNew,
                         isProcessingImages = false,
+                        photoSkipNotice = notice,
                     ),
                 )
             }
@@ -391,19 +399,21 @@ class DiaryViewModel(
 
     private fun discoverCandidateImagesForDate(
         date: LocalDate,
-        replaceAutoDiscovered: Boolean,
+        keepMatchingExisting: Boolean,
     ) {
+        val targetIso = date.toString()
         viewModelScope.launch {
             _uiState.update { it.copy(composer = it.composer.copy(isProcessingImages = true)) }
             val discovered = diaryStore.discoverDayImagesFromAppScope(date)
+                .filter { it.captureDayIso == targetIso }
             _uiState.update { state ->
-                val keptPicked = if (replaceAutoDiscovered) {
-                    state.composer.stagedImages.filter { it.selected }
+                val kept = if (keepMatchingExisting) {
+                    state.composer.stagedImages.filter { it.captureDayIso == targetIso }
                 } else {
-                    state.composer.stagedImages
+                    emptyList()
                 }
-                val keptNames = keptPicked.map { it.displayName }.toSet()
-                val merged = keptPicked + discovered.filter { it.displayName !in keptNames }
+                val keptNames = kept.map { it.displayName }.toSet()
+                val merged = kept + discovered.filter { it.displayName !in keptNames }
                 state.copy(
                     composer = state.composer.copy(
                         stagedImages = merged,
@@ -424,8 +434,10 @@ class DiaryViewModel(
                         summarySection = result.summaryText,
                         completedTasksCount = result.completedTasks,
                         totalTasksCount = result.totalTasks,
+                        completedTaskTitles = result.completedTaskTitles,
                         gitHubCommitsCount = result.gitHubCommits,
                         gitHubRepoCount = result.gitHubRepos,
+                        gitHubRepoNames = result.gitHubRepoNames,
                         hasImportedSummary = true,
                         isImportingSummary = false,
                     ),
@@ -460,15 +472,18 @@ class DiaryViewModel(
             .firstOrNull { it.dayIso == targetIso }
 
         val distinctRepos = buildSet {
-            dayCommits.forEach { if (it.repoFullName.isNotBlank()) add(it.repoFullName) }
-        }
-        val totalCommitCount = maxOf(dayCommits.size, gitHubDailySummary?.commitCount ?: 0)
-        val totalRepoCount = maxOf(
-            distinctRepos.size,
+            dayCommits.forEach {
+                if (it.repoFullName.isNotBlank()) add(it.repoFullName.substringAfterLast('/'))
+            }
             gitHubDailySummary?.repoSummary
                 ?.split(",")
-                ?.count { it.isNotBlank() } ?: 0,
-        )
+                ?.map { it.trim().substringAfterLast('/') }
+                ?.filter { it.isNotBlank() }
+                ?.forEach { add(it) }
+        }.toList()
+
+        val totalCommitCount = maxOf(dayCommits.size, gitHubDailySummary?.commitCount ?: 0)
+        val totalRepoCount = distinctRepos.size
 
         val formattedDate = date.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
         val text = buildString {
@@ -519,187 +534,194 @@ class DiaryViewModel(
             summaryText = text,
             completedTasks = completedTasks.size,
             totalTasks = dayTasks.size,
+            completedTaskTitles = completedTasks.map { it.title.trim() }.filter { it.isNotBlank() },
             gitHubCommits = totalCommitCount,
             gitHubRepos = totalRepoCount,
-        )
-    }
-
-    fun generateTailoredQuestions() {
-        val composer = _uiState.value.composer
-        val apiKey = secureConfigStore.getGeminiApiKey()
-        val modelId = secureConfigStore.getGeminiModelId()
-        val dateLabel = composer.selectedDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    composer = it.composer.copy(
-                        isGeneratingQuestions = true,
-                        geminiError = null,
-                    ),
-                )
-            }
-            val result = GeminiNotificationSummarizer.generateDiaryQuestions(
-                apiKey = apiKey,
-                modelId = modelId,
-                dateLabel = dateLabel,
-                daySummaryContext = composer.summarySection,
-            )
-            result.onSuccess { questions ->
-                val answeredExisting = composer.qaItems.filter { it.answer.isNotBlank() }
-                val existingLower = answeredExisting.map { it.question.lowercase() }.toSet()
-                val newItems = answeredExisting + questions
-                    .filter { it.lowercase() !in existingLower }
-                    .map { DiaryQaItem(question = it, answer = "") }
-                _uiState.update { state ->
-                    state.copy(
-                        composer = state.composer.copy(
-                            qaItems = newItems,
-                            activeQaIndex = answeredExisting.size.coerceAtMost(newItems.lastIndex.coerceAtLeast(0)),
-                            isGeneratingQuestions = false,
-                        ),
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update { state ->
-                    state.copy(
-                        composer = state.composer.copy(
-                            isGeneratingQuestions = false,
-                            geminiError = err.message ?: "Unable to generate AI questions.",
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun compileComposerWithGemini() {
-        val composer = _uiState.value.composer
-        val apiKey = secureConfigStore.getGeminiApiKey()
-        val modelId = secureConfigStore.getGeminiModelId()
-        val dateLabel = composer.selectedDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
-        val selectedImgPaths = composer.stagedImages.filter { it.selected }.map { it.localFilePath }
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    composer = it.composer.copy(
-                        isCompilingGemini = true,
-                        geminiError = null,
-                    ),
-                )
-            }
-            val result = GeminiNotificationSummarizer.compileDiaryEntry(
-                apiKey = apiKey,
-                modelId = modelId,
-                dateLabel = dateLabel,
-                daySummary = composer.summarySection,
-                qaPairs = composer.qaItems,
-                rawNotes = composer.rawNotes.ifBlank { composer.compiledStory },
-                compressedImagePaths = selectedImgPaths,
-            )
-            result.onSuccess { draft ->
-                _uiState.update { state ->
-                    state.copy(
-                        composer = state.composer.copy(
-                            title = draft.title,
-                            compiledStory = draft.body,
-                            compiledWithGemini = true,
-                            isCompilingGemini = false,
-                            geminiError = null,
-                        ),
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update { state ->
-                    state.copy(
-                        composer = state.composer.copy(
-                            isCompilingGemini = false,
-                            geminiError = err.message ?: "Gemini could not compile the entry.",
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    suspend fun compileExistingEntryWithGemini(
-        date: LocalDate,
-        summarySection: String,
-        qaItems: List<DiaryQaItem>,
-        notes: String,
-        imagePaths: List<String>,
-    ): Result<CompiledDiaryDraft> {
-        val apiKey = secureConfigStore.getGeminiApiKey()
-        val modelId = secureConfigStore.getGeminiModelId()
-        val dateLabel = date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
-        return GeminiNotificationSummarizer.compileDiaryEntry(
-            apiKey = apiKey,
-            modelId = modelId,
-            dateLabel = dateLabel,
-            daySummary = summarySection,
-            qaPairs = qaItems,
-            rawNotes = notes,
-            compressedImagePaths = imagePaths.filter { it.startsWith("/") },
-        )
-    }
-
-    suspend fun generateQuestionsForExistingEntry(
-        date: LocalDate,
-        summarySection: String,
-    ): Result<List<String>> {
-        val apiKey = secureConfigStore.getGeminiApiKey()
-        val modelId = secureConfigStore.getGeminiModelId()
-        val dateLabel = date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
-        return GeminiNotificationSummarizer.generateDiaryQuestions(
-            apiKey = apiKey,
-            modelId = modelId,
-            dateLabel = dateLabel,
-            daySummaryContext = summarySection,
+            gitHubRepoNames = distinctRepos,
         )
     }
 
     suspend fun compressPickedUrisForEdit(
         uris: List<Uri>,
         targetDate: LocalDate,
-    ): List<StagedDiaryImage> {
-        return diaryStore.stageAndCompressPickedUris(uris, targetDate)
+    ): DateFilteredPickResult {
+        return diaryStore.stageAndCompressUrisForDateOnly(uris, targetDate)
     }
 
     fun saveComposerEntry(
         activity: Activity? = null,
-        alsoSaveToDrive: Boolean = false,
         onSaved: (DiaryEntryModel) -> Unit,
     ) {
         val composer = _uiState.value.composer
         val selectedImgPaths = composer.stagedImages.filter { it.selected }.map { it.localFilePath }
-        val resolvedStory = composer.compiledStory.ifBlank { composer.rawNotes }.trim()
         val resolvedIso = composer.selectedDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
+        val includedSummary = if (composer.includeSummary) composer.summarySection.trim() else ""
+        val hasApiKey = secureConfigStore.getGeminiApiKey().isNotBlank()
+        val isOnline = activity?.let { isNetworkAvailable(it) } ?: false
+        val hasCompileContent = composer.title.isNotBlank() ||
+            composer.rawNotes.isNotBlank() ||
+            includedSummary.isNotBlank() ||
+            composer.qaItems.any { it.answer.isNotBlank() } ||
+            composer.places.isNotEmpty() ||
+            selectedImgPaths.isNotEmpty()
+
+        val initialCompileStatus = when {
+            !hasCompileContent -> DiaryEntryModel.COMPILE_NONE
+            !hasApiKey || !isOnline -> DiaryEntryModel.COMPILE_PENDING
+            else -> DiaryEntryModel.COMPILE_COMPILING
+        }
 
         viewModelScope.launch {
-            val saved = diaryStore.createEntry(
-                title = composer.title.ifBlank {
-                    "Journal — ${composer.selectedDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))}"
-                },
-                text = resolvedStory,
+            val rawSaved = diaryStore.createEntry(
+                title = composer.title.trim(),
+                text = composer.rawNotes.trim(),
                 dateIso = resolvedIso,
                 imageSources = selectedImgPaths,
-                summarySection = composer.summarySection,
+                summarySection = includedSummary,
                 qaItems = composer.qaItems,
-                rawNotes = composer.rawNotes,
-                compiledWithGemini = composer.compiledWithGemini,
+                rawNotes = composer.rawNotes.trim(),
+                compiledWithGemini = false,
                 places = composer.places,
+                compileStatus = initialCompileStatus,
+                driveSyncPending = true,
+                includeSummary = composer.includeSummary,
             )
-            repository.recordDiaryRevival(saved.id)
+            repository.recordDiaryRevival(rawSaved.id)
             diaryStore.clearStagingDir()
             loadEntries()
-            if (alsoSaveToDrive && activity != null) {
-                saveSingleEntryToDrive(activity, saved) { updated ->
-                    onSaved(updated)
+            onSaved(rawSaved)
+
+            // Background compile + silent Drive auto-sync
+            launch {
+                if (initialCompileStatus == DiaryEntryModel.COMPILE_COMPILING) {
+                    compileEntryInternal(rawSaved)
                 }
-            } else {
-                onSaved(saved)
+                trySilentDriveSyncIfConnected(activity, rawSaved.folderPath)
             }
+        }
+    }
+
+    fun retryCompileEntry(
+        folderPath: String,
+        activity: Activity? = null,
+    ) {
+        viewModelScope.launch {
+            val entry = diaryStore.loadEntry(folderPath) ?: return@launch
+            if (activity != null && !isNetworkAvailable(activity)) {
+                diaryStore.updateCompileStatus(folderPath, DiaryEntryModel.COMPILE_PENDING)
+                loadEntries()
+                return@launch
+            }
+            if (secureConfigStore.getGeminiApiKey().isBlank()) {
+                diaryStore.updateCompileStatus(folderPath, DiaryEntryModel.COMPILE_PENDING)
+                loadEntries()
+                return@launch
+            }
+            compileEntryInternal(entry)
+            trySilentDriveSyncIfConnected(activity, folderPath)
+        }
+    }
+
+    private suspend fun compileEntryInternal(entry: DiaryEntryModel) {
+        if (!compilingFolderPaths.add(entry.folderPath)) return
+        try {
+            diaryStore.updateCompileStatus(entry.folderPath, DiaryEntryModel.COMPILE_COMPILING)
+            loadEntries()
+
+            val apiKey = secureConfigStore.getGeminiApiKey()
+            val modelId = secureConfigStore.getGeminiModelId()
+            val entryDate = runCatching {
+                Instant.parse(entry.dateIso).atZone(ZoneId.systemDefault()).toLocalDate()
+            }.getOrDefault(LocalDate.now())
+            val dateLabel = entryDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
+
+            val summaryForGemini = if (entry.includeSummary || entry.summarySection.isNotBlank()) {
+                entry.summarySection
+            } else {
+                ""
+            }
+
+            val result = GeminiNotificationSummarizer.compileDiaryEntry(
+                apiKey = apiKey,
+                modelId = modelId,
+                dateLabel = dateLabel,
+                daySummary = summaryForGemini,
+                qaPairs = entry.qaItems,
+                rawNotes = entry.rawNotes.ifBlank { entry.text },
+                compressedImagePaths = entry.imagePaths,
+                userTitle = entry.title,
+                places = entry.places,
+            )
+
+            result.onSuccess { draft ->
+                diaryStore.applyCompiledResult(
+                    folderPath = entry.folderPath,
+                    title = if (entry.title.isNotBlank()) entry.title else draft.title,
+                    compiledBody = draft.body,
+                    driveSyncPending = true,
+                )
+            }.onFailure { err ->
+                val isNetworkIssue = err is IOException ||
+                    (err.message?.contains("Unable to resolve host", ignoreCase = true) == true) ||
+                    (err.message?.contains("network", ignoreCase = true) == true) ||
+                    (err.message?.contains("timeout", ignoreCase = true) == true)
+                val nextStatus = if (isNetworkIssue || apiKey.isBlank()) {
+                    DiaryEntryModel.COMPILE_PENDING
+                } else {
+                    DiaryEntryModel.COMPILE_FAILED
+                }
+                diaryStore.updateCompileStatus(entry.folderPath, nextStatus)
+            }
+            loadEntries()
+        } finally {
+            compilingFolderPaths.remove(entry.folderPath)
+        }
+    }
+
+    fun retryPendingWorkIfOnline(activity: Activity?) {
+        if (activity == null || isRetryingPendingWork) return
+        if (!isNetworkAvailable(activity)) return
+        isRetryingPendingWork = true
+        viewModelScope.launch {
+            try {
+                val all = diaryStore.loadEntries()
+                val hasKey = secureConfigStore.getGeminiApiKey().isNotBlank()
+                if (hasKey) {
+                    val pendingCompile = all.filter { it.compileStatus == DiaryEntryModel.COMPILE_PENDING }
+                    for (entry in pendingCompile) {
+                        compileEntryInternal(entry)
+                    }
+                }
+                trySilentDriveSyncIfConnected(activity, entryFolderPath = null)
+            } finally {
+                isRetryingPendingWork = false
+            }
+        }
+    }
+
+    fun trySilentDriveSyncIfConnected(
+        activity: Activity?,
+        entryFolderPath: String? = null,
+    ) {
+        if (activity == null) return
+        if (!isNetworkAvailable(activity)) return
+        if (secureConfigStore.getDriveEmail().isBlank()) return
+
+        viewModelScope.launch {
+            val authResult = runCatching { googleDriveSyncManager.requestAuthorization(activity) }.getOrNull()
+            val token = if (authResult != null && !authResult.hasResolution()) authResult.accessToken else null
+            if (token.isNullOrBlank()) return@launch
+
+            if (entryFolderPath != null) {
+                val entry = diaryStore.loadEntry(entryFolderPath) ?: return@launch
+                googleDriveSyncManager.saveDiaryEntryToDrive(token, entry)
+            } else {
+                val pending = diaryStore.loadEntries().filter { it.driveSyncPending }
+                for (entry in pending) {
+                    googleDriveSyncManager.saveDiaryEntryToDrive(token, entry)
+                }
+            }
+            loadEntries()
         }
     }
 
@@ -719,6 +741,8 @@ class DiaryViewModel(
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
         places: List<DiaryPlace> = emptyList(),
+        includeSummary: Boolean? = null,
+        activity: Activity? = null,
         onSaved: (DiaryEntryModel) -> Unit,
     ) {
         viewModelScope.launch {
@@ -734,10 +758,13 @@ class DiaryViewModel(
                 rawNotes = rawNotes,
                 compiledWithGemini = compiledWithGemini,
                 places = places,
+                driveSyncPending = true,
+                includeSummary = includeSummary,
             )
             repository.recordDiaryRevival(updated.id)
             loadEntries()
             onSaved(updated)
+            trySilentDriveSyncIfConnected(activity, updated.folderPath)
         }
     }
 
@@ -753,184 +780,15 @@ class DiaryViewModel(
         }
     }
 
-    fun saveSingleEntryToDrive(
-        activity: Activity,
-        entry: DiaryEntryModel,
-        onComplete: (DiaryEntryModel) -> Unit = {},
-    ) {
-        if (_uiState.value.isBusyDrive) return
-        pendingDriveOp = PendingDiaryDriveOp.UPLOAD_SINGLE_ENTRY
-        pendingDriveEntry = entry
-        pendingAfterDriveSuccess = onComplete
-        requestDriveAuthAndExecute(activity)
-    }
-
-    fun syncAllDiaryToDrive(activity: Activity) {
-        if (_uiState.value.isBusyDrive) return
-        pendingDriveOp = PendingDiaryDriveOp.SYNC_ALL_DIARY
-        pendingDriveEntry = null
-        pendingAfterDriveSuccess = null
-        requestDriveAuthAndExecute(activity)
-    }
-
-    private fun requestDriveAuthAndExecute(activity: Activity) {
-        _uiState.update { it.copy(isBusyDrive = true, statusBanner = null, isStatusError = false) }
-        viewModelScope.launch {
-            val authResult = runCatching { googleDriveSyncManager.requestAuthorization(activity) }
-            authResult.onSuccess { result ->
-                if (result.hasResolution() && result.pendingIntent != null) {
-                    _uiState.update {
-                        it.copy(
-                            isBusyDrive = false,
-                            pendingDriveResolution = result.pendingIntent!!.intentSender,
-                        )
-                    }
-                } else {
-                    val token = result.accessToken
-                    if (!token.isNullOrBlank()) {
-                        executePendingDriveOp(token)
-                    } else {
-                        clearPendingDriveOp()
-                        _uiState.update {
-                            it.copy(
-                                isBusyDrive = false,
-                                statusBanner = "Could not obtain Google Drive access token.",
-                                isStatusError = true,
-                            )
-                        }
-                    }
-                }
-            }.onFailure { err ->
-                clearPendingDriveOp()
-                _uiState.update {
-                    it.copy(
-                        isBusyDrive = false,
-                        statusBanner = err.message ?: "Google Drive sign-in failed.",
-                        isStatusError = true,
-                    )
-                }
-            }
-        }
-    }
-
-    fun consumeDriveResolution() {
-        _uiState.update { it.copy(pendingDriveResolution = null) }
-    }
-
-    fun handleDriveResolutionResult(activity: Activity, resultCode: Int, data: Intent?) {
-        if (data == null && resultCode != Activity.RESULT_OK) {
-            clearPendingDriveOp()
-            _uiState.update {
-                it.copy(
-                    isBusyDrive = false,
-                    statusBanner = "Google Drive sign-in canceled.",
-                    isStatusError = true,
-                )
-            }
-            return
-        }
-        _uiState.update { it.copy(isBusyDrive = true) }
-        viewModelScope.launch {
-            val authResult = runCatching {
-                googleDriveSyncManager.getAuthorizationResultFromIntent(activity, data)
-            }
-            authResult.onSuccess { res ->
-                val token = res.accessToken
-                if (!token.isNullOrBlank()) {
-                    executePendingDriveOp(token)
-                } else {
-                    clearPendingDriveOp()
-                    _uiState.update {
-                        it.copy(
-                            isBusyDrive = false,
-                            statusBanner = "Google Drive sign-in did not return an access token.",
-                            isStatusError = true,
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                clearPendingDriveOp()
-                _uiState.update {
-                    it.copy(
-                        isBusyDrive = false,
-                        statusBanner = err.message ?: "Google Drive authorization error.",
-                        isStatusError = true,
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun executePendingDriveOp(accessToken: String) {
-        val op = pendingDriveOp
-        val targetEntry = pendingDriveEntry
-        val callback = pendingAfterDriveSuccess
-        clearPendingDriveOp()
-
-        when (op) {
-            PendingDiaryDriveOp.UPLOAD_SINGLE_ENTRY -> {
-                if (targetEntry == null) {
-                    _uiState.update { it.copy(isBusyDrive = false) }
-                    return
-                }
-                val result = googleDriveSyncManager.saveDiaryEntryToDrive(accessToken, targetEntry)
-                result.onSuccess { updated ->
-                    loadEntries()
-                    _uiState.update {
-                        it.copy(
-                            isBusyDrive = false,
-                            statusBanner = "Saved to Drive: Remainderr Sync/Diary/${updated.dayIso}/ (${updated.imagePaths.size} photo(s) + text)",
-                            isStatusError = false,
-                        )
-                    }
-                    callback?.invoke(updated)
-                }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            isBusyDrive = false,
-                            statusBanner = err.message ?: "Failed to save diary entry to Drive.",
-                            isStatusError = true,
-                        )
-                    }
-                }
-            }
-
-            PendingDiaryDriveOp.SYNC_ALL_DIARY, null -> {
-                val all = diaryStore.loadEntries()
-                var syncedCount = 0
-                var lastErr: Throwable? = null
-                for (entry in all) {
-                    val res = googleDriveSyncManager.saveDiaryEntryToDrive(accessToken, entry)
-                    if (res.isSuccess) syncedCount++ else lastErr = res.exceptionOrNull()
-                }
-                loadEntries()
-                _uiState.update {
-                    if (lastErr != null && syncedCount == 0) {
-                        it.copy(
-                            isBusyDrive = false,
-                            statusBanner = lastErr.message ?: "Diary Drive sync failed.",
-                            isStatusError = true,
-                        )
-                    } else {
-                        it.copy(
-                            isBusyDrive = false,
-                            statusBanner = "Synced $syncedCount diary entry(s) (.txt + compressed photos) to Drive.",
-                            isStatusError = false,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun clearPendingDriveOp() {
-        pendingDriveOp = null
-        pendingDriveEntry = null
-        pendingAfterDriveSuccess = null
-    }
-
     fun dismissStatusBanner() {
         _uiState.update { it.copy(statusBanner = null, isStatusError = false) }
+    }
+
+    private fun isNetworkAvailable(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     class Factory(

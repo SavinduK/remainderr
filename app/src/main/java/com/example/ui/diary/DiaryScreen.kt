@@ -1,9 +1,6 @@
 package com.example.ui.diary
 
 import android.app.Activity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,12 +31,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,26 +90,15 @@ fun DiaryScreen(
     val palette = RemainderrTheme.palette
     val activity = LocalContext.current as? Activity
 
-    val driveResolutionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        if (activity != null) {
-            viewModel.handleDriveResolutionResult(activity, result.resultCode, result.data)
-        }
-    }
-
-    LaunchedEffect(state.pendingDriveResolution) {
-        val sender = state.pendingDriveResolution ?: return@LaunchedEffect
-        viewModel.consumeDriveResolution()
-        driveResolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
-    }
-
     LaunchedEffect(Unit) {
         viewModel.loadEntries()
+        viewModel.retryPendingWorkIfOnline(activity)
     }
 
     val totalPhotos = remember(state.entries) { state.entries.sumOf { it.imagePaths.size } }
-    val syncedCount = remember(state.entries) { state.entries.count { it.driveSyncedAt > 0L } }
+    val syncedCount = remember(state.entries) {
+        state.entries.count { it.driveSyncedAt > 0L && !it.driveSyncPending }
+    }
 
     Column(
         modifier = modifier
@@ -148,58 +135,21 @@ fun DiaryScreen(
                 )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent)
+                    .clickable(onClick = onAddEntryClick)
+                    .testTag("add_diary_button"),
+                contentAlignment = Alignment.Center,
             ) {
-                if (state.entries.isNotEmpty() && activity != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.card,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !state.isBusyDrive) {
-                                viewModel.syncAllDiaryToDrive(activity)
-                            }
-                            .testTag("sync_diary_drive_button"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (state.isBusyDrive) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = palette.accent,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudUpload,
-                                    contentDescription = "Sync all diary entries to Google Drive",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent)
-                        .clickable(onClick = onAddEntryClick)
-                        .testTag("add_diary_button"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "New journal entry",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "New journal entry",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 
@@ -414,10 +364,8 @@ fun DiaryScreen(
                             onPlaceClick = { place ->
                                 viewModel.focusOnMapPlace(place.latitude, place.longitude)
                             },
-                            onSaveToDrive = {
-                                if (activity != null) {
-                                    viewModel.saveSingleEntryToDrive(activity, entry)
-                                }
+                            onRetryCompile = {
+                                viewModel.retryCompileEntry(entry.folderPath, activity)
                             },
                             onDelete = { viewModel.deleteEntry(entry.folderPath) },
                         )
@@ -514,7 +462,7 @@ private fun DiaryEntryCard(
     entry: DiaryEntryModel,
     onClick: () -> Unit,
     onPlaceClick: (DiaryPlace) -> Unit,
-    onSaveToDrive: () -> Unit,
+    onRetryCompile: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
@@ -559,7 +507,9 @@ private fun DiaryEntryCard(
                     )
                 }
 
-                val preview = entry.text.ifBlank { entry.summarySection }
+                val preview = entry.text
+                    .ifBlank { entry.qaItems.firstOrNull { it.answer.isNotBlank() }?.answer.orEmpty() }
+                    .ifBlank { if (entry.includeSummary) entry.summarySection else "" }
                 if (preview.isNotBlank()) {
                     Text(
                         text = preview,
@@ -571,10 +521,18 @@ private fun DiaryEntryCard(
                     )
                 }
 
-                if (entry.compiledWithGemini ||
+                val isCompiling = entry.compileStatus == DiaryEntryModel.COMPILE_COMPILING
+                val isCompilePending = entry.compileStatus == DiaryEntryModel.COMPILE_PENDING
+                val isCompileFailed = entry.compileStatus == DiaryEntryModel.COMPILE_FAILED
+
+                if (isCompiling ||
+                    isCompilePending ||
+                    isCompileFailed ||
+                    entry.compiledWithGemini ||
                     entry.summarySection.isNotBlank() ||
                     answeredQaCount > 0 ||
                     entry.places.isNotEmpty() ||
+                    entry.driveSyncPending ||
                     entry.driveSyncedAt > 0L
                 ) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -582,6 +540,51 @@ private fun DiaryEntryCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (isCompiling) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(11.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = palette.accent,
+                                )
+                                Text(
+                                    text = "Compiling...",
+                                    color = palette.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        } else if (isCompileFailed || isCompilePending) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.subtext.copy(alpha = 0.14f))
+                                    .clickable { onRetryCompile() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "Retry compiling entry",
+                                    tint = palette.title,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = if (isCompileFailed) "Retry compile" else "Pending compile",
+                                    color = palette.title,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                         entry.places.forEach { place ->
                             Row(
                                 modifier = Modifier
@@ -608,10 +611,10 @@ private fun DiaryEntryCard(
                                 )
                             }
                         }
-                        if (entry.compiledWithGemini) {
+                        if (entry.compiledWithGemini && !isCompiling) {
                             EntryFeatureBadge(
                                 icon = Icons.Filled.AutoAwesome,
-                                label = "Gemini",
+                                label = "Compiled",
                                 tint = palette.accent,
                             )
                         }
@@ -629,10 +632,16 @@ private fun DiaryEntryCard(
                                 tint = palette.taskGreen,
                             )
                         }
-                        if (entry.driveSyncedAt > 0L) {
+                        if (entry.driveSyncPending) {
+                            EntryFeatureBadge(
+                                icon = Icons.Outlined.CloudQueue,
+                                label = "Queued",
+                                tint = palette.subtext,
+                            )
+                        } else if (entry.driveSyncedAt > 0L) {
                             EntryFeatureBadge(
                                 icon = Icons.Filled.CloudDone,
-                                label = "Drive Synced",
+                                label = "Synced",
                                 tint = palette.success,
                             )
                         }
@@ -671,16 +680,6 @@ private fun DiaryEntryCard(
                         onDismissRequest = { menuExpanded = false },
                         containerColor = palette.card,
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Save to Drive", color = palette.title, fontWeight = FontWeight.SemiBold) },
-                            leadingIcon = {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = palette.accent)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSaveToDrive()
-                            },
-                        )
                         DropdownMenuItem(
                             text = { Text("Delete Entry", color = palette.delete, fontWeight = FontWeight.SemiBold) },
                             leadingIcon = {

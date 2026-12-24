@@ -84,6 +84,9 @@ data class DiaryEntryJson(
     val rawNotes: String = "",
     val compiledWithGemini: Boolean = false,
     val places: List<DiaryPlace> = emptyList(),
+    val compileStatus: String = DiaryEntryModel.COMPILE_NONE,
+    val driveSyncPending: Boolean = false,
+    val includeSummary: Boolean = false,
     val driveSyncedAt: Long = 0L,
     val driveFolderId: String = "",
     val driveTextFileId: String = "",
@@ -104,12 +107,23 @@ data class DiaryEntryModel(
     val rawNotes: String = "",
     val compiledWithGemini: Boolean = false,
     val places: List<DiaryPlace> = emptyList(),
+    val compileStatus: String = COMPILE_NONE,
+    val driveSyncPending: Boolean = false,
+    val includeSummary: Boolean = false,
     val driveSyncedAt: Long = 0L,
     val driveFolderId: String = "",
     val driveTextFileId: String = "",
     val driveImageFileIds: Map<String, String> = emptyMap(),
     val updatedAt: Long = 0L,
 ) {
+    companion object {
+        const val COMPILE_NONE = "NONE"
+        const val COMPILE_PENDING = "PENDING"
+        const val COMPILE_COMPILING = "COMPILING"
+        const val COMPILE_DONE = "DONE"
+        const val COMPILE_FAILED = "FAILED"
+    }
+
     val dayIso: String
         get() = runCatching {
             Instant.parse(dateIso).atZone(ZoneId.systemDefault()).toLocalDate().toString()
@@ -117,6 +131,11 @@ data class DiaryEntryModel(
             dateIso.take(10).ifBlank { LocalDate.now().toString() }
         }
 }
+
+data class DateFilteredPickResult(
+    val matched: List<StagedDiaryImage>,
+    val skippedNonMatchingCount: Int,
+)
 
 data class StagedDiaryImage(
     val id: String,
@@ -290,6 +309,9 @@ class DiaryFileStore(private val context: Context) {
                 rawNotes = parsed.rawNotes,
                 compiledWithGemini = parsed.compiledWithGemini,
                 places = parsed.places,
+                compileStatus = parsed.compileStatus,
+                driveSyncPending = parsed.driveSyncPending,
+                includeSummary = parsed.includeSummary,
                 driveSyncedAt = parsed.driveSyncedAt,
                 driveFolderId = parsed.driveFolderId,
                 driveTextFileId = parsed.driveTextFileId,
@@ -404,6 +426,30 @@ class DiaryFileStore(private val context: Context) {
         }
     }
 
+    /**
+     * Zero-permission date-filtered pick: compresses chosen URIs and keeps ONLY photos whose
+     * capture/EXIF/MediaStore/filename date matches [targetDate].
+     */
+    suspend fun stageAndCompressUrisForDateOnly(
+        uris: List<Uri>,
+        targetDate: LocalDate,
+    ): DateFilteredPickResult = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext DateFilteredPickResult(emptyList(), 0)
+        val stagingDir = getStagingDir()
+        val matched = mutableListOf<StagedDiaryImage>()
+        var skipped = 0
+        uris.forEach { uri ->
+            val staged = stageUriCompressed(uri, targetDate, stagingDir, preselected = true)
+            if (staged != null && staged.matchesSelectedDay) {
+                matched.add(staged)
+            } else {
+                staged?.localFilePath?.let { path -> runCatching { File(path).delete() } }
+                skipped++
+            }
+        }
+        DateFilteredPickResult(matched = matched, skippedNonMatchingCount = skipped)
+    }
+
     private fun stageUriCompressed(
         uri: Uri,
         targetDate: LocalDate,
@@ -440,6 +486,9 @@ class DiaryFileStore(private val context: Context) {
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
         places: List<DiaryPlace> = emptyList(),
+        compileStatus: String = DiaryEntryModel.COMPILE_NONE,
+        driveSyncPending: Boolean = true,
+        includeSummary: Boolean = false,
     ): DiaryEntryModel = withContext(Dispatchers.IO) {
         val timestampString = Instant.now().toString().replace(":", "-").replace(".", "-")
         val entryDir = File(getAppDir(), timestampString).apply { mkdirs() }
@@ -459,6 +508,9 @@ class DiaryFileStore(private val context: Context) {
             rawNotes = rawNotes.trim(),
             compiledWithGemini = compiledWithGemini,
             places = places,
+            compileStatus = compileStatus,
+            driveSyncPending = driveSyncPending,
+            includeSummary = includeSummary,
             updatedAt = now,
         )
         File(entryDir, "data.json").writeText(json.encodeToString(data))
@@ -476,6 +528,9 @@ class DiaryFileStore(private val context: Context) {
             rawNotes = data.rawNotes,
             compiledWithGemini = data.compiledWithGemini,
             places = data.places,
+            compileStatus = data.compileStatus,
+            driveSyncPending = data.driveSyncPending,
+            includeSummary = data.includeSummary,
             updatedAt = now,
         )
     }
@@ -492,6 +547,9 @@ class DiaryFileStore(private val context: Context) {
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
         places: List<DiaryPlace> = emptyList(),
+        compileStatus: String? = null,
+        driveSyncPending: Boolean = true,
+        includeSummary: Boolean? = null,
     ): DiaryEntryModel = withContext(Dispatchers.IO) {
         val entryDir = File(folderPath)
         if (!entryDir.exists()) entryDir.mkdirs()
@@ -512,6 +570,9 @@ class DiaryFileStore(private val context: Context) {
             ?.filterKeys { it in savedFilenames }
             .orEmpty()
 
+        val resolvedCompileStatus = compileStatus ?: previous?.compileStatus ?: DiaryEntryModel.COMPILE_NONE
+        val resolvedIncludeSummary = includeSummary ?: previous?.includeSummary ?: summarySection.isNotBlank()
+
         val data = DiaryEntryJson(
             id = existingId,
             title = title.trim(),
@@ -523,6 +584,9 @@ class DiaryFileStore(private val context: Context) {
             rawNotes = rawNotes.trim(),
             compiledWithGemini = compiledWithGemini,
             places = places,
+            compileStatus = resolvedCompileStatus,
+            driveSyncPending = driveSyncPending,
+            includeSummary = resolvedIncludeSummary,
             driveSyncedAt = previous?.driveSyncedAt ?: 0L,
             driveFolderId = previous?.driveFolderId ?: "",
             driveTextFileId = previous?.driveTextFileId ?: "",
@@ -544,12 +608,66 @@ class DiaryFileStore(private val context: Context) {
             rawNotes = data.rawNotes,
             compiledWithGemini = data.compiledWithGemini,
             places = data.places,
+            compileStatus = resolvedCompileStatus,
+            driveSyncPending = driveSyncPending,
+            includeSummary = resolvedIncludeSummary,
             driveSyncedAt = data.driveSyncedAt,
             driveFolderId = data.driveFolderId,
             driveTextFileId = data.driveTextFileId,
             driveImageFileIds = keptImageIds,
             updatedAt = now,
         )
+    }
+
+    suspend fun updateCompileStatus(
+        folderPath: String,
+        status: String,
+    ): DiaryEntryModel? = withContext(Dispatchers.IO) {
+        val entryDir = File(folderPath)
+        val dataFile = File(entryDir, "data.json")
+        if (!dataFile.exists()) return@withContext null
+        val existing = runCatching { json.decodeFromString<DiaryEntryJson>(dataFile.readText()) }.getOrNull()
+            ?: return@withContext null
+        val updated = existing.copy(compileStatus = status)
+        dataFile.writeText(json.encodeToString(updated))
+        loadEntryInternal(entryDir)
+    }
+
+    suspend fun applyCompiledResult(
+        folderPath: String,
+        title: String,
+        compiledBody: String,
+        driveSyncPending: Boolean = true,
+    ): DiaryEntryModel? = withContext(Dispatchers.IO) {
+        val entryDir = File(folderPath)
+        val dataFile = File(entryDir, "data.json")
+        if (!dataFile.exists()) return@withContext null
+        val existing = runCatching { json.decodeFromString<DiaryEntryJson>(dataFile.readText()) }.getOrNull()
+            ?: return@withContext null
+        val updated = existing.copy(
+            title = title.trim().ifBlank { existing.title },
+            text = compiledBody.trim(),
+            compiledWithGemini = true,
+            compileStatus = DiaryEntryModel.COMPILE_DONE,
+            driveSyncPending = driveSyncPending,
+            updatedAt = System.currentTimeMillis(),
+        )
+        dataFile.writeText(json.encodeToString(updated))
+        loadEntryInternal(entryDir)
+    }
+
+    suspend fun updateDriveSyncPending(
+        folderPath: String,
+        pending: Boolean,
+    ): DiaryEntryModel? = withContext(Dispatchers.IO) {
+        val entryDir = File(folderPath)
+        val dataFile = File(entryDir, "data.json")
+        if (!dataFile.exists()) return@withContext null
+        val existing = runCatching { json.decodeFromString<DiaryEntryJson>(dataFile.readText()) }.getOrNull()
+            ?: return@withContext null
+        val updated = existing.copy(driveSyncPending = pending)
+        dataFile.writeText(json.encodeToString(updated))
+        loadEntryInternal(entryDir)
     }
 
     suspend fun loadPlannedPlaces(): List<PlannedPlace> = withContext(Dispatchers.IO) {
@@ -580,6 +698,7 @@ class DiaryFileStore(private val context: Context) {
             ?: return@withContext null
         val updated = existing.copy(
             driveSyncedAt = driveSyncedAt,
+            driveSyncPending = false,
             driveFolderId = driveFolderId,
             driveTextFileId = driveTextFileId,
             driveImageFileIds = driveImageFileIds,

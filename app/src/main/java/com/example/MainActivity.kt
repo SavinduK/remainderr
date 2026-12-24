@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
                         container.secureConfigStore,
                         container.repository,
                         container.gitHubActivityManager,
+                        container.diaryFileStore,
                     ),
                 )
                 val passwordsViewModel: PasswordsViewModel = viewModel(

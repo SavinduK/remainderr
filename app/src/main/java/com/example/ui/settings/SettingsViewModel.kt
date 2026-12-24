@@ -9,6 +9,8 @@ import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.DiaryEntryModel
+import com.example.data.local.DiaryFileStore
 import com.example.data.local.SecureConfigStore
 import com.example.data.remote.GitHubActivityManager
 import com.example.data.remote.GoogleDriveSyncManager
@@ -76,6 +78,9 @@ data class SettingsUiState(
     val appUsageSnapshot: AppUsageSnapshot = AppUsageSnapshot(),
     val deviceUsageTotals: List<DeviceTotalUsageItem> = emptyList(),
     val isRefreshingWidgets: Boolean = false,
+    val diaryTotalCount: Int = 0,
+    val diaryPendingSyncCount: Int = 0,
+    val diaryPendingCompileCount: Int = 0,
 ) {
     val isConnected: Boolean
         get() = connectedEmail.isNotBlank()
@@ -86,6 +91,7 @@ class SettingsViewModel(
     private val secureConfigStore: SecureConfigStore,
     private val repository: RemainderrRepository,
     private val gitHubActivityManager: GitHubActivityManager,
+    private val diaryStore: DiaryFileStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -96,6 +102,25 @@ class SettingsViewModel(
 
     init {
         refreshSyncMetadata()
+        refreshDiarySyncStatus()
+    }
+
+    fun refreshDiarySyncStatus() {
+        viewModelScope.launch {
+            val entries = runCatching { diaryStore.loadEntries() }.getOrDefault(emptyList())
+            val pendingSync = entries.count { it.driveSyncPending }
+            val pendingCompile = entries.count {
+                it.compileStatus == DiaryEntryModel.COMPILE_PENDING ||
+                    it.compileStatus == DiaryEntryModel.COMPILE_FAILED
+            }
+            _uiState.update {
+                it.copy(
+                    diaryTotalCount = entries.size,
+                    diaryPendingSyncCount = pendingSync,
+                    diaryPendingCompileCount = pendingCompile,
+                )
+            }
+        }
     }
 
     private fun refreshSyncMetadata() {
@@ -135,6 +160,7 @@ class SettingsViewModel(
                 val syncResult = googleDriveSyncManager.syncAll(token)
                 syncResult.onSuccess { summary ->
                     repository.refreshWidget()
+                    refreshDiarySyncStatus()
                     _uiState.update {
                         it.copy(
                             connectedEmail = summary.email,
@@ -306,6 +332,7 @@ class SettingsViewModel(
                 val res = googleDriveSyncManager.syncAll(accessToken)
                 res.onSuccess { summary ->
                     repository.refreshWidget()
+                    refreshDiarySyncStatus()
                     val diffDetail = buildString {
                         if (summary.uploadedFilesCount > 0) {
                             append("Uploaded ${summary.uploadedFilesCount} changed file(s)")
@@ -337,6 +364,7 @@ class SettingsViewModel(
             DriveAction.UPLOAD -> {
                 val res = googleDriveSyncManager.uploadAll(accessToken)
                 res.onSuccess { summary ->
+                    refreshDiarySyncStatus()
                     val diffDetail = if (summary.uploadedFilesCount > 0) {
                         "Uploaded ${summary.uploadedFilesCount} new/updated file(s); ${summary.skippedFilesCount} already up to date."
                     } else {
@@ -361,6 +389,7 @@ class SettingsViewModel(
                 val res = googleDriveSyncManager.restoreAll(accessToken)
                 res.onSuccess { summary ->
                     repository.refreshWidget()
+                    refreshDiarySyncStatus()
                     _uiState.update {
                         it.copy(
                             connectedEmail = summary.email,
@@ -721,6 +750,7 @@ class SettingsViewModel(
         private val secureConfigStore: SecureConfigStore,
         private val repository: RemainderrRepository,
         private val gitHubActivityManager: GitHubActivityManager,
+        private val diaryStore: DiaryFileStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -729,6 +759,7 @@ class SettingsViewModel(
                 secureConfigStore,
                 repository,
                 gitHubActivityManager,
+                diaryStore,
             ) as T
         }
     }

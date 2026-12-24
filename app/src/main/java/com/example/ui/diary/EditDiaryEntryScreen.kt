@@ -3,18 +3,16 @@ package com.example.ui.diary
 import android.app.Activity
 import android.app.DatePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,37 +30,25 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.QuestionAnswer
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.Create
-import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,10 +62,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,10 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.DiaryEntryModel
-import com.example.data.local.DiaryFileStore
 import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
-import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
@@ -100,6 +85,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val DetailBlack = Color(0xFF000000)
+private val DetailSurface = Color(0xFF141416)
+private val DetailSurfaceElevated = Color(0xFF1E1E22)
+private val DetailWhite = Color(0xFFFFFFFF)
+private val DetailGrey = Color(0xFF8E8E93)
+private val DetailBlue = Color(0xFF2F80ED)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditDiaryEntryScreen(
@@ -107,80 +99,93 @@ fun EditDiaryEntryScreen(
     viewModel: DiaryViewModel,
     onBack: () -> Unit,
 ) {
-    val palette = RemainderrTheme.palette
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    val liveEntry = remember(state.entries, folderPath) {
+        state.entries.firstOrNull { it.folderPath == folderPath }
+    }
+
     var isEditing by remember { mutableStateOf(false) }
-    var loadedModel by remember { mutableStateOf<DiaryEntryModel?>(null) }
+    var initialized by remember { mutableStateOf(false) }
     var entryId by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var title by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var summarySection by remember { mutableStateOf("") }
+    var includeSummary by remember { mutableStateOf(false) }
     var rawNotes by remember { mutableStateOf("") }
     var compiledWithGemini by remember { mutableStateOf(false) }
-    var date by remember { mutableStateOf(LocalDate.now()) }
+    var compileStatus by remember { mutableStateOf(DiaryEntryModel.COMPILE_NONE) }
+    var driveSyncPending by remember { mutableStateOf(false) }
     var driveSyncedAt by remember { mutableLongStateOf(0L) }
+    var date by remember { mutableStateOf(LocalDate.now()) }
     val imageSources = remember { mutableStateListOf<String>() }
     val qaItems = remember { mutableStateListOf<DiaryQaItem>() }
     val places = remember { mutableStateListOf<DiaryPlace>() }
 
-    var isCompressingImages by remember { mutableStateOf(false) }
-    var isImportingSummary by remember { mutableStateOf(false) }
-    var isCompilingGemini by remember { mutableStateOf(false) }
-    var geminiStatusMsg by remember { mutableStateOf<String?>(null) }
+    var isProcessingPhotos by remember { mutableStateOf(false) }
+    var photoSkipNotice by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPlacePicker by remember { mutableStateOf(false) }
-    var validationAlert by remember { mutableStateOf(false) }
+
+    fun applyEntryToUi(entry: DiaryEntryModel) {
+        entryId = entry.id
+        title = entry.title
+        text = entry.text
+        summarySection = entry.summarySection
+        includeSummary = entry.includeSummary || entry.summarySection.isNotBlank()
+        rawNotes = entry.rawNotes
+        compiledWithGemini = entry.compiledWithGemini
+        compileStatus = entry.compileStatus
+        driveSyncPending = entry.driveSyncPending
+        driveSyncedAt = entry.driveSyncedAt
+        date = runCatching {
+            Instant.parse(entry.dateIso).atZone(ZoneId.systemDefault()).toLocalDate()
+        }.getOrDefault(LocalDate.now())
+        imageSources.clear()
+        imageSources.addAll(entry.imagePaths)
+        qaItems.clear()
+        qaItems.addAll(entry.qaItems)
+        places.clear()
+        places.addAll(entry.places)
+    }
 
     LaunchedEffect(folderPath) {
         val loaded = viewModel.loadSingleEntry(folderPath)
         if (loaded != null) {
-            loadedModel = loaded
-            entryId = loaded.id
-            title = loaded.title
-            text = loaded.text
-            summarySection = loaded.summarySection
-            rawNotes = loaded.rawNotes
-            compiledWithGemini = loaded.compiledWithGemini
-            driveSyncedAt = loaded.driveSyncedAt
-            date = runCatching {
-                Instant.parse(loaded.dateIso).atZone(ZoneId.systemDefault()).toLocalDate()
-            }.getOrDefault(LocalDate.now())
-            imageSources.clear()
-            imageSources.addAll(loaded.imagePaths)
-            qaItems.clear()
-            qaItems.addAll(loaded.qaItems)
-            places.clear()
-            places.addAll(loaded.places)
+            applyEntryToUi(loaded)
+            initialized = true
         }
     }
 
-    val driveResolutionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        if (activity != null) {
-            viewModel.handleDriveResolutionResult(activity, result.resultCode, result.data)
-        }
-    }
-
-    LaunchedEffect(state.pendingDriveResolution) {
-        val sender = state.pendingDriveResolution ?: return@LaunchedEffect
-        viewModel.consumeDriveResolution()
-        driveResolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+    // Keep status/compiled text live-synced while not actively editing
+    LaunchedEffect(liveEntry?.updatedAt, liveEntry?.compileStatus, liveEntry?.driveSyncPending) {
+        if (!initialized || isEditing || liveEntry == null) return@LaunchedEffect
+        title = liveEntry.title
+        text = liveEntry.text
+        compiledWithGemini = liveEntry.compiledWithGemini
+        compileStatus = liveEntry.compileStatus
+        driveSyncPending = liveEntry.driveSyncPending
+        driveSyncedAt = liveEntry.driveSyncedAt
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
         if (uris.isNotEmpty()) {
+            val shortDate = date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
             scope.launch {
-                isCompressingImages = true
-                val compressed = viewModel.compressPickedUrisForEdit(uris, date)
-                imageSources.addAll(compressed.map { it.localFilePath })
-                isCompressingImages = false
+                isProcessingPhotos = true
+                photoSkipNotice = null
+                val result = viewModel.compressPickedUrisForEdit(uris, date)
+                imageSources.addAll(result.matched.map { it.localFilePath })
+                if (result.skippedNonMatchingCount > 0) {
+                    val skipped = result.skippedNonMatchingCount
+                    photoSkipNotice = "Skipped $skipped photo${if (skipped == 1) "" else "s"} not from $shortDate"
+                }
+                isProcessingPhotos = false
             }
         }
     }
@@ -197,866 +202,652 @@ fun EditDiaryEntryScreen(
         ).show()
     }
 
-    val saveChanges: (Boolean) -> Unit = { alsoUploadToDrive ->
-        if (imageSources.isEmpty() && text.isBlank() && title.isBlank() && summarySection.isBlank() && qaItems.none { it.answer.isNotBlank() } && places.isEmpty()) {
-            validationAlert = true
-        } else {
-            val iso = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
-            viewModel.updateEntry(
-                folderPath = folderPath,
-                existingId = entryId,
-                title = title,
-                text = text,
-                dateIso = iso,
-                sources = imageSources.toList(),
-                summarySection = summarySection,
-                qaItems = qaItems.toList(),
-                rawNotes = rawNotes,
-                compiledWithGemini = compiledWithGemini,
-                places = places.toList(),
-                onSaved = { updated ->
-                    loadedModel = updated
-                    imageSources.clear()
-                    imageSources.addAll(updated.imagePaths)
-                    places.clear()
-                    places.addAll(updated.places)
-                    driveSyncedAt = updated.driveSyncedAt
-                    isEditing = false
-                    if (alsoUploadToDrive && activity != null) {
-                        viewModel.saveSingleEntryToDrive(activity, updated) { synced ->
-                            loadedModel = synced
-                            driveSyncedAt = synced.driveSyncedAt
-                        }
-                    }
-                },
-            )
-        }
+    val saveChanges: () -> Unit = {
+        val iso = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
+        viewModel.updateEntry(
+            folderPath = folderPath,
+            existingId = entryId,
+            title = title,
+            text = text,
+            dateIso = iso,
+            sources = imageSources.toList(),
+            summarySection = if (includeSummary) summarySection else "",
+            qaItems = qaItems.toList(),
+            rawNotes = rawNotes,
+            compiledWithGemini = compiledWithGemini,
+            places = places.toList(),
+            includeSummary = includeSummary,
+            activity = activity,
+            onSaved = { updated ->
+                applyEntryToUi(updated)
+                isEditing = false
+            },
+        )
+    }
+
+    val formattedDate = remember(date) {
+        date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
+            .background(DetailBlack)
+            .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState()),
+            .imePadding(),
     ) {
-        // Top Header Media Carousel
-        Box(
+        // Minimalist Header
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(300.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (imageSources.isNotEmpty()) {
-                val pagerState = rememberPagerState(pageCount = { imageSources.size })
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
-                ) { page ->
-                    val src = imageSources[page]
-                    val model: Any = if (src.startsWith("/")) File(src) else src
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AsyncImage(
-                            model = model,
-                            contentDescription = "Journal image",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (isEditing) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .statusBarsPadding()
-                                    .padding(top = 58.dp, end = 20.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x99000000))
-                                    .clickable { imageSources.removeAt(page) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Remove photo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Image count pill
-                val currentSizeLabel = remember(pagerState.currentPage, imageSources.toList()) {
-                    val path = imageSources.getOrNull(pagerState.currentPage)
-                    val bytes = if (path != null && path.startsWith("/")) File(path).length() else 0L
-                    if (bytes > 0L) "${pagerState.currentPage + 1}/${imageSources.size} • ${DiaryFileStore.formatByteSize(bytes)}"
-                    else "${pagerState.currentPage + 1}/${imageSources.size}"
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0x99000000),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 32.dp),
-                ) {
-                    Text(
-                        text = currentSizeLabel,
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.secondarySurface)
-                        .clickable {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                            isEditing = true
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Image,
-                        contentDescription = null,
-                        tint = palette.subtext,
-                        modifier = Modifier.size(44.dp),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (isCompressingImages) "Compressing photos..." else "Tap to Add Compressed Photos",
-                        color = palette.subtext,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("diary_detail_back_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    tint = DetailWhite,
+                    modifier = Modifier.size(22.dp),
+                )
             }
 
-            // Floating Top Nav Buttons
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = isEditing, onClick = openDatePicker)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White,
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onBack),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = formattedDate,
+                    color = DetailWhite,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isEditing) {
+                    IconButton(
+                        onClick = { showDeleteConfirm = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("diary_detail_delete_button"),
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = Color(0xFF1A1A1A),
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Delete entry",
+                            tint = DetailGrey,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+                TextButton(
+                    onClick = { if (isEditing) saveChanges() else isEditing = true },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("diary_edit_toggle_button"),
+                ) {
+                    Text(
+                        text = if (isEditing) "Save" else "Edit",
+                        color = DetailBlue,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (activity != null && loadedModel != null) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White,
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .testTag("diary_edit_drive_button")
-                                .clickable(enabled = !state.isBusyDrive) {
-                                    if (isEditing) {
-                                        saveChanges(true)
-                                    } else {
-                                        loadedModel?.let { current ->
-                                            viewModel.saveSingleEntryToDrive(activity, current) { synced ->
-                                                loadedModel = synced
-                                                driveSyncedAt = synced.driveSyncedAt
-                                            }
-                                        }
-                                    }
-                                },
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (state.isBusyDrive) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = palette.accent,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (driveSyncedAt > 0L) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
-                                        contentDescription = "Save to Google Drive",
-                                        tint = if (driveSyncedAt > 0L) palette.success else palette.accent,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .testTag("diary_edit_toggle_button")
-                            .clickable {
-                                if (isEditing) saveChanges(false) else isEditing = true
-                            },
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            // Subtle compiling / pending / retry status strip
+            when (compileStatus) {
+                DiaryEntryModel.COMPILE_COMPILING -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            color = DetailBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Compiling...",
+                            color = DetailGrey,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                DiaryEntryModel.COMPILE_FAILED, DiaryEntryModel.COMPILE_PENDING -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    ) {
+                        Text(
+                            text = if (compileStatus == DiaryEntryModel.COMPILE_FAILED) {
+                                "Compile failed"
+                            } else {
+                                "Waiting to compile"
+                            },
+                            color = DetailGrey,
+                            fontSize = 13.sp,
+                        )
+                        TextButton(
+                            onClick = { viewModel.retryCompileEntry(folderPath, activity) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("diary_detail_retry_compile"),
+                        ) {
                             Icon(
-                                imageVector = if (isEditing) Icons.Filled.Check else Icons.Outlined.Create,
-                                contentDescription = if (isEditing) "Save" else "Edit",
-                                tint = if (isEditing) palette.accent else Color(0xFF1A1A1A),
-                                modifier = Modifier.size(20.dp),
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                tint = DetailBlue,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Retry",
+                                color = DetailBlue,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
             }
 
-            // Floating Action Pills in Edit Mode
-            if (isEditing) {
-                Row(
+            // Photos Carousel
+            if (imageSources.isNotEmpty() || isEditing) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 30.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxWidth()
+                        .height(236.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(DetailSurface),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xFFEF4444))
-                            .clickable { showDeleteConfirm = true }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text("Delete", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xFF18181B))
-                            .clickable {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = if (isCompressingImages) "Compressing..." else "Add Photos",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Overlapping Bottom Sheet Content Area
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset(y = (-20).dp),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = palette.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 24.dp),
-            ) {
-                state.statusBanner?.let { banner ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (state.isStatusError) palette.delete.copy(alpha = 0.12f) else palette.success.copy(alpha = 0.12f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                    ) {
-                        Text(
-                            text = banner,
-                            color = if (state.isStatusError) palette.delete else palette.title,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-
-                val formattedDate = date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US))
-
-                if (isEditing) {
-                    Text(
-                        text = "TITLE",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        placeholder = { Text("Enter Title...", color = palette.subtext) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = palette.secondarySurface,
-                            unfocusedContainerColor = palette.secondarySurface,
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = palette.title,
-                            unfocusedTextColor = palette.title,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Text(
-                        text = "DATE",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.secondarySurface)
-                            .clickable(onClick = openDatePicker)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Text(text = formattedDate, color = palette.title, fontSize = 15.5.sp)
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "PLACES VISITED (${places.size})",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.8.sp,
-                        )
-                        TextButton(
-                            onClick = { showPlacePicker = true },
+                    if (imageSources.isEmpty()) {
+                        Column(
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("diary_edit_add_place_button"),
+                                .fillMaxSize()
+                                .clickable {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Place")
+                            Icon(
+                                imageVector = Icons.Outlined.CameraAlt,
+                                contentDescription = "Add Photos",
+                                tint = DetailGrey,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = if (isProcessingPhotos) "Adding..." else "Add Photos",
+                                color = DetailGrey,
+                                fontSize = 14.5.sp,
+                            )
                         }
-                    }
-                    if (places.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            places.forEach { place ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = palette.accent.copy(alpha = 0.12f),
-                                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 10.dp, end = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    } else {
+                        val pagerState = rememberPagerState(pageCount = { imageSources.size })
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            val src = imageSources[page]
+                            val model: Any = if (src.startsWith("/")) File(src) else src
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                AsyncImage(
+                                    model = model,
+                                    contentDescription = "Journal photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (isEditing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(48.dp)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                            ) {
+                                                imageSources.removeAt(page)
+                                            },
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
-                                        Text(place.name, color = palette.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                        IconButton(
-                                            onClick = { places.removeAll { it.id == place.id } },
-                                            modifier = Modifier.size(48.dp),
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xAA000000)),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Filled.Close, contentDescription = "Remove ${place.name}", tint = palette.subtext, modifier = Modifier.size(14.dp))
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Remove photo",
+                                                tint = DetailWhite,
+                                                modifier = Modifier.size(16.dp),
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "DAY SUMMARY (TASKS & GITHUB)",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.8.sp,
-                        )
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    isImportingSummary = true
-                                    val res = viewModel.buildDaySummaryForDate(date)
-                                    summarySection = res.summaryText
-                                    isImportingSummary = false
+                        if (isEditing) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .size(48.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xAA000000)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "Add more photos",
+                                        tint = DetailWhite,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
-                            },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (isImportingSummary) "Importing..." else "Import Day")
+                            }
                         }
-                    }
-                    OutlinedTextField(
-                        value = summarySection,
-                        onValueChange = { summarySection = it },
-                        placeholder = { Text("Import task & GitHub activity for this date...", color = palette.subtext) },
-                        minLines = 3,
-                        maxLines = 8,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = palette.secondarySurface,
-                            unfocusedContainerColor = palette.secondarySurface,
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = palette.title,
-                            unfocusedTextColor = palette.title,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Q&A REFLECTIONS",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.8.sp,
-                        )
-                        TextButton(
-                            onClick = {
-                                qaItems.add(DiaryQaItem("What stands out most about today?", ""))
-                            },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Q&A")
+                        if (imageSources.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                repeat(imageSources.size) { idx ->
+                                    val active = idx == pagerState.currentPage
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (active) 7.dp else 5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (active) DetailWhite else DetailWhite.copy(alpha = 0.45f)),
+                                    )
+                                }
+                            }
                         }
                     }
-                    qaItems.forEachIndexed { idx, qa ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = palette.secondarySurface,
+                }
+                photoSkipNotice?.let { notice ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = notice, color = DetailGrey, fontSize = 12.5.sp)
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+
+            // Places chips
+            if (places.isNotEmpty() || isEditing) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 14.dp),
+                ) {
+                    places.forEach { place ->
+                        Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp),
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(DetailBlue.copy(alpha = 0.16f))
+                                .clickable(enabled = !isEditing) {
+                                    viewModel.focusOnMapPlace(place.latitude, place.longitude)
+                                    onBack()
+                                }
+                                .padding(
+                                    start = 12.dp,
+                                    end = if (isEditing) 2.dp else 12.dp,
+                                    top = if (isEditing) 0.dp else 7.dp,
+                                    bottom = if (isEditing) 0.dp else 7.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                tint = DetailBlue,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = place.name,
+                                color = DetailBlue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (isEditing) {
+                                IconButton(
+                                    onClick = { places.removeAll { it.id == place.id } },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove ${place.name}",
+                                        tint = DetailBlue,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isEditing) {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(DetailSurface)
+                                .clickable { showPlacePicker = true }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = DetailGrey,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text("Place", color = DetailGrey, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+
+            if (isEditing) {
+                // Borderless Title
+                BasicTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = DetailWhite,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 30.sp,
+                    ),
+                    cursorBrush = SolidColor(DetailBlue),
+                    decorationBox = { inner ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (title.isEmpty()) {
                                 Text(
-                                    text = qa.question,
-                                    color = palette.title,
-                                    fontSize = 13.5.sp,
+                                    text = "Title (Optional)",
+                                    color = DetailGrey.copy(alpha = 0.65f),
+                                    fontSize = 23.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                OutlinedTextField(
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diary_detail_title_input"),
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Borderless Body
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = TextStyle(
+                        color = DetailWhite,
+                        fontSize = 16.5.sp,
+                        lineHeight = 25.sp,
+                    ),
+                    cursorBrush = SolidColor(DetailBlue),
+                    decorationBox = { inner ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 180.dp),
+                        ) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = "Write about your day...",
+                                    color = DetailGrey.copy(alpha = 0.6f),
+                                    fontSize = 16.5.sp,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diary_detail_body_input"),
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                if (summarySection.isNotBlank() || includeSummary) {
+                    Text(
+                        text = "Day Summary",
+                        color = DetailGrey,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(DetailSurface)
+                            .padding(14.dp),
+                    ) {
+                        BasicTextField(
+                            value = summarySection,
+                            onValueChange = { summarySection = it },
+                            textStyle = TextStyle(color = DetailWhite, fontSize = 14.sp, lineHeight = 21.sp),
+                            cursorBrush = SolidColor(DetailBlue),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                }
+
+                if (qaItems.isNotEmpty()) {
+                    Text(
+                        text = "Questions",
+                        color = DetailGrey,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    qaItems.forEachIndexed { idx, qa ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                        ) {
+                            Text(
+                                text = qa.question,
+                                color = DetailWhite,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(DetailSurface)
+                                    .padding(12.dp),
+                            ) {
+                                BasicTextField(
                                     value = qa.answer,
-                                    onValueChange = { newAns ->
-                                        qaItems[idx] = qa.copy(answer = newAns)
-                                    },
-                                    placeholder = { Text("Your answer...") },
-                                    minLines = 2,
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = palette.card,
-                                        unfocusedContainerColor = palette.card,
-                                        focusedBorderColor = palette.accent,
-                                        unfocusedBorderColor = palette.border,
-                                        focusedTextColor = palette.title,
-                                        unfocusedTextColor = palette.title,
-                                    ),
+                                    onValueChange = { qaItems[idx] = qa.copy(answer = it) },
+                                    textStyle = TextStyle(color = DetailWhite, fontSize = 14.5.sp, lineHeight = 21.sp),
+                                    cursorBrush = SolidColor(DetailBlue),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                isCompilingGemini = true
-                                geminiStatusMsg = null
-                                val res = viewModel.compileExistingEntryWithGemini(
-                                    date = date,
-                                    summarySection = summarySection,
-                                    qaItems = qaItems.toList(),
-                                    notes = rawNotes.ifBlank { text },
-                                    imagePaths = imageSources.toList(),
-                                )
-                                res.onSuccess { draft ->
-                                    title = draft.title
-                                    text = draft.body
-                                    compiledWithGemini = true
-                                    geminiStatusMsg = "Recompiled cleanly with Gemini."
-                                }.onFailure { err ->
-                                    geminiStatusMsg = err.message ?: "Gemini compilation failed."
-                                }
-                                isCompilingGemini = false
-                            }
-                        },
-                        enabled = !isCompilingGemini,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("diary_edit_recompile_gemini"),
-                    ) {
-                        if (isCompilingGemini) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Recompiling with Gemini...", color = palette.accent, fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Recompile Entry with Gemini", color = palette.accent, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    geminiStatusMsg?.let { msg ->
-                        Text(
-                            text = msg,
-                            color = if (msg.contains("cleanly")) palette.success else palette.delete,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
-
+                }
+            } else {
+                // Read Mode
+                if (title.isNotBlank()) {
                     Text(
-                        text = "JOURNAL ENTRY",
-                        color = palette.subtext,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
-                    )
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        placeholder = { Text("No details provided.", color = palette.subtext) },
-                        minLines = 5,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = palette.secondarySurface,
-                            unfocusedContainerColor = palette.secondarySurface,
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = palette.title,
-                            unfocusedTextColor = palette.title,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { saveChanges(false) },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                        ) {
-                            Text("Save Changes", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        }
-                        if (activity != null) {
-                            OutlinedButton(
-                                onClick = { saveChanges(true) },
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, palette.accent),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp),
-                            ) {
-                                Text("Save & Drive", color = palette.accent, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                } else {
-                    // READ MODE
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = formattedDate,
-                            color = palette.subtext,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (driveSyncedAt > 0L) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudDone,
-                                    contentDescription = null,
-                                    tint = palette.success,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "Saved in Drive",
-                                    color = palette.success,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = title.ifBlank { stringResource(R.string.untitled_entry) },
-                        color = palette.title,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = title,
+                        color = DetailWhite,
+                        fontSize = 25.sp,
+                        fontWeight = FontWeight.Bold,
                         lineHeight = 32.sp,
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
 
-                    if (compiledWithGemini || summarySection.isNotBlank() || qaItems.any { it.answer.isNotBlank() } || places.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                val displayBody = text
+                    .ifBlank { qaItems.firstOrNull { it.answer.isNotBlank() }?.answer.orEmpty() }
+                    .ifBlank { if (includeSummary) summarySection else "" }
+
+                Text(
+                    text = displayBody,
+                    color = DetailWhite.copy(alpha = 0.92f),
+                    fontSize = 16.5.sp,
+                    lineHeight = 26.sp,
+                )
+
+                if (summarySection.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(26.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = DetailSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            places.forEach { place ->
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(palette.accent.copy(alpha = 0.14f))
-                                        .clickable {
-                                            viewModel.focusOnMapPlace(place.latitude, place.longitude)
-                                            onBack()
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(Icons.Filled.LocationOn, contentDescription = "Show on travel map", tint = palette.accent, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = if (place.subtitle.isNotBlank()) "${place.name} • ${place.subtitle}" else place.name,
-                                        color = palette.accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                            if (compiledWithGemini) {
-                                DetailTagChip(Icons.Filled.AutoAwesome, "Compiled with Gemini", palette.accent)
-                            }
-                            if (summarySection.isNotBlank()) {
-                                DetailTagChip(Icons.Filled.Checklist, "Day Summary", palette.taskBlue)
-                            }
-                            val answeredCount = qaItems.count { it.answer.isNotBlank() }
-                            if (answeredCount > 0) {
-                                DetailTagChip(Icons.Filled.QuestionAnswer, "$answeredCount Q&A Reflections", palette.taskGreen)
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 16.dp),
-                        color = palette.border,
-                    )
-
-                    Text(
-                        text = text.ifBlank { stringResource(R.string.no_details_provided) },
-                        color = if (text.isNotBlank()) palette.title else palette.subtext,
-                        fontSize = 16.sp,
-                        lineHeight = 25.sp,
-                    )
-
-                    if (summarySection.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.secondarySurface,
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Checklist,
-                                        contentDescription = null,
-                                        tint = palette.taskBlue,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "DAY ACTIVITY SUMMARY",
-                                        color = palette.taskBlue,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.7.sp,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Checklist,
+                                    contentDescription = null,
+                                    tint = DetailBlue,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Text(
-                                    text = summarySection,
-                                    color = palette.title,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 20.sp,
+                                    text = "Day Summary",
+                                    color = DetailGrey,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
                                 )
                             }
-                        }
-                    }
-
-                    val answeredQa = qaItems.filter { it.answer.isNotBlank() }
-                    if (answeredQa.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.secondarySurface,
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.QuestionAnswer,
-                                        contentDescription = null,
-                                        tint = palette.taskGreen,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "DAILY Q&A REFLECTIONS",
-                                        color = palette.taskGreen,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.7.sp,
-                                    )
-                                }
-                                answeredQa.forEachIndexed { idx, item ->
-                                    Column {
-                                        Text(
-                                            text = "Q${idx + 1}. ${item.question}",
-                                            color = palette.subtext,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = item.answer,
-                                            color = palette.title,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (activity != null && loadedModel != null) {
-                        Spacer(modifier = Modifier.height(20.dp))
-                        OutlinedButton(
-                            onClick = {
-                                loadedModel?.let { current ->
-                                    viewModel.saveSingleEntryToDrive(activity, current) { synced ->
-                                        loadedModel = synced
-                                        driveSyncedAt = synced.driveSyncedAt
-                                    }
-                                }
-                            },
-                            enabled = !state.isBusyDrive,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("diary_detail_save_drive_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (driveSyncedAt > 0L) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (driveSyncedAt > 0L) "Update Text & Photos on Drive" else "Save Text & Compressed Photos to Drive",
-                                color = palette.accent,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = summarySection,
+                                color = DetailWhite.copy(alpha = 0.86f),
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
                             )
                         }
                     }
                 }
+
+                val answeredQa = qaItems.filter { it.answer.isNotBlank() }
+                if (answeredQa.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = DetailSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QuestionAnswer,
+                                    contentDescription = null,
+                                    tint = DetailBlue,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Questions",
+                                    color = DetailGrey,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            answeredQa.forEach { item ->
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = item.question,
+                                        color = DetailGrey,
+                                        fontSize = 13.sp,
+                                    )
+                                    Text(
+                                        text = item.answer,
+                                        color = DetailWhite.copy(alpha = 0.9f),
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 21.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (driveSyncPending || driveSyncedAt > 0L) {
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Text(
+                        text = if (driveSyncPending) "Queued for Drive sync" else "Synced to Drive",
+                        color = DetailGrey,
+                        fontSize = 12.5.sp,
+                    )
+                }
             }
+
+            Spacer(modifier = Modifier.height(40.dp))
         }
     }
 
     if (showPlacePicker) {
         PlacePickerDialog(
-            title = "Add Place to Entry",
-            confirmLabel = "Add Place",
+            title = "Add Place",
+            confirmLabel = "Add",
             onDismiss = { showPlacePicker = false },
             onPlaceSelected = { place ->
                 val exists = places.any {
@@ -1073,58 +864,35 @@ fun EditDiaryEntryScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = palette.card,
-            title = { Text(stringResource(R.string.delete_entry_title), color = palette.title, fontWeight = FontWeight.Bold) },
-            text = { Text(stringResource(R.string.delete_entry_confirm), color = palette.subtext) },
+            containerColor = DetailSurfaceElevated,
+            title = {
+                Text(
+                    text = stringResource(R.string.delete_entry_title),
+                    color = DetailWhite,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.delete_entry_confirm),
+                    color = DetailGrey,
+                )
+            },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
+                    Text(stringResource(R.string.action_cancel), color = DetailGrey)
                 }
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         showDeleteConfirm = false
                         viewModel.deleteEntry(folderPath, onBack)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.delete),
                 ) {
-                    Text(stringResource(R.string.action_delete), color = Color.White)
+                    Text(stringResource(R.string.action_delete), color = Color(0xFFFF453A))
                 }
             },
         )
-    }
-
-    if (validationAlert) {
-        AlertDialog(
-            onDismissRequest = { validationAlert = false },
-            containerColor = palette.card,
-            title = { Text("Empty Entry", color = palette.title, fontWeight = FontWeight.Bold) },
-            text = { Text("Please add at least a title, note, summary, Q&A answer, or photo.", color = palette.subtext) },
-            confirmButton = {
-                TextButton(onClick = { validationAlert = false }) {
-                    Text("OK", color = palette.accent, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun DetailTagChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(tint.copy(alpha = 0.12f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
-        Text(text = label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }

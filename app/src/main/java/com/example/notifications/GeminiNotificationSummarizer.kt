@@ -2,6 +2,7 @@ package com.example.notifications
 
 import android.util.Base64
 import com.example.data.local.AcademicUpdateEntity
+import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
 import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubCommitEntity
@@ -456,11 +457,11 @@ object GeminiNotificationSummarizer {
     }
 
     fun defaultDiaryQuestions(): List<String> = listOf(
-        "What was the highlight or most meaningful moment of your day?",
-        "What did you finish or make solid progress on today?",
-        "Did anything challenge, surprise, or drain your energy today?",
-        "Who did you connect with, or what small detail do you want to remember?",
-        "What are you grateful for or looking forward to tomorrow?",
+        "What was the highlight of your day?",
+        "What are you grateful for today?",
+        "What challenged, surprised or drained you?",
+        "What did you learn or realise?",
+        "What do you want to focus on tomorrow?",
     )
 
     suspend fun generateDiaryQuestions(
@@ -509,6 +510,8 @@ object GeminiNotificationSummarizer {
         qaPairs: List<DiaryQaItem>,
         rawNotes: String,
         compressedImagePaths: List<String> = emptyList(),
+        userTitle: String = "",
+        places: List<DiaryPlace> = emptyList(),
     ): Result<CompiledDiaryDraft> {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -516,8 +519,8 @@ object GeminiNotificationSummarizer {
         }
 
         val answeredQa = qaPairs.filter { it.question.isNotBlank() && it.answer.isNotBlank() }
-        if (daySummary.isBlank() && answeredQa.isEmpty() && rawNotes.isBlank() && compressedImagePaths.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Add notes, answer at least one Q&A question, import a day summary, or attach a photo first."))
+        if (userTitle.isBlank() && daySummary.isBlank() && answeredQa.isEmpty() && rawNotes.isBlank() && compressedImagePaths.isEmpty() && places.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Add notes, answer at least one question, include a day summary, add a place, or attach a photo first."))
         }
 
         val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
@@ -537,28 +540,50 @@ object GeminiNotificationSummarizer {
                 "Q: ${item.question.trim()}\nA: ${item.answer.trim()}"
             }
         } else {
-            "(No Q&A answers provided)"
+            "(None)"
+        }
+
+        val placesBlock = if (places.isNotEmpty()) {
+            places.joinToString("; ") { p ->
+                if (p.subtitle.isNotBlank()) "${p.name} (${p.subtitle})" else p.name
+            }
+        } else {
+            "(None)"
+        }
+
+        val trimmedUserTitle = userTitle.trim()
+        val titleInstruction = if (trimmedUserTitle.isNotEmpty()) {
+            "The user already provided the title \"$trimmedUserTitle\". Return that exact title unchanged in the \"title\" field."
+        } else {
+            "The user left the title blank. Write a short, natural, grounded title (3 to 7 words, plain text, no quotes or emojis) in the \"title\" field."
         }
 
         val promptText = """
-            Compile everything below into a warm, authentic, cohesive personal diary entry for $dateLabel written in natural first-person ("I").
+            Compile everything below into one cohesive, authentic personal journal entry for $dateLabel written strictly in first-person ("I").
+
+            Critical rules:
+            - Do NOT invent, assume, or fabricate any events, conversations, feelings, times, or details not directly supported by the inputs or attached photos.
+            - Weave the user's title, notes, answers, included day summary, places, and genuine visual details from any attached photos into natural flowing prose (1 to 4 concise paragraphs depending on how much input exists).
+            - $titleInstruction
 
             Inputs:
-            1) Imported Day Summary (Tasks & GitHub):
-            ${daySummary.ifBlank { "(None imported)" }.take(2200)}
+            User Title: ${trimmedUserTitle.ifBlank { "(Blank)" }}
+            Places Visited: $placesBlock
+            Included Day Summary (Tasks & GitHub):
+            ${daySummary.ifBlank { "(Not included)" }.take(2200)}
 
-            2) Q&A Reflections:
+            Question & Answer Reflections:
             ${qaBlock.take(2600)}
 
-            3) Additional Personal Notes:
+            Notes:
             ${rawNotes.ifBlank { "(None)" }.take(2200)}
 
-            4) Attached Photos: ${encodedImages.size} compressed image(s) included inline below (weave genuine visual details naturally into the story if photos are attached).
+            Attached Photos: ${encodedImages.size} compressed image(s) included inline below.
 
             Strict output format:
             Return STRICT valid JSON object ONLY (no markdown fences) with two string fields:
-            - "title": a short, memorable, natural journal title (3 to 8 words, plain text, no quotes or emojis overload)
-            - "body": a well-structured personal journal narrative (2 to 4 natural paragraphs reflecting the user's real answers, notes, moments, and accomplishments — do NOT invent facts not supported by the inputs or images).
+            - "title": string
+            - "body": string (plain text paragraphs, no markdown headings or bold)
         """.trimIndent()
 
         return generateMultimodalPrompt(
@@ -567,9 +592,14 @@ object GeminiNotificationSummarizer {
             promptText = promptText,
             imagesBase64 = encodedImages,
             maxOutputTokens = 900,
-            temperature = 0.45,
+            temperature = 0.35,
         ).map { raw ->
-            parseCompiledDiaryDraft(raw, dateLabel)
+            val parsed = parseCompiledDiaryDraft(raw, dateLabel)
+            if (trimmedUserTitle.isNotEmpty()) {
+                parsed.copy(title = trimmedUserTitle)
+            } else {
+                parsed
+            }
         }
     }
 
