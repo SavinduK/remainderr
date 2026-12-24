@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
@@ -112,6 +113,7 @@ fun AddDiaryEntryScreen(
 
     var summaryExpanded by remember { mutableStateOf(false) }
     var showAddQuestionDialog by remember { mutableStateOf(false) }
+    var showPlacePicker by remember { mutableStateOf(false) }
     var customQuestionInput by remember { mutableStateOf("") }
     var showEmptyAlert by remember { mutableStateOf(false) }
 
@@ -158,7 +160,8 @@ fun AddDiaryEntryScreen(
         composer.rawNotes.isNotBlank() ||
         composer.summarySection.isNotBlank() ||
         composer.qaItems.any { it.answer.isNotBlank() } ||
-        composer.stagedImages.any { it.selected }
+        composer.stagedImages.any { it.selected } ||
+        composer.places.isNotEmpty()
 
     val formattedDate = remember(composer.selectedDate) {
         composer.selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
@@ -562,6 +565,105 @@ fun AddDiaryEntryScreen(
                                     onToggleSelect = { viewModel.toggleStagedImageSelection(img.id) },
                                     onRemove = { viewModel.removeStagedImage(img.id) },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. PLACES VISITED (LINKED TO TRAVEL MAP)
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = palette.card),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("diary_places_card"),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Places Visited (${composer.places.size})",
+                                color = palette.title,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Pinned on your Travel Map with this entry & photos",
+                                color = palette.subtext,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { showPlacePicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("diary_add_place_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocationOn,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Add Place", color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (composer.places.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            composer.places.forEach { place ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.accent.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.LocationOn,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = if (place.subtitle.isNotBlank()) "${place.name} • ${place.subtitle}" else place.name,
+                                            color = palette.title,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.removeComposerPlace(place.id) },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Remove ${place.name}",
+                                                tint = palette.subtext,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1054,6 +1156,18 @@ fun AddDiaryEntryScreen(
                 }
             }
         }
+    }
+
+    if (showPlacePicker) {
+        PlacePickerDialog(
+            title = "Add Place to Entry",
+            confirmLabel = "Add Place",
+            onDismiss = { showPlacePicker = false },
+            onPlaceSelected = { place ->
+                viewModel.addComposerPlace(place)
+                showPlacePicker = false
+            },
+        )
     }
 
     if (showAddQuestionDialog) {

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
@@ -55,6 +56,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -87,6 +89,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryFileStore
+import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
 import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.launch
@@ -122,12 +125,14 @@ fun EditDiaryEntryScreen(
     var driveSyncedAt by remember { mutableLongStateOf(0L) }
     val imageSources = remember { mutableStateListOf<String>() }
     val qaItems = remember { mutableStateListOf<DiaryQaItem>() }
+    val places = remember { mutableStateListOf<DiaryPlace>() }
 
     var isCompressingImages by remember { mutableStateOf(false) }
     var isImportingSummary by remember { mutableStateOf(false) }
     var isCompilingGemini by remember { mutableStateOf(false) }
     var geminiStatusMsg by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showPlacePicker by remember { mutableStateOf(false) }
     var validationAlert by remember { mutableStateOf(false) }
 
     LaunchedEffect(folderPath) {
@@ -148,6 +153,8 @@ fun EditDiaryEntryScreen(
             imageSources.addAll(loaded.imagePaths)
             qaItems.clear()
             qaItems.addAll(loaded.qaItems)
+            places.clear()
+            places.addAll(loaded.places)
         }
     }
 
@@ -191,7 +198,7 @@ fun EditDiaryEntryScreen(
     }
 
     val saveChanges: (Boolean) -> Unit = { alsoUploadToDrive ->
-        if (imageSources.isEmpty() && text.isBlank() && title.isBlank() && summarySection.isBlank() && qaItems.none { it.answer.isNotBlank() }) {
+        if (imageSources.isEmpty() && text.isBlank() && title.isBlank() && summarySection.isBlank() && qaItems.none { it.answer.isNotBlank() } && places.isEmpty()) {
             validationAlert = true
         } else {
             val iso = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
@@ -206,10 +213,13 @@ fun EditDiaryEntryScreen(
                 qaItems = qaItems.toList(),
                 rawNotes = rawNotes,
                 compiledWithGemini = compiledWithGemini,
+                places = places.toList(),
                 onSaved = { updated ->
                     loadedModel = updated
                     imageSources.clear()
                     imageSources.addAll(updated.imagePaths)
+                    places.clear()
+                    places.addAll(updated.places)
                     driveSyncedAt = updated.driveSyncedAt
                     isEditing = false
                     if (alsoUploadToDrive && activity != null) {
@@ -555,6 +565,61 @@ fun EditDiaryEntryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
+                            text = "PLACES VISITED (${places.size})",
+                            color = palette.subtext,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        TextButton(
+                            onClick = { showPlacePicker = true },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("diary_edit_add_place_button"),
+                        ) {
+                            Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add Place")
+                        }
+                    }
+                    if (places.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            places.forEach { place ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.accent.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                        Text(place.name, color = palette.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        IconButton(
+                                            onClick = { places.removeAll { it.id == place.id } },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Remove ${place.name}", tint = palette.subtext, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
                             text = "DAY SUMMARY (TASKS & GITHUB)",
                             color = palette.subtext,
                             fontSize = 12.sp,
@@ -805,12 +870,34 @@ fun EditDiaryEntryScreen(
                         lineHeight = 32.sp,
                     )
 
-                    if (compiledWithGemini || summarySection.isNotBlank() || qaItems.any { it.answer.isNotBlank() }) {
+                    if (compiledWithGemini || summarySection.isNotBlank() || qaItems.any { it.answer.isNotBlank() } || places.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            places.forEach { place ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.accent.copy(alpha = 0.14f))
+                                        .clickable {
+                                            viewModel.focusOnMapPlace(place.latitude, place.longitude)
+                                            onBack()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.LocationOn, contentDescription = "Show on travel map", tint = palette.accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (place.subtitle.isNotBlank()) "${place.name} • ${place.subtitle}" else place.name,
+                                        color = palette.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
                             if (compiledWithGemini) {
                                 DetailTagChip(Icons.Filled.AutoAwesome, "Compiled with Gemini", palette.accent)
                             }
@@ -964,6 +1051,23 @@ fun EditDiaryEntryScreen(
                 }
             }
         }
+    }
+
+    if (showPlacePicker) {
+        PlacePickerDialog(
+            title = "Add Place to Entry",
+            confirmLabel = "Add Place",
+            onDismiss = { showPlacePicker = false },
+            onPlaceSelected = { place ->
+                val exists = places.any {
+                    it.name.equals(place.name, ignoreCase = true) &&
+                        kotlin.math.abs(it.latitude - place.latitude) < 0.01 &&
+                        kotlin.math.abs(it.longitude - place.longitude) < 0.01
+                }
+                if (!exists) places.add(place)
+                showPlacePicker = false
+            },
+        )
     }
 
     if (showDeleteConfirm) {

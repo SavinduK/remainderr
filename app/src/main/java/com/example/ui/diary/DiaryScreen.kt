@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.outlined.Delete
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.DiaryEntryModel
+import com.example.data.local.DiaryPlace
 import com.example.ui.theme.RemainderrTheme
 import java.io.File
 import java.time.Instant
@@ -133,7 +136,11 @@ fun DiaryScreen(
                     letterSpacing = (-0.5).sp,
                 )
                 Text(
-                    text = "AI reflections • day summaries • Drive backup",
+                    text = if (state.activeDiaryTab == DiaryTab.TRAVEL_MAP) {
+                        "Interactive map • visited & wishlist places"
+                    } else {
+                        "AI reflections • travel map • Drive backup"
+                    },
                     color = palette.subtext,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -240,115 +247,226 @@ fun DiaryScreen(
             }
         }
 
-        if (state.entries.isNotEmpty()) {
+        // Segmented Switcher: Journal | Travel Map
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = palette.card,
+            border = BorderStroke(0.8.dp, palette.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                DiaryStatPill(
-                    label = "${state.entries.size} ${if (state.entries.size == 1) "entry" else "entries"}",
-                    tint = palette.accent,
+                DiaryTabButton(
+                    icon = Icons.AutoMirrored.Outlined.MenuBook,
+                    label = "Journal (${state.entries.size})",
+                    selected = state.activeDiaryTab == DiaryTab.JOURNAL,
+                    testTag = "diary_tab_journal",
+                    onClick = { viewModel.setActiveDiaryTab(DiaryTab.JOURNAL) },
                     modifier = Modifier.weight(1f),
                 )
-                DiaryStatPill(
-                    label = "$totalPhotos photos",
-                    tint = palette.taskBlue,
-                    modifier = Modifier.weight(1f),
-                )
-                DiaryStatPill(
-                    label = "$syncedCount in Drive",
-                    tint = palette.success,
+                DiaryTabButton(
+                    icon = Icons.Filled.Map,
+                    label = "Travel Map",
+                    selected = state.activeDiaryTab == DiaryTab.TRAVEL_MAP,
+                    testTag = "diary_tab_travel_map",
+                    onClick = { viewModel.setActiveDiaryTab(DiaryTab.TRAVEL_MAP) },
                     modifier = Modifier.weight(1f),
                 )
             }
         }
 
-        if (state.entries.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 32.dp, vertical = 60.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Box(
+        if (state.activeDiaryTab == DiaryTab.TRAVEL_MAP) {
+            TravelMapSection(
+                entries = state.entries,
+                plannedPlaces = state.plannedPlaces,
+                mapFilter = state.mapFilter,
+                focusedTarget = state.focusedMapTarget,
+                onFilterChange = { viewModel.setMapFilter(it) },
+                onClearFocusTarget = { viewModel.clearFocusedMapTarget() },
+                onOpenEntry = onOpenEntry,
+                onWriteEntryAtPlace = { place ->
+                    viewModel.prepareNewEntryWithPlace(place)
+                    onAddEntryClick()
+                },
+                onAddPlannedPlace = { name, subtitle, lat, lon ->
+                    viewModel.addPlannedPlace(name, subtitle, lat, lon)
+                },
+                onUpdatePlannedPlace = { viewModel.updatePlannedPlace(it) },
+                onDeletePlannedPlace = { viewModel.deletePlannedPlace(it) },
+                onAddScheduleItem = { placeId, text, day ->
+                    viewModel.addPlannedScheduleItem(placeId, text, day)
+                },
+                onToggleScheduleItem = { placeId, itemId ->
+                    viewModel.togglePlannedScheduleItem(placeId, itemId)
+                },
+                onDeleteScheduleItem = { placeId, itemId ->
+                    viewModel.deletePlannedScheduleItem(placeId, itemId)
+                },
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            if (state.entries.isNotEmpty()) {
+                Row(
                     modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                        contentDescription = null,
+                    DiaryStatPill(
+                        label = "${state.entries.size} ${if (state.entries.size == 1) "entry" else "entries"}",
                         tint = palette.accent,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiaryStatPill(
+                        label = "$totalPhotos photos",
+                        tint = palette.taskBlue,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiaryStatPill(
+                        label = "$syncedCount in Drive",
+                        tint = palette.success,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Start your daily journal",
-                    color = palette.title,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Import your task & GitHub activity, answer daily Q&As, pick compressed photos, compile with Gemini, and save each day to Google Drive.",
-                    color = palette.subtext,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.accent,
+            }
+
+            if (state.entries.isEmpty()) {
+                Column(
                     modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(onClick = onAddEntryClick)
-                        .testTag("empty_diary_create_button"),
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp, vertical = 60.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
+                            tint = palette.accent,
+                            modifier = Modifier.size(34.dp),
                         )
-                        Text(
-                            text = "Write Today's Entry",
-                            color = Color.White,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Start your daily journal",
+                        color = palette.title,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Import your task & GitHub activity, answer daily Q&As, pin places you travelled, pick compressed photos, compile with Gemini, and save each day to Google Drive.",
+                        color = palette.subtext,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onAddEntryClick)
+                            .testTag("empty_diary_create_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Write Today's Entry",
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(state.entries, key = { it.folderName }) { entry ->
+                        DiaryEntryCard(
+                            entry = entry,
+                            onClick = { onOpenEntry(entry.folderPath) },
+                            onPlaceClick = { place ->
+                                viewModel.focusOnMapPlace(place.latitude, place.longitude)
+                            },
+                            onSaveToDrive = {
+                                if (activity != null) {
+                                    viewModel.saveSingleEntryToDrive(activity, entry)
+                                }
+                            },
+                            onDelete = { viewModel.deleteEntry(entry.folderPath) },
                         )
                     }
                 }
             }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.entries, key = { it.folderName }) { entry ->
-                    DiaryEntryCard(
-                        entry = entry,
-                        onClick = { onOpenEntry(entry.folderPath) },
-                        onSaveToDrive = {
-                            if (activity != null) {
-                                viewModel.saveSingleEntryToDrive(activity, entry)
-                            }
-                        },
-                        onDelete = { viewModel.deleteEntry(entry.folderPath) },
-                    )
-                }
-            }
+        }
+    }
+}
+
+@Composable
+private fun DiaryTabButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = RemainderrTheme.palette
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) palette.accent else Color.Transparent,
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else palette.subtext,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = if (selected) Color.White else palette.subtext,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -395,6 +513,7 @@ private fun DiaryStatPill(
 private fun DiaryEntryCard(
     entry: DiaryEntryModel,
     onClick: () -> Unit,
+    onPlaceClick: (DiaryPlace) -> Unit,
     onSaveToDrive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -455,6 +574,7 @@ private fun DiaryEntryCard(
                 if (entry.compiledWithGemini ||
                     entry.summarySection.isNotBlank() ||
                     answeredQaCount > 0 ||
+                    entry.places.isNotEmpty() ||
                     entry.driveSyncedAt > 0L
                 ) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -462,6 +582,32 @@ private fun DiaryEntryCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        entry.places.forEach { place ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .clickable { onPlaceClick(place) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocationOn,
+                                    contentDescription = "View ${place.name} on map",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = place.name,
+                                    color = palette.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         if (entry.compiledWithGemini) {
                             EntryFeatureBadge(
                                 icon = Icons.Filled.AutoAwesome,

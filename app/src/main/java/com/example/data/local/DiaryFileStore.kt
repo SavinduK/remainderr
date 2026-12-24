@@ -35,6 +35,44 @@ data class DiaryQaItem(
 )
 
 @Serializable
+data class DiaryPlace(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val subtitle: String = "",
+    val latitude: Double,
+    val longitude: Double,
+)
+
+@Serializable
+data class TravelScheduleItem(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val dateOrDay: String = "",
+    val isDone: Boolean = false,
+)
+
+@Serializable
+data class PlannedPlace(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val subtitle: String = "",
+    val latitude: Double,
+    val longitude: Double,
+    val status: String = STATUS_DREAM,
+    val targetDate: String = "",
+    val notes: String = "",
+    val schedule: List<TravelScheduleItem> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val STATUS_DREAM = "DREAM"
+        const val STATUS_PLANNING = "PLANNING"
+        const val STATUS_BOOKED = "BOOKED"
+    }
+}
+
+@Serializable
 data class DiaryEntryJson(
     val id: Long,
     val title: String,
@@ -45,6 +83,7 @@ data class DiaryEntryJson(
     val qaItems: List<DiaryQaItem> = emptyList(),
     val rawNotes: String = "",
     val compiledWithGemini: Boolean = false,
+    val places: List<DiaryPlace> = emptyList(),
     val driveSyncedAt: Long = 0L,
     val driveFolderId: String = "",
     val driveTextFileId: String = "",
@@ -64,6 +103,7 @@ data class DiaryEntryModel(
     val qaItems: List<DiaryQaItem> = emptyList(),
     val rawNotes: String = "",
     val compiledWithGemini: Boolean = false,
+    val places: List<DiaryPlace> = emptyList(),
     val driveSyncedAt: Long = 0L,
     val driveFolderId: String = "",
     val driveTextFileId: String = "",
@@ -100,6 +140,7 @@ class DiaryFileStore(private val context: Context) {
         private const val MAX_IMAGE_DIM = 1600
         private const val JPEG_QUALITY = 80
         private const val STAGING_DIR_NAME = "diary_staging"
+        private const val PLANNED_PLACES_FILE_NAME = "planned_places.json"
 
         fun formatByteSize(bytes: Long): String {
             if (bytes <= 0L) return "0 B"
@@ -136,6 +177,13 @@ class DiaryFileStore(private val context: Context) {
             appendLine("Date: $displayDate (${entry.dayIso})")
             if (entry.compiledWithGemini) {
                 appendLine("Compiled with Gemini AI")
+            }
+            if (entry.places.isNotEmpty()) {
+                appendLine(
+                    "Places: " + entry.places.joinToString(" | ") { p ->
+                        if (p.subtitle.isNotBlank()) "${p.name} (${p.subtitle})" else p.name
+                    },
+                )
             }
             appendLine("==================================================")
             appendLine()
@@ -241,6 +289,7 @@ class DiaryFileStore(private val context: Context) {
                 qaItems = parsed.qaItems,
                 rawNotes = parsed.rawNotes,
                 compiledWithGemini = parsed.compiledWithGemini,
+                places = parsed.places,
                 driveSyncedAt = parsed.driveSyncedAt,
                 driveFolderId = parsed.driveFolderId,
                 driveTextFileId = parsed.driveTextFileId,
@@ -390,6 +439,7 @@ class DiaryFileStore(private val context: Context) {
         qaItems: List<DiaryQaItem> = emptyList(),
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
+        places: List<DiaryPlace> = emptyList(),
     ): DiaryEntryModel = withContext(Dispatchers.IO) {
         val timestampString = Instant.now().toString().replace(":", "-").replace(".", "-")
         val entryDir = File(getAppDir(), timestampString).apply { mkdirs() }
@@ -408,6 +458,7 @@ class DiaryFileStore(private val context: Context) {
             qaItems = qaItems.filter { it.question.isNotBlank() && it.answer.isNotBlank() },
             rawNotes = rawNotes.trim(),
             compiledWithGemini = compiledWithGemini,
+            places = places,
             updatedAt = now,
         )
         File(entryDir, "data.json").writeText(json.encodeToString(data))
@@ -424,6 +475,7 @@ class DiaryFileStore(private val context: Context) {
             qaItems = data.qaItems,
             rawNotes = data.rawNotes,
             compiledWithGemini = data.compiledWithGemini,
+            places = data.places,
             updatedAt = now,
         )
     }
@@ -439,6 +491,7 @@ class DiaryFileStore(private val context: Context) {
         qaItems: List<DiaryQaItem> = emptyList(),
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
+        places: List<DiaryPlace> = emptyList(),
     ): DiaryEntryModel = withContext(Dispatchers.IO) {
         val entryDir = File(folderPath)
         if (!entryDir.exists()) entryDir.mkdirs()
@@ -469,6 +522,7 @@ class DiaryFileStore(private val context: Context) {
             qaItems = qaItems.filter { it.question.isNotBlank() && it.answer.isNotBlank() },
             rawNotes = rawNotes.trim(),
             compiledWithGemini = compiledWithGemini,
+            places = places,
             driveSyncedAt = previous?.driveSyncedAt ?: 0L,
             driveFolderId = previous?.driveFolderId ?: "",
             driveTextFileId = previous?.driveTextFileId ?: "",
@@ -489,12 +543,27 @@ class DiaryFileStore(private val context: Context) {
             qaItems = data.qaItems,
             rawNotes = data.rawNotes,
             compiledWithGemini = data.compiledWithGemini,
+            places = data.places,
             driveSyncedAt = data.driveSyncedAt,
             driveFolderId = data.driveFolderId,
             driveTextFileId = data.driveTextFileId,
             driveImageFileIds = keptImageIds,
             updatedAt = now,
         )
+    }
+
+    suspend fun loadPlannedPlaces(): List<PlannedPlace> = withContext(Dispatchers.IO) {
+        val file = File(getAppDir(), PLANNED_PLACES_FILE_NAME)
+        if (!file.exists()) return@withContext emptyList()
+        runCatching {
+            json.decodeFromString<List<PlannedPlace>>(file.readText())
+        }.getOrDefault(emptyList())
+            .sortedByDescending { it.updatedAt }
+    }
+
+    suspend fun savePlannedPlaces(places: List<PlannedPlace>) = withContext(Dispatchers.IO) {
+        val file = File(getAppDir(), PLANNED_PLACES_FILE_NAME)
+        file.writeText(json.encodeToString(places))
     }
 
     suspend fun updateDriveSyncMetadata(

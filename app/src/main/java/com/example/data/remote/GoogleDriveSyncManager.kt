@@ -10,6 +10,7 @@ import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.DiaryEntryJson
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryFileStore
+import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
 import com.example.data.local.DocumentFolderEntity
 import com.example.data.local.DocumentVaultStore
@@ -23,6 +24,7 @@ import com.example.data.local.GeminiChatMessageEntity
 import com.example.data.local.GitHubDailySummaryEntity
 import com.example.data.local.NoteEntity
 import com.example.data.local.PasswordEntity
+import com.example.data.local.PlannedPlace
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.SyncTombstoneStore
 import com.example.data.local.SyncTombstonesPayload
@@ -340,6 +342,7 @@ private data class CompactDiaryEntryDto(
     val qa: List<DiaryQaItem> = emptyList(),
     val raw: String = "",
     val gem: Boolean = false,
+    val pl: List<DiaryPlace> = emptyList(),
     val dfid: String = "",
     val tfid: String = "",
     val ifids: Map<String, String> = emptyMap(),
@@ -407,6 +410,7 @@ class GoogleDriveSyncManager(
         private const val FILE_APP_USAGE = "daily_app_usage.json"
         private const val FILE_DOCUMENTS_MANIFEST = "documents_manifest.json"
         private const val FILE_DIARY_MANIFEST = "diary_manifest.json"
+        private const val FILE_PLANNED_PLACES = "planned_places.json"
         private const val FILE_TOMBSTONES = "sync_tombstones.json"
 
         val REQUIRED_SCOPES: List<Scope> = listOf(
@@ -1321,6 +1325,29 @@ class GoogleDriveSyncManager(
                         diaryManifestJson,
                         remoteDiaryText,
                     )
+
+                    // Sync planned places ("To Go") alongside diary
+                    val localPlanned = diaryFileStore.loadPlannedPlaces()
+                    val remotePlannedFile = remoteFiles[FILE_PLANNED_PLACES]
+                    val remotePlannedText = remotePlannedFile?.let { readFileTextById(accessToken, it.id) }
+                    val remotePlanned = remotePlannedText?.let { decodePlannedPlaces(it) }.orEmpty()
+                    val mergedPlannedMap = linkedMapOf<String, PlannedPlace>()
+                    localPlanned.forEach { mergedPlannedMap[it.id] = it }
+                    remotePlanned.forEach { remotePlace ->
+                        val existing = mergedPlannedMap[remotePlace.id]
+                        if (existing == null || remotePlace.updatedAt > existing.updatedAt) {
+                            mergedPlannedMap[remotePlace.id] = remotePlace
+                        }
+                    }
+                    val mergedPlanned = mergedPlannedMap.values.sortedByDescending { it.updatedAt }
+                    diaryFileStore.savePlannedPlaces(mergedPlanned)
+                    val mergedPlannedJson = encodePlannedPlaces(mergedPlanned)
+                    uploadIfNeeded(
+                        FILE_PLANNED_PLACES,
+                        remotePlannedFile,
+                        mergedPlannedJson,
+                        remotePlannedText,
+                    )
                     resultEntries
                 } else {
                     localDiaryEntries
@@ -1495,6 +1522,10 @@ class GoogleDriveSyncManager(
                     add(
                         FILE_DIARY_MANIFEST to encodeDiaryManifest(uploadedDiaryEntries),
                     )
+                    val plannedPlaces = diaryFileStore.loadPlannedPlaces()
+                    add(
+                        FILE_PLANNED_PLACES to encodePlannedPlaces(plannedPlaces),
+                    )
                 }
             }
 
@@ -1605,11 +1636,13 @@ class GoogleDriveSyncManager(
             val appUsageText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_APP_USAGE, FILE_APP_USAGE)
             val documentsManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DOCUMENTS, FILE_DOCUMENTS_MANIFEST)
             val diaryManifestText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DIARY, FILE_DIARY_MANIFEST)
+            val plannedPlacesText = readRemoteIfEnabled(SecureConfigStore.SYNC_KEY_DIARY, FILE_PLANNED_PLACES)
 
             if (notesText == null && tasksText == null && importedTasksText == null && txsText == null &&
                 passwordsText == null && examsText == null && summariesText == null &&
                 emailSummariesText == null && gitHubSummariesText == null && geminiChatText == null &&
-                appUsageText == null && documentsManifestText == null && diaryManifestText == null
+                appUsageText == null && documentsManifestText == null && diaryManifestText == null &&
+                plannedPlacesText == null
             ) {
                 throw IllegalStateException("No matching synced files found inside \"$SYNC_FOLDER_NAME\" on Google Drive.")
             }
@@ -1764,6 +1797,10 @@ class GoogleDriveSyncManager(
                 if (restoredDiaryIds.isNotEmpty()) {
                     restoredBucketIds[SyncTombstoneStore.BUCKET_DIARY_ENTRIES] = restoredDiaryIds
                 }
+            }
+            plannedPlacesText?.let {
+                val restoredPlanned = decodePlannedPlaces(it)
+                diaryFileStore.savePlannedPlaces(restoredPlanned)
             }
 
             if (restoredBucketIds.isNotEmpty()) {
@@ -3255,6 +3292,7 @@ class GoogleDriveSyncManager(
                     qa = entry.qaItems,
                     raw = entry.rawNotes,
                     gem = entry.compiledWithGemini,
+                    pl = entry.places,
                     dfid = entry.driveFolderId,
                     tfid = entry.driveTextFileId,
                     ifids = entry.driveImageFileIds,
@@ -3280,6 +3318,7 @@ class GoogleDriveSyncManager(
                     qaItems = dto.qa,
                     rawNotes = dto.raw,
                     compiledWithGemini = dto.gem,
+                    places = dto.pl,
                     driveSyncedAt = dto.ds,
                     driveFolderId = dto.dfid,
                     driveTextFileId = dto.tfid,
@@ -3287,6 +3326,16 @@ class GoogleDriveSyncManager(
                     updatedAt = dto.u,
                 )
             }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePlannedPlaces(places: List<PlannedPlace>): String {
+        return json.encodeToString(places)
+    }
+
+    private fun decodePlannedPlaces(text: String): List<PlannedPlace> {
+        return runCatching {
+            json.decodeFromString<List<PlannedPlace>>(text)
         }.getOrDefault(emptyList())
     }
 }

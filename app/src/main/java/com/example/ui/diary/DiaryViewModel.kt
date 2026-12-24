@@ -9,9 +9,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryFileStore
+import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
+import com.example.data.local.PlannedPlace
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.StagedDiaryImage
+import com.example.data.local.TravelScheduleItem
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
 import com.example.notifications.CompiledDiaryDraft
@@ -37,6 +40,17 @@ data class DaySummaryImportResult(
     val gitHubRepos: Int,
 )
 
+enum class DiaryTab {
+    JOURNAL,
+    TRAVEL_MAP,
+}
+
+enum class TravelMapFilter {
+    ALL,
+    VISITED,
+    TO_GO,
+}
+
 data class DiaryComposerState(
     val selectedDate: LocalDate = LocalDate.now(),
     val title: String = "",
@@ -54,6 +68,7 @@ data class DiaryComposerState(
     val activeQaIndex: Int = 0,
     val isGeneratingQuestions: Boolean = false,
     val stagedImages: List<StagedDiaryImage> = emptyList(),
+    val places: List<DiaryPlace> = emptyList(),
     val filterImagesToSelectedDayOnly: Boolean = false,
     val isProcessingImages: Boolean = false,
     val isCompilingGemini: Boolean = false,
@@ -69,6 +84,10 @@ private enum class PendingDiaryDriveOp {
 
 data class DiaryUiState(
     val entries: List<DiaryEntryModel> = emptyList(),
+    val plannedPlaces: List<PlannedPlace> = emptyList(),
+    val activeDiaryTab: DiaryTab = DiaryTab.JOURNAL,
+    val mapFilter: TravelMapFilter = TravelMapFilter.ALL,
+    val focusedMapTarget: Pair<Double, Double>? = null,
     val composer: DiaryComposerState = DiaryComposerState(),
     val isBusyDrive: Boolean = false,
     val pendingDriveResolution: IntentSender? = null,
@@ -89,6 +108,7 @@ class DiaryViewModel(
     private var pendingDriveOp: PendingDiaryDriveOp? = null
     private var pendingDriveEntry: DiaryEntryModel? = null
     private var pendingAfterDriveSuccess: ((DiaryEntryModel) -> Unit)? = null
+    private var pendingPreselectedPlace: DiaryPlace? = null
 
     init {
         loadEntries()
@@ -97,9 +117,11 @@ class DiaryViewModel(
     fun loadEntries() {
         viewModelScope.launch {
             val loaded = diaryStore.loadEntries()
+            val planned = diaryStore.loadPlannedPlaces()
             _uiState.update { state ->
                 state.copy(
                     entries = loaded,
+                    plannedPlaces = planned,
                     composer = state.composer.copy(
                         isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
                     ),
@@ -108,7 +130,132 @@ class DiaryViewModel(
         }
     }
 
+    fun setActiveDiaryTab(tab: DiaryTab) {
+        _uiState.update { it.copy(activeDiaryTab = tab) }
+    }
+
+    fun setMapFilter(filter: TravelMapFilter) {
+        _uiState.update { it.copy(mapFilter = filter) }
+    }
+
+    fun focusOnMapPlace(latitude: Double, longitude: Double) {
+        _uiState.update {
+            it.copy(
+                activeDiaryTab = DiaryTab.TRAVEL_MAP,
+                focusedMapTarget = latitude to longitude,
+            )
+        }
+    }
+
+    fun clearFocusedMapTarget() {
+        _uiState.update { it.copy(focusedMapTarget = null) }
+    }
+
+    fun prepareNewEntryWithPlace(place: DiaryPlace) {
+        pendingPreselectedPlace = place
+    }
+
+    fun addComposerPlace(place: DiaryPlace) {
+        _uiState.update { state ->
+            val exists = state.composer.places.any {
+                it.name.equals(place.name, ignoreCase = true) &&
+                    kotlin.math.abs(it.latitude - place.latitude) < 0.01 &&
+                    kotlin.math.abs(it.longitude - place.longitude) < 0.01
+            }
+            if (exists) state else {
+                state.copy(composer = state.composer.copy(places = state.composer.places + place))
+            }
+        }
+    }
+
+    fun removeComposerPlace(placeId: String) {
+        _uiState.update { state ->
+            state.copy(
+                composer = state.composer.copy(
+                    places = state.composer.places.filterNot { it.id == placeId },
+                ),
+            )
+        }
+    }
+
+    fun addPlannedPlace(
+        name: String,
+        subtitle: String,
+        latitude: Double,
+        longitude: Double,
+        status: String = PlannedPlace.STATUS_DREAM,
+        targetDate: String = "",
+        notes: String = "",
+        onAdded: (PlannedPlace) -> Unit = {},
+    ) {
+        val now = System.currentTimeMillis()
+        val created = PlannedPlace(
+            name = name.trim().ifBlank { "Planned Place" },
+            subtitle = subtitle.trim(),
+            latitude = latitude,
+            longitude = longitude,
+            status = status,
+            targetDate = targetDate.trim(),
+            notes = notes.trim(),
+            createdAt = now,
+            updatedAt = now,
+        )
+        viewModelScope.launch {
+            val updatedList = listOf(created) + _uiState.value.plannedPlaces
+            diaryStore.savePlannedPlaces(updatedList)
+            _uiState.update {
+                it.copy(
+                    plannedPlaces = updatedList,
+                    focusedMapTarget = created.latitude to created.longitude,
+                )
+            }
+            onAdded(created)
+        }
+    }
+
+    fun updatePlannedPlace(updated: PlannedPlace) {
+        val stamped = updated.copy(updatedAt = System.currentTimeMillis())
+        viewModelScope.launch {
+            val list = _uiState.value.plannedPlaces
+                .map { if (it.id == stamped.id) stamped else it }
+                .sortedByDescending { it.updatedAt }
+            diaryStore.savePlannedPlaces(list)
+            _uiState.update { it.copy(plannedPlaces = list) }
+        }
+    }
+
+    fun deletePlannedPlace(placeId: String) {
+        viewModelScope.launch {
+            val list = _uiState.value.plannedPlaces.filterNot { it.id == placeId }
+            diaryStore.savePlannedPlaces(list)
+            _uiState.update { it.copy(plannedPlaces = list) }
+        }
+    }
+
+    fun addPlannedScheduleItem(placeId: String, text: String, dateOrDay: String = "") {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val existing = _uiState.value.plannedPlaces.firstOrNull { it.id == placeId } ?: return
+        val newItem = TravelScheduleItem(text = trimmed, dateOrDay = dateOrDay.trim(), isDone = false)
+        updatePlannedPlace(existing.copy(schedule = existing.schedule + newItem))
+    }
+
+    fun togglePlannedScheduleItem(placeId: String, itemId: String) {
+        val existing = _uiState.value.plannedPlaces.firstOrNull { it.id == placeId } ?: return
+        val updatedSchedule = existing.schedule.map { item ->
+            if (item.id == itemId) item.copy(isDone = !item.isDone) else item
+        }
+        updatePlannedPlace(existing.copy(schedule = updatedSchedule))
+    }
+
+    fun deletePlannedScheduleItem(placeId: String, itemId: String) {
+        val existing = _uiState.value.plannedPlaces.firstOrNull { it.id == placeId } ?: return
+        updatePlannedPlace(existing.copy(schedule = existing.schedule.filterNot { it.id == itemId }))
+    }
+
     fun resetComposer(initialDate: LocalDate = LocalDate.now()) {
+        val preselected = pendingPreselectedPlace
+        pendingPreselectedPlace = null
         val defaultQs = GeminiNotificationSummarizer.defaultDiaryQuestions()
             .map { DiaryQaItem(question = it, answer = "") }
         _uiState.update { state ->
@@ -118,6 +265,7 @@ class DiaryViewModel(
                 composer = DiaryComposerState(
                     selectedDate = initialDate,
                     qaItems = defaultQs,
+                    places = if (preselected != null) listOf(preselected) else emptyList(),
                     isGeminiKeyConfigured = secureConfigStore.getGeminiApiKey().isNotBlank(),
                 ),
             )
@@ -540,6 +688,7 @@ class DiaryViewModel(
                 qaItems = composer.qaItems,
                 rawNotes = composer.rawNotes,
                 compiledWithGemini = composer.compiledWithGemini,
+                places = composer.places,
             )
             repository.recordDiaryRevival(saved.id)
             diaryStore.clearStagingDir()
@@ -569,6 +718,7 @@ class DiaryViewModel(
         qaItems: List<DiaryQaItem> = emptyList(),
         rawNotes: String = "",
         compiledWithGemini: Boolean = false,
+        places: List<DiaryPlace> = emptyList(),
         onSaved: (DiaryEntryModel) -> Unit,
     ) {
         viewModelScope.launch {
@@ -583,6 +733,7 @@ class DiaryViewModel(
                 qaItems = qaItems,
                 rawNotes = rawNotes,
                 compiledWithGemini = compiledWithGemini,
+                places = places,
             )
             repository.recordDiaryRevival(updated.id)
             loadEntries()
