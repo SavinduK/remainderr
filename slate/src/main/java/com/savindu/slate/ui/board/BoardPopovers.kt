@@ -64,7 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.savindu.slate.data.SlateExportManager
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.DefaultColorSwatches
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PenType

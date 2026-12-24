@@ -69,7 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassPillButton

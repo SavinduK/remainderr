@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Slate</string>
+    <string name="slate_app_name">Slate</string>
     <string name="home_title">Slates</string>
     <string name="new_slate">New</string>
     <string name="empty_state_title">Create your first slate</string>

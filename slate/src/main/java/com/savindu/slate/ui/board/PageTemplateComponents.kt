@@ -41,7 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.PageTemplate
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon

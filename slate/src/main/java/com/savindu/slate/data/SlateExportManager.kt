@@ -17,7 +17,7 @@ import android.text.TextPaint
 import androidx.compose.ui.geometry.Rect
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.SlateMode
 import com.savindu.slate.ui.board.PageTemplateRenderer

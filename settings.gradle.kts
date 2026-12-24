@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Remainderr"
 include(":app")
+include(":slate")

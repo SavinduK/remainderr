@@ -126,7 +126,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PenType
 import com.savindu.slate.ui.board.PageTemplateRenderer.drawComposePageTemplate

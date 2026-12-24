@@ -34,7 +34,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.SlateMode
 import com.savindu.slate.ui.board.BoardScreen
 import com.savindu.slate.ui.home.HomeScreen

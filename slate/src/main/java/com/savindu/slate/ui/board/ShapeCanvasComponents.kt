@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.ui.components.GlassCapsule

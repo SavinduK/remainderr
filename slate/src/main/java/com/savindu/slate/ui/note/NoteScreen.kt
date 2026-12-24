@@ -76,7 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassCapsuleIconButton
 import com.savindu.slate.ui.components.GlassCircleButton

@@ -7,7 +7,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.PageTemplate
 import com.savindu.slate.model.PenType

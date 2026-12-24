@@ -100,7 +100,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.NoteCardColorOptions
 import com.savindu.slate.model.SlateFolder

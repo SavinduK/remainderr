@@ -36,7 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
+import com.savindu.slate.R
 import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.SyncStatus
 import com.savindu.slate.ui.theme.LocalSlatePalette

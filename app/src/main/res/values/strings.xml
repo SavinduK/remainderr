@@ -76,6 +76,7 @@
     <string name="device_usage_widget_description">Compact 3×1 widget showing today\'s total screen time for each synced device</string>
     <string name="app_usage_title">Daily App Usage</string>
     <string name="documents_vault_title">Documents</string>
+    <string name="slate_title">Slate</string>
     <string name="gemini_ai_settings_title">Gemini AI Summary</string>
 
     <!-- Passwords -->
