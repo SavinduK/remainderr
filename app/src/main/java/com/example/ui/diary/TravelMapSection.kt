@@ -158,10 +158,6 @@ fun TravelMapSection(
         }
     }
 
-    val totalPhotosAtPlaces = remember(visitedClusters) {
-        visitedClusters.flatMap { it.allImagePaths }.distinct().size
-    }
-
     val markers = remember(visitedClusters, plannedPlaces, mapFilter) {
         buildList {
             if (mapFilter == TravelMapFilter.ALL || mapFilter == TravelMapFilter.VISITED) {
@@ -239,50 +235,35 @@ fun TravelMapSection(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Stats Row
+        // Filter Chips (full width, compact height)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            MapStatCard(
-                label = "Visited",
-                value = visitedClusters.size.toString(),
-                tint = palette.accent,
-                modifier = Modifier.weight(1f),
-            )
-            MapStatCard(
-                label = "To Go",
-                value = plannedPlaces.size.toString(),
-                tint = COLOR_DREAM,
-                modifier = Modifier.weight(1f),
-            )
-            MapStatCard(
-                label = "Memories",
-                value = "$totalPhotosAtPlaces pics",
-                tint = COLOR_BOOKED,
-                modifier = Modifier.weight(1.1f),
-            )
-        }
-
-        // Filter Chips + Add To Go CTA
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            TravelFilterChip(
+                label = "All",
+                active = mapFilter == TravelMapFilter.ALL,
+                tint = palette.title,
+                modifier = Modifier.weight(1f),
             ) {
-                TravelFilterChip("All", mapFilter == TravelMapFilter.ALL, palette.title) {
-                    onFilterChange(TravelMapFilter.ALL)
-                }
-                TravelFilterChip("Visited", mapFilter == TravelMapFilter.VISITED, palette.accent) {
-                    onFilterChange(TravelMapFilter.VISITED)
-                }
-                TravelFilterChip("To Go", mapFilter == TravelMapFilter.TO_GO, COLOR_DREAM) {
-                    onFilterChange(TravelMapFilter.TO_GO)
-                }
+                onFilterChange(TravelMapFilter.ALL)
+            }
+            TravelFilterChip(
+                label = "Visited",
+                active = mapFilter == TravelMapFilter.VISITED,
+                tint = palette.accent,
+                modifier = Modifier.weight(1f),
+            ) {
+                onFilterChange(TravelMapFilter.VISITED)
+            }
+            TravelFilterChip(
+                label = "To Go",
+                active = mapFilter == TravelMapFilter.TO_GO,
+                tint = COLOR_DREAM,
+                modifier = Modifier.weight(1f),
+            ) {
+                onFilterChange(TravelMapFilter.TO_GO)
             }
         }
 
@@ -376,18 +357,11 @@ fun TravelMapSection(
                 LegendDot("Booked", COLOR_BOOKED)
             }
         }
-        Text(
-            text = "Tip: Tap any pin for photos or travel notes. Long-press the map to mark a new place to go.",
-            color = palette.subtext,
-            fontSize = 11.5.sp,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-
         // Visited Places Quick Strip
         if (mapFilter != TravelMapFilter.TO_GO) {
             SectionTitleRow(
                 icon = Icons.Filled.LocationOn,
-                title = "Places Travelled (${visitedClusters.size})",
+                title = "Places Travelled",
                 tint = palette.accent,
             )
             if (visitedClusters.isEmpty()) {
@@ -413,7 +387,7 @@ fun TravelMapSection(
         if (mapFilter != TravelMapFilter.VISITED) {
             SectionTitleRow(
                 icon = Icons.Filled.FlightTakeoff,
-                title = "Places to Go (${plannedPlaces.size})",
+                title = "Places to Go",
                 tint = COLOR_DREAM,
             )
             if (plannedPlaces.isEmpty()) {
@@ -1064,67 +1038,39 @@ private fun PlannedPlaceDetailSheet(
 }
 
 @Composable
-private fun MapStatCard(
+private fun TravelFilterChip(
     label: String,
-    value: String,
+    active: Boolean,
     tint: Color,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = palette.card,
-        border = BorderStroke(0.8.dp, palette.border),
-        modifier = modifier,
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (active) tint.copy(alpha = 0.14f) else palette.card)
+                .border(1.dp, if (active) tint else palette.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(tint),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "$value $label",
-                color = palette.title,
-                fontSize = 11.5.sp,
+                text = label,
+                color = if (active) tint else palette.subtext,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-@Composable
-private fun TravelFilterChip(
-    label: String,
-    active: Boolean,
-    tint: Color,
-    onClick: () -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) tint.copy(alpha = 0.14f) else palette.card)
-            .border(1.dp, if (active) tint else palette.border, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (active) tint else palette.subtext,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold,
-        )
     }
 }
 
@@ -1290,32 +1236,14 @@ private fun PlannedPlaceListCard(
                 Icon(Icons.Filled.Bookmark, contentDescription = null, tint = statusTint)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = place.name,
-                        color = palette.title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = statusTint.copy(alpha = 0.15f),
-                    ) {
-                        Text(
-                            text = plannedStatusLabel(place.status),
-                            color = statusTint,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
+                Text(
+                    text = place.name,
+                    color = palette.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val meta = buildString {
                     if (place.subtitle.isNotBlank()) append(place.subtitle)
                     if (place.targetDate.isNotBlank()) {

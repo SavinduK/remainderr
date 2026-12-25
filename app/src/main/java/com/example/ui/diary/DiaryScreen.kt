@@ -122,17 +122,6 @@ fun DiaryScreen(
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.5).sp,
                 )
-                Text(
-                    text = if (state.activeDiaryTab == DiaryTab.TRAVEL_MAP) {
-                        "Interactive map • visited & wishlist places"
-                    } else {
-                        "AI reflections • travel map • Drive backup"
-                    },
-                    color = palette.subtext,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
             Box(

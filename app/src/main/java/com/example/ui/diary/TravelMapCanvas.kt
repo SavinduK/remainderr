@@ -3,6 +3,7 @@ package com.example.ui.diary
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -16,6 +17,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -64,6 +68,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.RemainderrTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -72,6 +77,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -105,11 +111,13 @@ data class TravelMapMarker(
 )
 
 private object SlippyTileCache {
-    private const val MAX_MEM_TILES = 140
+    private const val TAG = "TravelMap"
+    private const val MAX_MEM_TILES = 160
     private val memoryCache = LruCache<String, Bitmap>(MAX_MEM_TILES)
-    private val inFlight = mutableSetOf<String>()
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private val semaphore = Semaphore(6)
-    private const val USER_AGENT = "RemainderrDiaryApp/1.0"
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Remainderr/1.0 Mobile Safari/537.36"
 
     fun getMemory(key: String): Bitmap? = memoryCache.get(key)
 
@@ -119,76 +127,113 @@ private object SlippyTileCache {
         z: Int,
         x: Int,
         y: Int,
-    ): Bitmap? = withContext(Dispatchers.IO) {
+    ): Bitmap? {
         val key = "${style}_${z}_${x}_${y}"
-        memoryCache.get(key)?.let { return@withContext it }
+        memoryCache.get(key)?.let { return it }
 
-        val shouldFetch = synchronized(inFlight) {
-            if (key in inFlight) false else {
-                inFlight.add(key)
-                true
-            }
-        }
-        if (!shouldFetch) return@withContext null
+        val existing = inFlight[key]
+        if (existing != null) return existing.await()
 
-        try {
-            semaphore.withPermit {
-                val diskDir = File(context.cacheDir, "map_tiles/$style")
-                if (!diskDir.exists()) diskDir.mkdirs()
-                val diskFile = File(diskDir, "${z}_${x}_${y}.png")
-                if (diskFile.exists() && diskFile.length() > 100L) {
-                    BitmapFactory.decodeFile(diskFile.absolutePath)?.let { bmp ->
-                        memoryCache.put(key, bmp)
-                        return@withPermit bmp
+        val deferred = CompletableDeferred<Bitmap?>()
+        val winner = inFlight.putIfAbsent(key, deferred)
+        if (winner != null) return winner.await()
+
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val diskDir = File(context.cacheDir, "map_tiles_v2/$style")
+                    if (!diskDir.exists()) diskDir.mkdirs()
+                    val diskFile = File(diskDir, "${z}_${x}_${y}.img")
+                    if (diskFile.exists() && diskFile.length() > 100L) {
+                        val cached = BitmapFactory.decodeFile(diskFile.absolutePath)
+                        if (cached != null && cached.width > 0 && cached.height > 0) {
+                            memoryCache.put(key, cached)
+                            return@withPermit cached
+                        } else {
+                            runCatching { diskFile.delete() }
+                        }
                     }
-                }
 
-                val sub = arrayOf("a", "b", "c", "d")[abs(x + y + z) % 4]
-                val urls = if (style == "dark") {
-                    listOf(
-                        "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png",
-                        "https://tile.openstreetmap.org/$z/$x/$y.png",
-                    )
-                } else {
-                    listOf(
-                        "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                        "https://tile.openstreetmap.org/$z/$x/$y.png",
-                    )
-                }
+                    val sub = arrayOf("a", "b", "c", "d")[abs(x + y + z) % 4]
+                    val urls = if (style == "dark") {
+                        listOf(
+                            "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png",
+                            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x",
+                            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
+                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
+                            "https://tile.openstreetmap.org/$z/$x/$y.png",
+                        )
+                    } else {
+                        listOf(
+                            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
+                            "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
+                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
+                            "https://tile.openstreetmap.org/$z/$x/$y.png",
+                        )
+                    }
 
-                for (tileUrl in urls) {
-                    val bytes = fetchBytes(tileUrl) ?: continue
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
-                    runCatching { diskFile.writeBytes(bytes) }
-                    memoryCache.put(key, bmp)
-                    return@withPermit bmp
+                    for (tileUrl in urls) {
+                        val bytes = fetchBytes(tileUrl) ?: continue
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                            runCatching { diskFile.writeBytes(bytes) }
+                            memoryCache.put(key, bmp)
+                            return@withPermit bmp
+                        } else {
+                            Log.w(TAG, "Failed to decode tile bytes from $tileUrl (${bytes.size}B)")
+                        }
+                    }
+                    null
                 }
-                null
             }
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            Log.w(TAG, "Tile load error for $key: ${t.message}")
+            deferred.complete(null)
+            null
         } finally {
-            synchronized(inFlight) {
-                inFlight.remove(key)
-            }
+            inFlight.remove(key, deferred)
         }
     }
 
-    private fun fetchBytes(urlStr: String): ByteArray? = runCatching {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
-            connectTimeout = 6000
-            readTimeout = 6000
-        }
-        try {
-            if (conn.responseCode in 200..299) {
-                conn.inputStream.use { it.readBytes() }.takeIf { it.size > 100 }
+    private fun fetchBytes(urlStr: String, redirectsLeft: Int = 4): ByteArray? {
+        if (redirectsLeft < 0) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                connectTimeout = 10_000
+                readTimeout = 10_000
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location")
+                if (!location.isNullOrBlank()) {
+                    val nextUrl = URL(URL(urlStr), location).toString()
+                    conn.disconnect()
+                    conn = null
+                    return fetchBytes(nextUrl, redirectsLeft - 1)
+                }
+            }
+            if (code in 200..299) {
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.size > 100) bytes else null
             } else {
+                Log.w(TAG, "Tile HTTP $code for $urlStr")
                 null
             }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Tile fetch failed for $urlStr: ${t.message}")
+            null
         } finally {
-            conn.disconnect()
+            runCatching { conn?.disconnect() }
         }
-    }.getOrNull()
+    }
 }
 
 private object ThumbnailMemoryCache {
@@ -306,6 +351,9 @@ fun TravelMapCanvas(
     val loadedTiles = remember(tileStyle) { mutableStateMapOf<String, Bitmap>() }
     val loadedThumbs = remember { mutableStateMapOf<String, Bitmap>() }
     var tileTick by remember { mutableIntStateOf(0) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    var tileLoadFailures by remember { mutableIntStateOf(0) }
+    var pendingTileRequests by remember { mutableIntStateOf(0) }
 
     // Preload small circular thumbnails for visited pins that have photos
     LaunchedEffect(markers) {
@@ -344,11 +392,13 @@ fun TravelMapCanvas(
     val tileZoom = zoom.roundToInt().coerceIn(2, 17)
     val tileScale = 2.0.pow((zoom - tileZoom).toDouble()).toFloat()
 
-    // Fetch visible tiles asynchronously
-    LaunchedEffect(tileStyle, tileZoom, centerLat, centerLon, canvasWidth, canvasHeight) {
+    // Fetch visible tiles asynchronously, prioritizing tiles closest to the viewport center
+    LaunchedEffect(tileStyle, tileZoom, centerLat, centerLon, canvasWidth, canvasHeight, retryTick) {
         if (canvasWidth <= 0f || canvasHeight <= 0f) return@LaunchedEffect
         val maxIndex = (1 shl tileZoom)
         val (centerWx, centerWy) = latLonToWorldPx(centerLat, centerLon, tileZoom.toDouble())
+        val centerTx = centerWx / TILE_PX
+        val centerTy = centerWy / TILE_PX
         val halfW = (canvasWidth / tileScale) / 2.0
         val halfH = (canvasHeight / tileScale) / 2.0
 
@@ -357,7 +407,8 @@ fun TravelMapCanvas(
         val minTy = floor((centerWy - halfH) / TILE_PX).toInt().coerceAtLeast(0)
         val maxTy = ceil((centerWy + halfH) / TILE_PX).toInt().coerceAtMost(maxIndex - 1)
 
-        val toLoad = mutableListOf<Pair<Int, Int>>()
+        val toLoad = mutableListOf<Triple<Int, Int, Double>>()
+        val queued = mutableSetOf<String>()
         for (ty in minTy..maxTy) {
             for (tx in minTx..maxTx) {
                 val wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex
@@ -366,19 +417,31 @@ fun TravelMapCanvas(
                     val mem = SlippyTileCache.getMemory(key)
                     if (mem != null) {
                         loadedTiles[key] = mem
-                    } else {
-                        toLoad.add(wrappedX to ty)
+                        tileTick++
+                    } else if (queued.add(key)) {
+                        val dx = (tx + 0.5) - centerTx
+                        val dy = (ty + 0.5) - centerTy
+                        toLoad.add(Triple(wrappedX, ty, dx * dx + dy * dy))
                     }
                 }
             }
         }
-        toLoad.take(36).forEach { (wx, ty) ->
+        toLoad.sortBy { it.third }
+        toLoad.forEach { (wx, ty, _) ->
             val key = "${tileStyle}_${tileZoom}_${wx}_${ty}"
+            pendingTileRequests++
             scope.launch {
-                val bmp = SlippyTileCache.loadTile(context, tileStyle, tileZoom, wx, ty)
-                if (bmp != null) {
-                    loadedTiles[key] = bmp
-                    tileTick++
+                try {
+                    val bmp = SlippyTileCache.loadTile(context, tileStyle, tileZoom, wx, ty)
+                    if (bmp != null) {
+                        loadedTiles[key] = bmp
+                        tileLoadFailures = 0
+                        tileTick++
+                    } else {
+                        tileLoadFailures++
+                    }
+                } finally {
+                    pendingTileRequests = (pendingTileRequests - 1).coerceAtLeast(0)
                 }
             }
         }
@@ -511,7 +574,7 @@ fun TravelMapCanvas(
             // 1. Subtle stylized graticule fallback background
             drawGraticule(centerLat, centerLon, zoom.toDouble(), gridColor)
 
-            // 2. Raster map tiles (CartoDB Voyager / Dark Matter with OSM fallback)
+            // 2. Raster map tiles (multi-provider with parent-tile overzoom fallback)
             val maxIndex = 1 shl tileZoom
             val scaledTilePx = (TILE_PX * tileScale).toFloat()
             val (centerWx, centerWy) = latLonToWorldPx(centerLat, centerLon, tileZoom.toDouble())
@@ -527,14 +590,48 @@ fun TravelMapCanvas(
                 for (tx in minTx..maxTx) {
                     val wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex
                     val key = "${tileStyle}_${tileZoom}_${wrappedX}_${ty}"
-                    val bmp = loadedTiles[key] ?: SlippyTileCache.getMemory(key) ?: continue
                     val drawX = (size.width / 2f) + ((tx * TILE_PX - centerWx) * tileScale).toFloat()
                     val drawY = (size.height / 2f) + ((ty * TILE_PX - centerWy) * tileScale).toFloat()
-                    drawImage(
-                        image = bmp.asImageBitmap(),
-                        dstOffset = IntOffset(drawX.roundToInt(), drawY.roundToInt()),
-                        dstSize = IntSize(ceil(scaledTilePx).toInt() + 1, ceil(scaledTilePx).toInt() + 1),
-                    )
+                    val dstOffset = IntOffset(drawX.roundToInt(), drawY.roundToInt())
+                    val dstSize = IntSize(ceil(scaledTilePx).toInt() + 1, ceil(scaledTilePx).toInt() + 1)
+
+                    val bmp = loadedTiles[key] ?: SlippyTileCache.getMemory(key)
+                    if (bmp != null) {
+                        drawImage(
+                            image = bmp.asImageBitmap(),
+                            dstOffset = dstOffset,
+                            dstSize = dstSize,
+                        )
+                    } else {
+                        // Draw cropped parent tile from cache while this tile loads
+                        var drawnFallback = false
+                        for (dz in 1..3) {
+                            val pz = tileZoom - dz
+                            if (pz < 2) break
+                            val shift = dz
+                            val px = wrappedX shr shift
+                            val py = ty shr shift
+                            val pKey = "${tileStyle}_${pz}_${px}_${py}"
+                            val pBmp = loadedTiles[pKey] ?: SlippyTileCache.getMemory(pKey) ?: continue
+                            val divisor = 1 shl shift
+                            val subX = wrappedX and (divisor - 1)
+                            val subY = ty and (divisor - 1)
+                            val srcW = (pBmp.width / divisor).coerceAtLeast(1)
+                            val srcH = (pBmp.height / divisor).coerceAtLeast(1)
+                            drawImage(
+                                image = pBmp.asImageBitmap(),
+                                srcOffset = IntOffset(subX * srcW, subY * srcH),
+                                srcSize = IntSize(srcW, srcH),
+                                dstOffset = dstOffset,
+                                dstSize = dstSize,
+                            )
+                            drawnFallback = true
+                            break
+                        }
+                        if (!drawnFallback) {
+                            // Leave ocean grid visible underneath
+                        }
+                    }
                 }
             }
 
@@ -622,7 +719,44 @@ fun TravelMapCanvas(
             }
         }
 
-        // Subtle OSM / CARTO attribution badge
+        // Offline / failed tile retry pill (only shown when no tiles have loaded yet)
+        if (loadedTiles.isEmpty() && pendingTileRequests == 0 && tileLoadFailures > 0) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.card.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        tileLoadFailures = 0
+                        retryTick++
+                    }
+                    .testTag("map_retry_tiles"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Retry loading map",
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Map offline • Retry",
+                        color = palette.title,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        // Subtle attribution badge
         Surface(
             shape = RoundedCornerShape(6.dp),
             color = palette.card.copy(alpha = 0.72f),
@@ -631,7 +765,7 @@ fun TravelMapCanvas(
                 .padding(8.dp),
         ) {
             Text(
-                text = "© OpenStreetMap • CARTO",
+                text = "© Esri • CARTO • OpenStreetMap",
                 color = palette.subtext,
                 fontSize = 9.sp,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

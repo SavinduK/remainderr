@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
@@ -53,7 +52,6 @@ fun ToolsScreen(
     onOpenPasswords: () -> Unit,
     onOpenTransactions: () -> Unit,
     onOpenDocuments: () -> Unit,
-    onOpenSlate: () -> Unit,
     onOpenAppUsage: () -> Unit,
     onOpenGeminiChat: () -> Unit,
     onOpenNotificationTracking: () -> Unit,
@@ -129,15 +127,6 @@ fun ToolsScreen(
                 subtitle = "Compressed PDFs, images & payment slips synced to Drive",
                 testTag = "nav_documents_vault",
                 onClick = onOpenDocuments,
-            )
-
-            ToolNavigationCard(
-                icon = Icons.Filled.Draw,
-                accentColor = Color(0xFF6366F1),
-                title = stringResource(R.string.slate_title),
-                subtitle = "Infinite canvas sketches, notes & Drive sync",
-                testTag = "nav_slate",
-                onClick = onOpenSlate,
             )
 
             ToolNavigationCard(

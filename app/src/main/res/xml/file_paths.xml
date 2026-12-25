@@ -12,7 +12,4 @@
     <cache-path
         name="note_exports"
         path="note_exports/" />
-    <cache-path
-        name="shared_exports"
-        path="exports/" />
 </paths>

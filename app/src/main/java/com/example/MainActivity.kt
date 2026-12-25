@@ -697,11 +697,6 @@ class MainActivity : ComponentActivity() {
                                     onOpenPasswords = { navController.navigate(PasswordsRoute) },
                                     onOpenTransactions = { navController.navigate(TransactionsRoute) },
                                     onOpenDocuments = { navController.navigate(DocumentsRoute) },
-                                    onOpenSlate = {
-                                        startActivity(
-                                            Intent(this@MainActivity, com.savindu.slate.MainActivity::class.java),
-                                        )
-                                    },
                                     onOpenAppUsage = { navController.navigate(AppUsageRoute) },
                                     onOpenGeminiChat = { navController.navigate(GeminiChatRoute) },
                                     onOpenNotificationTracking = { navController.navigate(NotificationTrackingRoute) },
