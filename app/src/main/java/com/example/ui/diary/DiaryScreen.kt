@@ -1,14 +1,13 @@
 package com.example.ui.diary
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,19 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -70,7 +64,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.DiaryEntryModel
-import com.example.data.local.DiaryPlace
 import com.example.ui.theme.RemainderrTheme
 import java.io.File
 import java.time.Instant
@@ -78,7 +71,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiaryScreen(
     viewModel: DiaryViewModel,
@@ -89,15 +81,15 @@ fun DiaryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = RemainderrTheme.palette
     val activity = LocalContext.current as? Activity
+    val isTravelMap = state.activeDiaryTab == DiaryTab.TRAVEL_MAP
 
     LaunchedEffect(Unit) {
         viewModel.loadEntries()
         viewModel.retryPendingWorkIfOnline(activity)
     }
 
-    val totalPhotos = remember(state.entries) { state.entries.sumOf { it.imagePaths.size } }
-    val syncedCount = remember(state.entries) {
-        state.entries.count { it.driveSyncedAt > 0L && !it.driveSyncPending }
+    BackHandler(enabled = isTravelMap) {
+        viewModel.setActiveDiaryTab(DiaryTab.JOURNAL)
     }
 
     Column(
@@ -114,31 +106,61 @@ fun DiaryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.journal_title),
-                    color = palette.title,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-0.5).sp,
-                )
-            }
+            Text(
+                text = if (isTravelMap) "Travel Map" else stringResource(R.string.journal_title),
+                color = palette.title,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
 
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .clickable(onClick = onAddEntryClick)
-                    .testTag("add_diary_button"),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = "New journal entry",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (isTravelMap) palette.accent else palette.card,
+                    border = if (isTravelMap) null else BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            viewModel.setActiveDiaryTab(
+                                if (isTravelMap) DiaryTab.JOURNAL else DiaryTab.TRAVEL_MAP,
+                            )
+                        }
+                        .testTag("diary_tab_travel_map"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Map,
+                            contentDescription = if (isTravelMap) "Back to journal" else "Open travel map",
+                            tint = if (isTravelMap) Color.White else palette.title,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .clickable(onClick = onAddEntryClick)
+                        .testTag("add_diary_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "New journal entry",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 
@@ -186,41 +208,7 @@ fun DiaryScreen(
             }
         }
 
-        // Segmented Switcher: Journal | Travel Map
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = palette.card,
-            border = BorderStroke(0.8.dp, palette.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                DiaryTabButton(
-                    icon = Icons.AutoMirrored.Outlined.MenuBook,
-                    label = "Journal (${state.entries.size})",
-                    selected = state.activeDiaryTab == DiaryTab.JOURNAL,
-                    testTag = "diary_tab_journal",
-                    onClick = { viewModel.setActiveDiaryTab(DiaryTab.JOURNAL) },
-                    modifier = Modifier.weight(1f),
-                )
-                DiaryTabButton(
-                    icon = Icons.Filled.Map,
-                    label = "Travel Map",
-                    selected = state.activeDiaryTab == DiaryTab.TRAVEL_MAP,
-                    testTag = "diary_tab_travel_map",
-                    onClick = { viewModel.setActiveDiaryTab(DiaryTab.TRAVEL_MAP) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        if (state.activeDiaryTab == DiaryTab.TRAVEL_MAP) {
+        if (isTravelMap) {
             TravelMapSection(
                 entries = state.entries,
                 plannedPlaces = state.plannedPlaces,
@@ -250,30 +238,6 @@ fun DiaryScreen(
                 modifier = Modifier.weight(1f),
             )
         } else {
-            if (state.entries.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DiaryStatPill(
-                        label = "${state.entries.size} ${if (state.entries.size == 1) "entry" else "entries"}",
-                        tint = palette.accent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DiaryStatPill(
-                        label = "$totalPhotos photos",
-                        tint = palette.taskBlue,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DiaryStatPill(
-                        label = "$syncedCount in Drive",
-                        tint = palette.success,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
 
             if (state.entries.isEmpty()) {
                 Column(
@@ -350,12 +314,6 @@ fun DiaryScreen(
                         DiaryEntryCard(
                             entry = entry,
                             onClick = { onOpenEntry(entry.folderPath) },
-                            onPlaceClick = { place ->
-                                viewModel.focusOnMapPlace(place.latitude, place.longitude)
-                            },
-                            onRetryCompile = {
-                                viewModel.retryCompileEntry(entry.folderPath, activity)
-                            },
                             onDelete = { viewModel.deleteEntry(entry.folderPath) },
                         )
                     }
@@ -366,92 +324,9 @@ fun DiaryScreen(
 }
 
 @Composable
-private fun DiaryTabButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    selected: Boolean,
-    testTag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = RemainderrTheme.palette
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) palette.accent else Color.Transparent,
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 10.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) Color.White else palette.subtext,
-                modifier = Modifier.size(17.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = if (selected) Color.White else palette.subtext,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DiaryStatPill(
-    label: String,
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    val palette = RemainderrTheme.palette
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.card,
-        border = BorderStroke(0.8.dp, palette.border),
-        modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(tint),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = palette.title,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun DiaryEntryCard(
     entry: DiaryEntryModel,
     onClick: () -> Unit,
-    onPlaceClick: (DiaryPlace) -> Unit,
-    onRetryCompile: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = RemainderrTheme.palette
@@ -464,10 +339,6 @@ private fun DiaryEntryCard(
                 .toLocalDate()
                 .format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
         }.getOrDefault(entry.dayIso)
-    }
-
-    val answeredQaCount = remember(entry.qaItems) {
-        entry.qaItems.count { it.answer.isNotBlank() }
     }
 
     Card(
@@ -509,133 +380,6 @@ private fun DiaryEntryCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                val isCompiling = entry.compileStatus == DiaryEntryModel.COMPILE_COMPILING
-                val isCompilePending = entry.compileStatus == DiaryEntryModel.COMPILE_PENDING
-                val isCompileFailed = entry.compileStatus == DiaryEntryModel.COMPILE_FAILED
-
-                if (isCompiling ||
-                    isCompilePending ||
-                    isCompileFailed ||
-                    entry.compiledWithGemini ||
-                    entry.summarySection.isNotBlank() ||
-                    answeredQaCount > 0 ||
-                    entry.places.isNotEmpty() ||
-                    entry.driveSyncPending ||
-                    entry.driveSyncedAt > 0L
-                ) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (isCompiling) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(11.dp),
-                                    strokeWidth = 1.6.dp,
-                                    color = palette.accent,
-                                )
-                                Text(
-                                    text = "Compiling...",
-                                    color = palette.accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        } else if (isCompileFailed || isCompilePending) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.subtext.copy(alpha = 0.14f))
-                                    .clickable { onRetryCompile() }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = "Retry compiling entry",
-                                    tint = palette.title,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = if (isCompileFailed) "Retry compile" else "Pending compile",
-                                    color = palette.title,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                        entry.places.forEach { place ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.accent.copy(alpha = 0.14f))
-                                    .clickable { onPlaceClick(place) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.LocationOn,
-                                    contentDescription = "View ${place.name} on map",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = place.name,
-                                    color = palette.accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (entry.compiledWithGemini && !isCompiling) {
-                            EntryFeatureBadge(
-                                icon = Icons.Filled.AutoAwesome,
-                                label = "Compiled",
-                                tint = palette.accent,
-                            )
-                        }
-                        if (entry.summarySection.isNotBlank()) {
-                            EntryFeatureBadge(
-                                icon = Icons.Filled.Checklist,
-                                label = "Day Summary",
-                                tint = palette.taskBlue,
-                            )
-                        }
-                        if (answeredQaCount > 0) {
-                            EntryFeatureBadge(
-                                icon = Icons.Filled.QuestionAnswer,
-                                label = "$answeredQaCount Q&A",
-                                tint = palette.taskGreen,
-                            )
-                        }
-                        if (entry.driveSyncPending) {
-                            EntryFeatureBadge(
-                                icon = Icons.Outlined.CloudQueue,
-                                label = "Queued",
-                                tint = palette.subtext,
-                            )
-                        } else if (entry.driveSyncedAt > 0L) {
-                            EntryFeatureBadge(
-                                icon = Icons.Filled.CloudDone,
-                                label = "Synced",
-                                tint = palette.success,
-                            )
-                        }
-                    }
-                }
             }
 
             HorizontalDivider(thickness = 1.dp, color = palette.border)
@@ -653,65 +397,59 @@ private fun DiaryEntryCard(
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(48.dp),
-                    ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (entry.driveSyncPending) {
                         Icon(
-                            imageVector = Icons.Filled.MoreHoriz,
-                            contentDescription = "Entry options",
+                            imageVector = Icons.Outlined.CloudQueue,
+                            contentDescription = "Queued for Drive sync",
                             tint = palette.subtext,
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .size(18.dp)
+                                .testTag("diary_sync_pending_${entry.folderName}"),
+                        )
+                    } else if (entry.driveSyncedAt > 0L) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDone,
+                            contentDescription = "Synced to Drive",
+                            tint = palette.success,
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .size(18.dp)
+                                .testTag("diary_sync_done_${entry.folderName}"),
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = palette.card,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Delete Entry", color = palette.delete, fontWeight = FontWeight.SemiBold) },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Delete, contentDescription = null, tint = palette.delete)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            },
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreHoriz,
+                                contentDescription = "Entry options",
+                                tint = palette.subtext,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = palette.card,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Delete Entry", color = palette.delete, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Delete, contentDescription = null, tint = palette.delete)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun EntryFeatureBadge(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = 0.12f))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            text = label,
-            color = tint,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
     }
 }
 

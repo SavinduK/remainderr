@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,11 +65,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ErrorResult
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -74,10 +84,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -113,13 +126,24 @@ data class TravelMapMarker(
 private object SlippyTileCache {
     private const val TAG = "TravelMap"
     private const val MAX_MEM_TILES = 160
+    private const val PROVIDER_TIMEOUT_MS = 6_000L
+    private const val USER_AGENT = "RemainderrAndroid/1.0 (travel-journal-map)"
+
     private val memoryCache = LruCache<String, Bitmap>(MAX_MEM_TILES)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+    private val hostBackoffUntil = ConcurrentHashMap<String, Long>()
     private val semaphore = Semaphore(6)
-    private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Remainderr/1.0 Mobile Safari/537.36"
+
+    @Volatile
+    var lastErrorReason: String? = null
+        private set
 
     fun getMemory(key: String): Bitmap? = memoryCache.get(key)
+
+    fun resetBackoff() {
+        hostBackoffUntil.clear()
+        lastErrorReason = null
+    }
 
     suspend fun loadTile(
         context: Context,
@@ -141,46 +165,79 @@ private object SlippyTileCache {
         return try {
             val result = withContext(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val diskDir = File(context.cacheDir, "map_tiles_v2/$style")
-                    if (!diskDir.exists()) diskDir.mkdirs()
-                    val diskFile = File(diskDir, "${z}_${x}_${y}.img")
-                    if (diskFile.exists() && diskFile.length() > 100L) {
-                        val cached = BitmapFactory.decodeFile(diskFile.absolutePath)
-                        if (cached != null && cached.width > 0 && cached.height > 0) {
-                            memoryCache.put(key, cached)
-                            return@withPermit cached
-                        } else {
-                            runCatching { diskFile.delete() }
-                        }
-                    }
-
                     val sub = arrayOf("a", "b", "c", "d")[abs(x + y + z) % 4]
                     val urls = if (style == "dark") {
                         listOf(
                             "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png",
-                            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x",
                             "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
-                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
+                            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x",
                             "https://tile.openstreetmap.org/$z/$x/$y.png",
+                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
                         )
                     } else {
                         listOf(
                             "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
                             "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
                             "https://tile.openstreetmap.org/$z/$x/$y.png",
+                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
                         )
                     }
 
-                    for (tileUrl in urls) {
-                        val bytes = fetchBytes(tileUrl) ?: continue
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                            runCatching { diskFile.writeBytes(bytes) }
-                            memoryCache.put(key, bmp)
-                            return@withPermit bmp
-                        } else {
-                            Log.w(TAG, "Failed to decode tile bytes from $tileUrl (${bytes.size}B)")
+                    val now = System.currentTimeMillis()
+                    val candidateUrls = urls.filter { url ->
+                        val host = runCatching { URL(url).host }.getOrDefault(url)
+                        (hostBackoffUntil[host] ?: 0L) <= now
+                    }.ifEmpty { urls }
+
+                    val imageLoader = context.imageLoader
+                    for (tileUrl in candidateUrls) {
+                        val host = runCatching { URL(tileUrl).host }.getOrDefault(tileUrl)
+                        val request = ImageRequest.Builder(context)
+                            .data(tileUrl)
+                            .allowHardware(false)
+                            .setHeader("User-Agent", USER_AGENT)
+                            .setHeader("Accept", "image/png,image/jpeg,image/webp,*/*;q=0.5")
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .build()
+
+                        val outcome = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                            imageLoader.execute(request)
+                        }
+
+                        when (outcome) {
+                            is SuccessResult -> {
+                                val raw = outcome.drawable.toBitmap()
+                                val bmp = if (raw.config == Bitmap.Config.HARDWARE) {
+                                    raw.copy(Bitmap.Config.ARGB_8888, false)
+                                } else {
+                                    raw
+                                }
+                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                    memoryCache.put(key, bmp)
+                                    lastErrorReason = null
+                                    return@withPermit bmp
+                                } else {
+                                    lastErrorReason = "Decode error"
+                                    Log.w(TAG, "Empty decoded tile from $tileUrl")
+                                }
+                            }
+                            is ErrorResult -> {
+                                val reason = summarizeError(outcome.throwable)
+                                lastErrorReason = reason
+                                val cooldownMs = if (reason.contains("403") || reason.contains("429")) {
+                                    60_000L
+                                } else {
+                                    25_000L
+                                }
+                                hostBackoffUntil[host] = System.currentTimeMillis() + cooldownMs
+                                Log.w(TAG, "Tile error from $host: $reason (${outcome.throwable.message})")
+                            }
+                            null -> {
+                                lastErrorReason = "Timeout"
+                                hostBackoffUntil[host] = System.currentTimeMillis() + 20_000L
+                                Log.w(TAG, "Tile timeout from $host")
+                            }
                         }
                     }
                     null
@@ -189,6 +246,7 @@ private object SlippyTileCache {
             deferred.complete(result)
             result
         } catch (t: Throwable) {
+            lastErrorReason = summarizeError(t)
             Log.w(TAG, "Tile load error for $key: ${t.message}")
             deferred.complete(null)
             null
@@ -197,41 +255,18 @@ private object SlippyTileCache {
         }
     }
 
-    private fun fetchBytes(urlStr: String, redirectsLeft: Int = 4): ByteArray? {
-        if (redirectsLeft < 0) return null
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8")
-                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-                connectTimeout = 10_000
-                readTimeout = 10_000
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val location = conn.getHeaderField("Location")
-                if (!location.isNullOrBlank()) {
-                    val nextUrl = URL(URL(urlStr), location).toString()
-                    conn.disconnect()
-                    conn = null
-                    return fetchBytes(nextUrl, redirectsLeft - 1)
-                }
-            }
-            if (code in 200..299) {
-                val bytes = conn.inputStream.use { it.readBytes() }
-                if (bytes.size > 100) bytes else null
-            } else {
-                Log.w(TAG, "Tile HTTP $code for $urlStr")
-                null
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Tile fetch failed for $urlStr: ${t.message}")
-            null
-        } finally {
-            runCatching { conn?.disconnect() }
+    private fun summarizeError(t: Throwable): String {
+        val msg = t.message.orEmpty()
+        return when {
+            t is UnknownHostException -> "No internet / DNS"
+            t is SocketTimeoutException -> "Timeout"
+            t is SSLException -> "SSL error"
+            msg.contains("403") -> "HTTP 403"
+            msg.contains("429") -> "Rate limited"
+            msg.contains("404") -> "HTTP 404"
+            msg.contains("5") && msg.contains("HTTP", ignoreCase = true) -> msg.take(24)
+            msg.isNotBlank() -> msg.take(28)
+            else -> t.javaClass.simpleName
         }
     }
 }
@@ -719,8 +754,33 @@ fun TravelMapCanvas(
             }
         }
 
-        // Offline / failed tile retry pill (only shown when no tiles have loaded yet)
-        if (loadedTiles.isEmpty() && pendingTileRequests == 0 && tileLoadFailures > 0) {
+        // Loading / Offline status pill (only shown when no tiles have loaded yet)
+        if (loadedTiles.isEmpty() && pendingTileRequests > 0) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.card.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = "Loading map...",
+                        color = palette.title,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        } else if (loadedTiles.isEmpty() && pendingTileRequests == 0 && tileLoadFailures > 0) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.card.copy(alpha = 0.92f),
@@ -730,28 +790,43 @@ fun TravelMapCanvas(
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable {
+                        SlippyTileCache.resetBackoff()
                         tileLoadFailures = 0
                         retryTick++
                     }
                     .testTag("map_retry_tiles"),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Retry loading map",
-                        tint = palette.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Map offline • Retry",
-                        color = palette.title,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Retry loading map",
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Map unavailable • Retry",
+                            color = palette.title,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    val reason = SlippyTileCache.lastErrorReason
+                    if (!reason.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = reason,
+                            color = palette.subtext,
+                            fontSize = 10.5.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
