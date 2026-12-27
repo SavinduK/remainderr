@@ -5,6 +5,7 @@ import android.app.DatePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
@@ -61,14 +63,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,7 +84,9 @@ import com.example.R
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryPlace
 import com.example.data.local.DiaryQaItem
+import com.example.widget.AppUsageStatsHelper
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -126,9 +135,12 @@ fun EditDiaryEntryScreen(
     val places = remember { mutableStateListOf<DiaryPlace>() }
 
     var isProcessingPhotos by remember { mutableStateOf(false) }
-    var photoSkipNotice by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPlacePicker by remember { mutableStateOf(false) }
+
+    val dayIso = remember(date) { date.toString() }
+    val dayUsageFlow = remember(dayIso) { viewModel.observeDayUsageChart(context.applicationContext, dayIso) }
+    val dayUsage by dayUsageFlow.collectAsStateWithLifecycle(initialValue = DayUsageChartData(dayIso = dayIso))
 
     fun applyEntryToUi(entry: DiaryEntryModel) {
         entryId = entry.id
@@ -175,16 +187,10 @@ fun EditDiaryEntryScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val shortDate = date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
             scope.launch {
                 isProcessingPhotos = true
-                photoSkipNotice = null
-                val result = viewModel.compressPickedUrisForEdit(uris, date)
-                imageSources.addAll(result.matched.map { it.localFilePath })
-                if (result.skippedNonMatchingCount > 0) {
-                    val skipped = result.skippedNonMatchingCount
-                    photoSkipNotice = "Skipped $skipped photo${if (skipped == 1) "" else "s"} not from $shortDate"
-                }
+                val added = viewModel.compressPickedUrisForEdit(uris, date)
+                imageSources.addAll(added.map { it.localFilePath })
                 isProcessingPhotos = false
             }
         }
@@ -507,10 +513,6 @@ fun EditDiaryEntryScreen(
                         }
                     }
                 }
-                photoSkipNotice?.let { notice ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(text = notice, color = DetailGrey, fontSize = 12.5.sp)
-                }
                 Spacer(modifier = Modifier.height(18.dp))
             }
 
@@ -830,6 +832,11 @@ fun EditDiaryEntryScreen(
                     }
                 }
 
+                if (dayUsage.items.isNotEmpty() && dayUsage.totalMillis > 0L) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    DiaryDayUsageChartCard(usage = dayUsage)
+                }
+
                 if (driveSyncPending || driveSyncedAt > 0L) {
                     Spacer(modifier = Modifier.height(22.dp))
                     Text(
@@ -896,3 +903,178 @@ fun EditDiaryEntryScreen(
         )
     }
 }
+
+@Composable
+private fun DiaryDayUsageChartCard(
+    usage: DayUsageChartData,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = DetailSurface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("diary_detail_usage_chart"),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PieChart,
+                        contentDescription = null,
+                        tint = DetailBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (usage.deviceLabel.isNotBlank()) "App Usage • ${usage.deviceLabel}" else "App Usage",
+                        color = DetailGrey,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = AppUsageStatsHelper.formatDurationShort(usage.totalMillis),
+                    color = DetailWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Donut pie chart
+                Box(
+                    modifier = Modifier.size(128.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = (size.minDimension * 0.17f).coerceIn(14.dp.toPx(), 24.dp.toPx())
+                        val inset = strokePx / 2f + 2.dp.toPx()
+                        val arcSize = Size(
+                            width = (size.width - inset * 2f).coerceAtLeast(1f),
+                            height = (size.height - inset * 2f).coerceAtLeast(1f),
+                        )
+                        val topLeft = Offset(inset, inset)
+                        val slices = usage.topSlices
+                        val total = usage.totalMillis
+
+                        if (slices.isEmpty() || total <= 0L) {
+                            drawArc(
+                                color = DetailSurfaceElevated,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx),
+                            )
+                        } else {
+                            val gapDegrees = if (slices.size > 1) 2.5f else 0f
+                            var startAngle = -90f
+                            slices.forEachIndexed { idx, slice ->
+                                val rawSweep = (slice.durationMillis.toFloat() / total.toFloat()) * 360f
+                                val sweep = if (idx == slices.lastIndex) {
+                                    (270f - startAngle - gapDegrees).coerceAtLeast(2f)
+                                } else {
+                                    (rawSweep - gapDegrees).coerceAtLeast(2f)
+                                }
+                                drawArc(
+                                    color = Color(slice.colorInt),
+                                    startAngle = startAngle,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Butt),
+                                )
+                                startAngle += rawSweep
+                            }
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    ) {
+                        Text(
+                            text = "TOTAL",
+                            color = DetailGrey,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        Text(
+                            text = AppUsageStatsHelper.formatDurationShort(usage.totalMillis),
+                            color = DetailWhite,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Slice legend
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    usage.topSlices.forEach { slice ->
+                        val isSub15m = slice.packageName == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE
+                        val label = if (isSub15m) "Apps (< 15m)" else slice.appName
+                        val pct = if (usage.totalMillis > 0L) {
+                            ((slice.durationMillis.toFloat() / usage.totalMillis.toFloat()) * 100f).roundToInt()
+                        } else {
+                            0
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(slice.colorInt)),
+                            )
+                            Text(
+                                text = label,
+                                color = DetailWhite.copy(alpha = 0.9f),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = AppUsageStatsHelper.formatDurationShort(slice.durationMillis),
+                                color = DetailBlue,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "$pct%",
+                                color = DetailGrey,
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

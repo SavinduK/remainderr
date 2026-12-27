@@ -131,7 +131,7 @@ fun AddDiaryEntryScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.importPickedImagesForSelectedDateOnly(uris)
+            viewModel.importPickedImages(uris)
         }
     }
 
@@ -524,7 +524,6 @@ fun AddDiaryEntryScreen(
                 selectedDate = composer.selectedDate,
                 images = composer.stagedImages,
                 isProcessing = composer.isProcessingImages,
-                skipNotice = composer.photoSkipNotice,
                 onToggleSelect = { viewModel.toggleStagedImageSelection(it) },
                 onPickFromGallery = {
                     photoPickerLauncher.launch(
@@ -577,7 +576,6 @@ private fun SelectedDatePhotoPickerSheet(
     selectedDate: LocalDate,
     images: List<StagedDiaryImage>,
     isProcessing: Boolean,
-    skipNotice: String?,
     onToggleSelect: (String) -> Unit,
     onPickFromGallery: () -> Unit,
     onDone: () -> Unit,
@@ -598,7 +596,7 @@ private fun SelectedDatePhotoPickerSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = shortDate,
+                text = "Photos",
                 color = TextPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -612,7 +610,7 @@ private fun SelectedDatePhotoPickerSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PhotoLibrary,
-                        contentDescription = "Choose photos from $shortDate",
+                        contentDescription = "Choose photos from gallery",
                         tint = TextPrimary,
                         modifier = Modifier.size(22.dp),
                     )
@@ -631,15 +629,6 @@ private fun SelectedDatePhotoPickerSheet(
                     )
                 }
             }
-        }
-
-        if (!skipNotice.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = skipNotice,
-                color = TextSecondary,
-                fontSize = 13.sp,
-            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))

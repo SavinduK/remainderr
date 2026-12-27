@@ -8,7 +8,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.DateFilteredPickResult
+import com.example.data.local.DailyAppUsageEntity
 import com.example.data.local.DiaryEntryModel
 import com.example.data.local.DiaryFileStore
 import com.example.data.local.DiaryPlace
@@ -20,10 +20,14 @@ import com.example.data.local.TravelScheduleItem
 import com.example.data.remote.GoogleDriveSyncManager
 import com.example.data.repository.RemainderrRepository
 import com.example.notifications.GeminiNotificationSummarizer
+import com.example.widget.AppUsageItem
+import com.example.widget.AppUsageStatsHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,6 +46,15 @@ data class DaySummaryImportResult(
     val gitHubCommits: Int,
     val gitHubRepos: Int,
     val gitHubRepoNames: List<String> = emptyList(),
+)
+
+data class DayUsageChartData(
+    val dayIso: String,
+    val totalMillis: Long = 0L,
+    val totalSessions: Int = 0,
+    val items: List<AppUsageItem> = emptyList(),
+    val topSlices: List<AppUsageItem> = emptyList(),
+    val deviceLabel: String = "",
 )
 
 enum class DiaryTab {
@@ -266,26 +279,22 @@ class DiaryViewModel(
         }
         viewModelScope.launch {
             diaryStore.clearStagingDir()
-            discoverCandidateImagesForDate(initialDate, keepMatchingExisting = false)
+            discoverCandidateImagesForDate(initialDate, keepExisting = false)
             importDaySummaryForComposer(initialDate)
         }
     }
 
     fun setComposerDate(newDate: LocalDate) {
-        val targetIso = newDate.toString()
         _uiState.update { state ->
-            // Strict selected-date rule: drop any staged photos not taken on the new date
-            val keptMatching = state.composer.stagedImages.filter { it.captureDayIso == targetIso }
             state.copy(
                 composer = state.composer.copy(
                     selectedDate = newDate,
-                    stagedImages = keptMatching,
                     hasImportedSummary = false,
                     photoSkipNotice = null,
                 ),
             )
         }
-        discoverCandidateImagesForDate(newDate, keepMatchingExisting = true)
+        discoverCandidateImagesForDate(newDate, keepExisting = true)
         importDaySummaryForComposer(newDate)
     }
 
@@ -359,10 +368,9 @@ class DiaryViewModel(
         _uiState.update { it.copy(composer = it.composer.copy(photoSkipNotice = null)) }
     }
 
-    fun importPickedImagesForSelectedDateOnly(uris: List<Uri>) {
+    fun importPickedImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val targetDate = _uiState.value.composer.selectedDate
-        val dateLabel = targetDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -372,25 +380,19 @@ class DiaryViewModel(
                     ),
                 )
             }
-            val result = diaryStore.stageAndCompressUrisForDateOnly(uris, targetDate)
+            val staged = diaryStore.stageAndCompressPickedUris(uris, targetDate)
             _uiState.update { state ->
                 val existingNames = state.composer.stagedImages.map { it.displayName }.toSet()
-                val uniqueNew = result.matched.filter { it.displayName !in existingNames }
+                val uniqueNew = staged.filter { it.displayName !in existingNames }
                 val updatedExisting = state.composer.stagedImages.map { existing ->
-                    val rePicked = result.matched.any { it.displayName == existing.displayName }
+                    val rePicked = staged.any { it.displayName == existing.displayName }
                     if (rePicked) existing.copy(selected = true) else existing
-                }
-                val notice = if (result.skippedNonMatchingCount > 0) {
-                    val skipped = result.skippedNonMatchingCount
-                    "Skipped $skipped photo${if (skipped == 1) "" else "s"} not from $dateLabel"
-                } else {
-                    null
                 }
                 state.copy(
                     composer = state.composer.copy(
                         stagedImages = updatedExisting + uniqueNew,
                         isProcessingImages = false,
-                        photoSkipNotice = notice,
+                        photoSkipNotice = null,
                     ),
                 )
             }
@@ -399,19 +401,13 @@ class DiaryViewModel(
 
     private fun discoverCandidateImagesForDate(
         date: LocalDate,
-        keepMatchingExisting: Boolean,
+        keepExisting: Boolean,
     ) {
-        val targetIso = date.toString()
         viewModelScope.launch {
             _uiState.update { it.copy(composer = it.composer.copy(isProcessingImages = true)) }
             val discovered = diaryStore.discoverDayImagesFromAppScope(date)
-                .filter { it.captureDayIso == targetIso }
             _uiState.update { state ->
-                val kept = if (keepMatchingExisting) {
-                    state.composer.stagedImages.filter { it.captureDayIso == targetIso }
-                } else {
-                    emptyList()
-                }
+                val kept = if (keepExisting) state.composer.stagedImages else emptyList()
                 val keptNames = kept.map { it.displayName }.toSet()
                 val merged = kept + discovered.filter { it.displayName !in keptNames }
                 state.copy(
@@ -544,8 +540,80 @@ class DiaryViewModel(
     suspend fun compressPickedUrisForEdit(
         uris: List<Uri>,
         targetDate: LocalDate,
-    ): DateFilteredPickResult {
-        return diaryStore.stageAndCompressUrisForDateOnly(uris, targetDate)
+    ): List<StagedDiaryImage> {
+        return diaryStore.stageAndCompressPickedUris(uris, targetDate)
+    }
+
+    fun observeDayUsageChart(
+        context: Context,
+        dayIso: String,
+    ): Flow<DayUsageChartData> {
+        val currentDeviceId = secureConfigStore.getOrCreateDeviceId()
+        val currentDeviceName = secureConfigStore.getDeviceName()
+        return repository.observeDailyAppUsageForDay(dayIso).map { allRows ->
+            val validRows = allRows.filter { it.durationMillis > 0L }
+            if (validRows.isEmpty()) {
+                return@map DayUsageChartData(dayIso = dayIso)
+            }
+
+            val thisDeviceRows = validRows.filter {
+                val dev = it.deviceId.ifBlank { currentDeviceId }
+                dev == currentDeviceId
+            }
+
+            val selectedRows: List<DailyAppUsageEntity>
+            val deviceLabel: String
+            if (thisDeviceRows.isNotEmpty()) {
+                selectedRows = thisDeviceRows
+                deviceLabel = currentDeviceName
+            } else {
+                selectedRows = validRows
+                val otherNames = validRows
+                    .mapNotNull { it.deviceName.takeIf { n -> n.isNotBlank() } }
+                    .distinct()
+                deviceLabel = when (otherNames.size) {
+                    0 -> ""
+                    1 -> otherNames.first()
+                    else -> "${otherNames.size} devices"
+                }
+            }
+
+            val mergedByPkg = selectedRows
+                .groupBy { it.packageName }
+                .entries
+                .mapIndexed { index, (pkg, rows) ->
+                    val resolvedName = if (pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE) {
+                        rows.flatMap { r -> r.appName.split(",").map { it.trim() }.filter { it.isNotEmpty() } }
+                            .distinctBy { it.lowercase(Locale.US) }
+                            .joinToString(", ")
+                    } else {
+                        val fallback = rows.firstOrNull { it.appName.isNotBlank() }?.appName ?: pkg
+                        AppUsageStatsHelper.resolveAppLabel(context, pkg, fallback)
+                    }
+                    val colorInt = when {
+                        pkg == AppUsageStatsHelper.COMPACT_UNDER_15M_PACKAGE -> AppUsageStatsHelper.OTHER_SLICE_COLOR
+                        rows.first().colorInt != 0 -> rows.first().colorInt
+                        else -> AppUsageStatsHelper.colorForIndex(index)
+                    }
+                    AppUsageItem(
+                        packageName = pkg,
+                        appName = resolvedName,
+                        durationMillis = rows.sumOf { it.durationMillis },
+                        colorInt = colorInt,
+                        sessionCount = rows.sumOf { it.sessionCount },
+                    )
+                }
+
+            val compressed = AppUsageStatsHelper.compressUnder15mItems(mergedByPkg)
+            DayUsageChartData(
+                dayIso = dayIso,
+                totalMillis = compressed.sumOf { it.durationMillis },
+                totalSessions = compressed.sumOf { it.sessionCount },
+                items = compressed,
+                topSlices = AppUsageStatsHelper.buildTopSlices(compressed),
+                deviceLabel = deviceLabel,
+            )
+        }
     }
 
     fun saveComposerEntry(
