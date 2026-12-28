@@ -126,6 +126,8 @@ private data class CompactTaskDto(
     val p: Boolean = false,
     val hp: Boolean = false,
     val imp: Boolean = false,
+    val au: Boolean = false,
+    val aus: String = "",
 )
 
 @Serializable
@@ -1900,6 +1902,8 @@ class GoogleDriveSyncManager(
                 p = task.isPinned,
                 hp = task.isHeaderPinned,
                 imp = if (importedMode) false else task.isImported,
+                au = task.isAutoUpdating,
+                aus = task.autoUpdateSeriesId,
             )
         }
         return json.encodeToString(compact)
@@ -1924,6 +1928,8 @@ class GoogleDriveSyncManager(
                         isPinned = dto.p,
                         isHeaderPinned = dto.hp,
                         isImported = dto.imp || importedMode,
+                        isAutoUpdating = dto.au,
+                        autoUpdateSeriesId = dto.aus,
                     )
                 }
             } else {

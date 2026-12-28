@@ -74,6 +74,7 @@ import com.example.data.local.ScheduledAiResultEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.local.TaskEntity
 import com.example.data.remote.GitHubActivityManager
+import com.example.data.repository.RemainderrRepository
 import com.example.notifications.DailySummaryCoordinator
 import com.example.notifications.DailySummaryOutcome
 import com.example.notifications.ScheduledAiCoordinator
@@ -174,6 +175,12 @@ class RemainderrWidget : GlanceAppWidget() {
         val currentDeviceName = configStore.getDeviceName()
 
         val initial = withContext(Dispatchers.IO) {
+            runCatching {
+                RemainderrRepository(context, db).ensureAutoUpdatingTasksForDate(
+                    targetDate = today,
+                    shouldRefreshWidget = false,
+                )
+            }
             InitialWidgetSnapshot(
                 tasks = db.taskDao().getAllOnce(),
                 registrations = db.examRegistrationDao().getAllOnce(),
@@ -215,10 +222,16 @@ class RemainderrWidget : GlanceAppWidget() {
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
 
-            val headerTask = allTasks.firstOrNull { it.isHeaderPinned }
+            val headerTask = allTasks.firstOrNull { task ->
+                task.isHeaderPinned && (!task.isAutoUpdating || parseTaskLocalDate(task.date, zone) == today)
+            }
 
             val normalPinnedTasks = allTasks
-                .filter { it.isPinned && !it.isHeaderPinned }
+                .filter { task ->
+                    task.isPinned &&
+                        !task.isHeaderPinned &&
+                        (!task.isAutoUpdating || parseTaskLocalDate(task.date, zone) == today)
+                }
                 .sortedWith(
                     compareBy<TaskEntity>(
                         { it.completed },

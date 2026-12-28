@@ -70,6 +70,7 @@ import com.example.ui.navigation.DiaryRoute
 import com.example.ui.navigation.DocumentsRoute
 import com.example.ui.navigation.DriveSyncOptionsRoute
 import com.example.ui.navigation.EditDiaryEntryRoute
+import com.example.ui.navigation.EditTaskRoute
 import com.example.ui.navigation.EmailTrackingRoute
 import com.example.ui.navigation.ExamResultDetailRoute
 import com.example.ui.navigation.ExamStreamDetailRoute
@@ -108,6 +109,7 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.settings.WidgetCustomizeScreen
 import com.example.ui.tasks.AddTaskScreen
+import com.example.ui.tasks.EditTaskScreen
 import com.example.ui.tasks.TasksScreen
 import com.example.ui.tasks.TasksViewModel
 import com.example.ui.theme.RemainderrTheme
@@ -442,6 +444,7 @@ class MainActivity : ComponentActivity() {
                                     container.repository.refreshAppUsageWidget()
                                 }
                                 lifecycleScope.launch(Dispatchers.IO) {
+                                    runCatching { container.repository.ensureAutoUpdatingTasksForDate() }
                                     runCatching { container.repository.recordUsageFromDevice() }
                                     runCatching { ScheduledAiCoordinator.runDueRequestsIfNeeded(applicationContext) }
                                 }
@@ -580,14 +583,34 @@ class MainActivity : ComponentActivity() {
                                 TasksScreen(
                                     viewModel = tasksViewModel,
                                     onAddTaskClick = { navController.navigate(AddTaskRoute) },
+                                    onEditTaskClick = { taskId ->
+                                        navController.navigate(EditTaskRoute(taskId))
+                                    },
                                 )
                             }
                             composable<AddTaskRoute> {
                                 AddTaskScreen(
                                     onBack = { navController.popBackStack() },
-                                    onSave = { title, desc, date, startTime, endTime, isPinned, isHeaderPinned ->
-                                        tasksViewModel.saveTask(title, desc, date, startTime, endTime, isPinned, isHeaderPinned)
+                                    onSave = { title, desc, date, startTime, endTime, isPinned, isHeaderPinned, isAutoUpdating ->
+                                        tasksViewModel.saveTask(
+                                            title = title,
+                                            description = desc,
+                                            date = date,
+                                            startTime = startTime,
+                                            endTime = endTime,
+                                            isPinned = isPinned,
+                                            isHeaderPinned = isHeaderPinned,
+                                            isAutoUpdating = isAutoUpdating,
+                                        )
                                     },
+                                )
+                            }
+                            composable<EditTaskRoute> { entry ->
+                                val route = entry.toRoute<EditTaskRoute>()
+                                EditTaskScreen(
+                                    taskId = route.taskId,
+                                    viewModel = tasksViewModel,
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
 

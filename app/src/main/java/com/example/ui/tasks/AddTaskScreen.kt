@@ -24,16 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.FormatBold
-import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PushPin
@@ -46,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -72,18 +73,71 @@ import java.util.Locale
 @Composable
 fun AddTaskScreen(
     onBack: () -> Unit,
-    onSave: (title: String, description: String, date: LocalDate, startTime: LocalTime?, endTime: LocalTime?, isPinned: Boolean, isHeaderPinned: Boolean) -> Unit,
+    onSave: (
+        title: String,
+        description: String,
+        date: LocalDate,
+        startTime: LocalTime?,
+        endTime: LocalTime?,
+        isPinned: Boolean,
+        isHeaderPinned: Boolean,
+        isAutoUpdating: Boolean,
+    ) -> Unit,
+) {
+    TaskEditorForm(
+        screenTitle = stringResource(R.string.new_task_title),
+        initialTitle = "",
+        initialDescription = "",
+        initialDate = LocalDate.now(),
+        initialStartTime = null,
+        initialEndTime = null,
+        initialIsPinned = false,
+        initialIsHeaderPinned = false,
+        initialIsAutoUpdating = false,
+        onBack = onBack,
+        onDelete = null,
+        onSave = { title, description, date, startTime, endTime, isPinned, isHeaderPinned, isAutoUpdating ->
+            onSave(title, description, date, startTime, endTime, isPinned, isHeaderPinned, isAutoUpdating)
+            onBack()
+        },
+    )
+}
+
+@Composable
+internal fun TaskEditorForm(
+    screenTitle: String,
+    initialTitle: String,
+    initialDescription: String,
+    initialDate: LocalDate,
+    initialStartTime: LocalTime?,
+    initialEndTime: LocalTime?,
+    initialIsPinned: Boolean,
+    initialIsHeaderPinned: Boolean,
+    initialIsAutoUpdating: Boolean,
+    onBack: () -> Unit,
+    onDelete: (() -> Unit)?,
+    onSave: (
+        title: String,
+        description: String,
+        date: LocalDate,
+        startTime: LocalTime?,
+        endTime: LocalTime?,
+        isPinned: Boolean,
+        isHeaderPinned: Boolean,
+        isAutoUpdating: Boolean,
+    ) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
     val context = LocalContext.current
 
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(LocalDate.now()) }
-    var startTime by remember { mutableStateOf<LocalTime?>(null) }
-    var endTime by remember { mutableStateOf<LocalTime?>(null) }
-    var isPinned by remember { mutableStateOf(false) }
-    var isHeaderPinned by remember { mutableStateOf(false) }
+    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var description by remember(initialDescription) { mutableStateOf(initialDescription) }
+    var date by remember(initialDate) { mutableStateOf(initialDate) }
+    var startTime by remember(initialStartTime) { mutableStateOf(initialStartTime) }
+    var endTime by remember(initialEndTime) { mutableStateOf(initialEndTime) }
+    var isPinned by remember(initialIsPinned) { mutableStateOf(initialIsPinned) }
+    var isHeaderPinned by remember(initialIsHeaderPinned) { mutableStateOf(initialIsHeaderPinned) }
+    var isAutoUpdating by remember(initialIsAutoUpdating) { mutableStateOf(initialIsAutoUpdating) }
     var validationError by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val openDatePicker = {
@@ -119,8 +173,16 @@ fun AddTaskScreen(
                 validationError = "Invalid Time" to "End time must be after start time"
             }
             else -> {
-                onSave(title, description, date, startTime, endTime, isPinned, isHeaderPinned)
-                onBack()
+                onSave(
+                    title,
+                    description,
+                    date,
+                    startTime,
+                    endTime,
+                    isPinned,
+                    isHeaderPinned,
+                    isAutoUpdating,
+                )
             }
         }
     }
@@ -134,19 +196,16 @@ fun AddTaskScreen(
             .imePadding()
             .verticalScroll(rememberScrollState()),
     ) {
-        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 15.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("add_task_back"),
+                modifier = Modifier.testTag("task_form_back"),
             ) {
                 Icon(
                     imageVector = Icons.Filled.ChevronLeft,
@@ -156,26 +215,45 @@ fun AddTaskScreen(
                 )
             }
             Text(
-                text = stringResource(R.string.new_task_title),
+                text = screenTitle,
                 color = palette.title,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .testTag("save_task_button")
-                    .clickable(onClick = attemptSave),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = stringResource(R.string.action_save),
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (onDelete != null) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_task_screen_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = stringResource(R.string.action_delete),
+                            tint = palette.taskRed,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .testTag("save_task_button")
+                        .clickable(onClick = attemptSave),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = stringResource(R.string.action_save),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
 
@@ -283,149 +361,60 @@ fun AddTaskScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.Start,
             ) {
-                IconButton(
-                    onClick = { description = "${description}**bold**" },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(Icons.Filled.FormatBold, contentDescription = "Bold", tint = palette.subtext)
-                }
-                IconButton(
-                    onClick = { description = "${description}*italic*" },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(Icons.Filled.FormatItalic, contentDescription = "Italic", tint = palette.subtext)
-                }
-                IconButton(
-                    onClick = {
-                        description = description + if (description.isEmpty() || description.endsWith("\n")) "- " else "\n- "
-                    },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Bullet list", tint = palette.subtext)
-                }
                 IconButton(
                     onClick = {
                         description = description + if (description.isEmpty() || description.endsWith("\n")) "- [ ] " else "\n- [ ] "
                     },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(Icons.Filled.CheckBox, contentDescription = "Checkbox", tint = palette.accent)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(palette.card)
-                    .border(
-                        1.dp,
-                        if (isPinned) palette.accent.copy(alpha = 0.6f) else palette.border,
-                        RoundedCornerShape(15.dp),
-                    )
-                    .testTag("pin_task_toggle")
-                    .clickable { isPinned = !isPinned }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("task_add_checkbox_button"),
                 ) {
                     Icon(
-                        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = "Pin task",
-                        tint = if (isPinned) palette.accent else palette.subtext,
-                        modifier = Modifier.size(20.dp),
+                        imageVector = Icons.Filled.CheckBox,
+                        contentDescription = "Add checkbox",
+                        tint = palette.accent,
                     )
-                    Column {
-                        Text(
-                            text = "Pin Task",
-                            color = palette.title,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Show on widget every day & sync to Drive",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                        )
-                    }
                 }
-                Switch(
-                    checked = isPinned,
-                    onCheckedChange = { isPinned = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.accent,
-                        uncheckedThumbColor = palette.subtext,
-                        uncheckedTrackColor = palette.background,
-                    ),
-                )
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            TaskToggleCard(
+                checked = isAutoUpdating,
+                onCheckedChange = { isAutoUpdating = it },
+                icon = Icons.Filled.Repeat,
+                iconContentDescription = stringResource(R.string.task_auto_update_label),
+                title = stringResource(R.string.task_auto_update_label),
+                subtitle = "Creates a new task each day. Widget shows only today's task.",
+                activeColor = palette.accent,
+                testTag = "auto_update_task_toggle",
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(palette.card)
-                    .border(
-                        1.dp,
-                        if (isHeaderPinned) palette.taskGreen.copy(alpha = 0.65f) else palette.border,
-                        RoundedCornerShape(15.dp),
-                    )
-                    .testTag("header_pin_task_toggle")
-                    .clickable { isHeaderPinned = !isHeaderPinned }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isHeaderPinned) Icons.Filled.Flag else Icons.Outlined.Flag,
-                        contentDescription = "Widget header label",
-                        tint = if (isHeaderPinned) palette.taskGreen else palette.subtext,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column {
-                        Text(
-                            text = "Widget Header (Green Label)",
-                            color = palette.title,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Only one task can appear in the widget header pill",
-                            color = palette.subtext,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-                Switch(
-                    checked = isHeaderPinned,
-                    onCheckedChange = { isHeaderPinned = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = palette.taskGreen,
-                        uncheckedThumbColor = palette.subtext,
-                        uncheckedTrackColor = palette.background,
-                    ),
-                )
-            }
+            TaskToggleCard(
+                checked = isPinned,
+                onCheckedChange = { isPinned = it },
+                icon = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                iconContentDescription = "Pin task",
+                title = "Pin Task",
+                subtitle = "Show on widget every day & sync to Drive",
+                activeColor = palette.accent,
+                testTag = "pin_task_toggle",
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            TaskToggleCard(
+                checked = isHeaderPinned,
+                onCheckedChange = { isHeaderPinned = it },
+                icon = if (isHeaderPinned) Icons.Filled.Flag else Icons.Outlined.Flag,
+                iconContentDescription = stringResource(R.string.task_high_priority_label),
+                title = stringResource(R.string.task_high_priority_label),
+                subtitle = "Only one task can appear in the widget header pill",
+                activeColor = palette.taskGreen,
+                testTag = "header_pin_task_toggle",
+            )
 
             Spacer(modifier = Modifier.height(32.dp))
         }
@@ -442,6 +431,75 @@ fun AddTaskScreen(
                     Text("OK", color = palette.accent, fontWeight = FontWeight.Bold)
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun TaskToggleCard(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: ImageVector,
+    iconContentDescription: String,
+    title: String,
+    subtitle: String,
+    activeColor: Color,
+    testTag: String,
+) {
+    val palette = RemainderrTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(palette.card)
+            .border(
+                1.dp,
+                if (checked) activeColor.copy(alpha = 0.65f) else palette.border,
+                RoundedCornerShape(15.dp),
+            )
+            .testTag(testTag)
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = iconContentDescription,
+                tint = if (checked) activeColor else palette.subtext,
+                modifier = Modifier.size(20.dp),
+            )
+            Column {
+                Text(
+                    text = title,
+                    color = palette.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = subtitle,
+                    color = palette.subtext,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = activeColor,
+                uncheckedThumbColor = palette.subtext,
+                uncheckedTrackColor = palette.background,
+            ),
         )
     }
 }
@@ -485,7 +543,7 @@ private fun TimeSelectorBox(
                 .background(palette.card)
                 .border(1.dp, palette.border, RoundedCornerShape(15.dp))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -501,6 +559,7 @@ private fun TimeSelectorBox(
                     contentDescription = "Clear $label",
                     tint = palette.subtext,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(18.dp)
                         .clickable(onClick = onClear),
                 )

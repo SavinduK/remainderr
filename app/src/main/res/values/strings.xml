@@ -27,6 +27,9 @@
     <string name="delete_task_title">Delete Task</string>
     <string name="delete_task_subtitle">Remove this task permanently?</string>
     <string name="new_task_title">New Task</string>
+    <string name="edit_task_title">Edit Task</string>
+    <string name="task_high_priority_label">High Priority</string>
+    <string name="task_auto_update_label">Auto-Update Daily</string>
     <string name="import_schedule_title">Import Schedule</string>
     <string name="all_day">All day</string>
 

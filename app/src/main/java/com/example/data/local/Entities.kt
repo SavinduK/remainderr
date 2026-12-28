@@ -18,6 +18,8 @@ data class TaskEntity(
     val isPinned: Boolean = false,
     val isHeaderPinned: Boolean = false,
     val isImported: Boolean = false,
+    val isAutoUpdating: Boolean = false,
+    val autoUpdateSeriesId: String = "",
 )
 
 @Serializable

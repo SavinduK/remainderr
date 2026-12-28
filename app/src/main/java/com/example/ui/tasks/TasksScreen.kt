@@ -1,7 +1,5 @@
 package com.example.ui.tasks
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -33,32 +31,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.FormatBold
-import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.EventAvailable
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,11 +54,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,12 +91,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.TaskEntity
 import com.example.ui.notes.MarkdownBlockContent
-import com.example.ui.notes.MarkdownEditorVisualTransformation
 import com.example.ui.notes.parseMarkdownInlineAnnotatedString
 import com.example.ui.theme.RemainderrTheme
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -122,6 +104,7 @@ import java.util.Locale
 fun TasksScreen(
     viewModel: TasksViewModel,
     onAddTaskClick: () -> Unit,
+    onEditTaskClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -132,7 +115,6 @@ fun TasksScreen(
 
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var showEraseAllDialog by rememberSaveable { mutableStateOf(false) }
-    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     val jsonPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -532,7 +514,7 @@ fun TasksScreen(
                                     viewModel.toggleTaskCheckboxLine(task, lineIdx)
                                 },
                                 onTogglePin = { viewModel.togglePin(task) },
-                                onEdit = { editingTask = task },
+                                onEdit = { onEditTaskClick(task.id) },
                                 onDelete = { viewModel.requestDelete(task.id) },
                             )
                         }
@@ -540,27 +522,6 @@ fun TasksScreen(
                 }
             }
         }
-    }
-
-    editingTask?.let { target ->
-        EditTaskDialog(
-            task = target,
-            zone = zone,
-            onDismiss = { editingTask = null },
-            onSave = { title, description, date, startTime, endTime, isPinned, isHeaderPinned ->
-                viewModel.updateTask(
-                    existing = target,
-                    title = title,
-                    description = description,
-                    date = date,
-                    startTime = startTime,
-                    endTime = endTime,
-                    isPinned = isPinned,
-                    isHeaderPinned = isHeaderPinned,
-                )
-                editingTask = null
-            },
-        )
     }
 
     if (state.deleteTargetId != null) {
@@ -876,6 +837,14 @@ private fun TaskRow(
                         .weight(1f, fill = false)
                         .alpha(if (task.completed) 0.4f else 1f),
                 )
+                if (task.isAutoUpdating) {
+                    Icon(
+                        imageVector = Icons.Filled.Repeat,
+                        contentDescription = stringResource(R.string.task_auto_update_label),
+                        tint = palette.taskBlue,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 if (task.isHeaderPinned) {
                     Box(
                         modifier = Modifier
@@ -884,7 +853,7 @@ private fun TaskRow(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = "Header",
+                            text = stringResource(R.string.task_high_priority_label),
                             color = palette.taskGreen,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -963,399 +932,6 @@ private fun TaskRow(
     }
 }
 
-@Composable
-private fun EditTaskDialog(
-    task: TaskEntity,
-    zone: ZoneId,
-    onDismiss: () -> Unit,
-    onSave: (
-        title: String,
-        description: String,
-        date: LocalDate,
-        startTime: LocalTime?,
-        endTime: LocalTime?,
-        isPinned: Boolean,
-        isHeaderPinned: Boolean,
-    ) -> Unit,
-) {
-    val palette = RemainderrTheme.palette
-    val context = LocalContext.current
-
-    var title by remember(task.id) { mutableStateOf(task.title) }
-    var description by remember(task.id) { mutableStateOf(task.description) }
-    var date by remember(task.id) {
-        mutableStateOf(parseTaskLocalDate(task.date, zone) ?: LocalDate.now(zone))
-    }
-    var startTime by remember(task.id) {
-        mutableStateOf(parseTaskLocalTime(task.startTime, zone))
-    }
-    var endTime by remember(task.id) {
-        mutableStateOf(parseTaskLocalTime(task.endTime, zone))
-    }
-    var isPinned by remember(task.id) { mutableStateOf(task.isPinned) }
-    var isHeaderPinned by remember(task.id) { mutableStateOf(task.isHeaderPinned) }
-    var validationMessage by remember { mutableStateOf<String?>(null) }
-
-    val openDatePicker = {
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                date = LocalDate.of(year, month + 1, dayOfMonth)
-            },
-            date.year,
-            date.monthValue - 1,
-            date.dayOfMonth,
-        ).show()
-    }
-
-    val openTimePicker: (Boolean) -> Unit = { isStart ->
-        val initial = if (isStart) startTime ?: LocalTime.now(zone) else endTime ?: LocalTime.now(zone)
-        TimePickerDialog(
-            context,
-            { _, hourOfDay, minute ->
-                val picked = LocalTime.of(hourOfDay, minute)
-                if (isStart) startTime = picked else endTime = picked
-            },
-            initial.hour,
-            initial.minute,
-            false,
-        ).show()
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.card,
-        title = {
-            Text(
-                text = "Edit Task",
-                color = palette.title,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 19.sp,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val editMarkdownTransform = remember(palette.title, palette.subtext, palette.accent) {
-                    MarkdownEditorVisualTransformation(
-                        textColor = palette.title,
-                        accentColor = palette.accent,
-                        checkedColor = palette.subtext.copy(alpha = 0.6f),
-                        useGlyphForCheckboxes = true,
-                    )
-                }
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = {
-                        title = it
-                        validationMessage = null
-                    },
-                    label = { Text("Title") },
-                    singleLine = true,
-                    visualTransformation = editMarkdownTransform,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.border,
-                        focusedTextColor = palette.title,
-                        unfocusedTextColor = palette.title,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_task_title_input"),
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.background)
-                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .clickable(onClick = openDatePicker)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)),
-                        color = palette.title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.CalendarToday,
-                        contentDescription = "Change date",
-                        tint = palette.accent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EditTimeBox(
-                        label = "Start",
-                        time = startTime,
-                        onClick = { openTimePicker(true) },
-                        onClear = { startTime = null },
-                        modifier = Modifier.weight(1f),
-                    )
-                    EditTimeBox(
-                        label = "End",
-                        time = endTime,
-                        onClick = { openTimePicker(false) },
-                        onClear = { endTime = null },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description") },
-                    minLines = 2,
-                    maxLines = 5,
-                    visualTransformation = editMarkdownTransform,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.border,
-                        focusedTextColor = palette.title,
-                        unfocusedTextColor = palette.title,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    IconButton(
-                        onClick = { description = "${description}**bold**" },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(Icons.Filled.FormatBold, contentDescription = "Bold", tint = palette.subtext, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = { description = "${description}*italic*" },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(Icons.Filled.FormatItalic, contentDescription = "Italic", tint = palette.subtext, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = {
-                            description = description + if (description.isEmpty() || description.endsWith("\n")) "- " else "\n- "
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Bullet list", tint = palette.subtext, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = {
-                            description = description + if (description.isEmpty() || description.endsWith("\n")) "- [ ] " else "\n- [ ] "
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(Icons.Filled.CheckBox, contentDescription = "Checkbox", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                // Normal Pin Toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.background)
-                        .border(
-                            1.dp,
-                            if (isPinned) palette.accent.copy(alpha = 0.6f) else palette.border,
-                            RoundedCornerShape(12.dp),
-                        )
-                        .clickable { isPinned = !isPinned }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("edit_task_pin_toggle"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = "Pin task",
-                            tint = if (isPinned) palette.accent else palette.subtext,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "Pin Task",
-                                color = palette.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Show above daily tasks on widget",
-                                color = palette.subtext,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = isPinned,
-                        onCheckedChange = { isPinned = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = palette.accent,
-                        ),
-                    )
-                }
-
-                // Single-task Widget Header Green Label Toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.background)
-                        .border(
-                            1.dp,
-                            if (isHeaderPinned) palette.taskGreen.copy(alpha = 0.7f) else palette.border,
-                            RoundedCornerShape(12.dp),
-                        )
-                        .clickable { isHeaderPinned = !isHeaderPinned }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("edit_task_header_pin_toggle"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isHeaderPinned) Icons.Filled.Flag else Icons.Outlined.Flag,
-                            contentDescription = "Show on widget header green label",
-                            tint = if (isHeaderPinned) palette.taskGreen else palette.subtext,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column {
-                            Text(
-                                text = "Widget Header (Green Label)",
-                                color = palette.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Only one task can be shown on header at once",
-                                color = palette.subtext,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = isHeaderPinned,
-                        onCheckedChange = { isHeaderPinned = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = palette.taskGreen,
-                        ),
-                    )
-                }
-
-                validationMessage?.let { err ->
-                    Text(
-                        text = err,
-                        color = palette.taskRed,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel), color = palette.subtext, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    when {
-                        title.isBlank() -> validationMessage = "Please enter a title."
-                        startTime != null && endTime != null && !endTime!!.isAfter(startTime) -> {
-                            validationMessage = "End time must be after start time."
-                        }
-                        else -> {
-                            onSave(title, description, date, startTime, endTime, isPinned, isHeaderPinned)
-                        }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                modifier = Modifier.testTag("save_edited_task_button"),
-            ) {
-                Text(stringResource(R.string.action_save), color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-    )
-}
-
-@Composable
-private fun EditTimeBox(
-    label: String,
-    time: LocalTime?,
-    onClick: () -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = RemainderrTheme.palette
-    val text = time?.format(DateTimeFormatter.ofPattern("hh:mm a", Locale.US)) ?: label
-    Row(
-        modifier = modifier
-            .defaultMinSize(minHeight = 46.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.background)
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = text,
-            color = if (time != null) palette.title else palette.subtext,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-        if (time != null) {
-            Icon(
-                imageVector = Icons.Filled.Cancel,
-                contentDescription = "Clear $label",
-                tint = palette.subtext,
-                modifier = Modifier
-                    .size(16.dp)
-                    .clickable(onClick = onClear),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.Schedule,
-                contentDescription = label,
-                tint = palette.accent,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
 private fun generateMonthGrid(month: YearMonth): List<LocalDate> {
     val firstDayOfMonth = month.atDay(1)
     // DayOfWeek: MONDAY=1..SUNDAY=7 -> convert so SUNDAY=0, MONDAY=1..SATURDAY=6
@@ -1367,11 +943,6 @@ private fun generateMonthGrid(month: YearMonth): List<LocalDate> {
 private fun parseTaskLocalDate(iso: String, zone: ZoneId): LocalDate? {
     return runCatching { Instant.parse(iso).atZone(zone).toLocalDate() }.getOrNull()
         ?: runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
-}
-
-private fun parseTaskLocalTime(iso: String?, zone: ZoneId): LocalTime? {
-    if (iso.isNullOrBlank()) return null
-    return runCatching { Instant.parse(iso).atZone(zone).toLocalTime() }.getOrNull()
 }
 
 private fun formatTaskTime(iso: String?): String? {

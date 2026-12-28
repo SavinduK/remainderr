@@ -44,7 +44,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 class RemainderrRepository(
@@ -66,19 +68,27 @@ class RemainderrRepository(
     suspend fun getTasksOnce(): List<TaskEntity> = db.taskDao().getAllOnce()
 
     suspend fun addTask(task: TaskEntity) {
-        if (task.isHeaderPinned) {
-            val prevHeaders = db.taskDao().getAllOnce().filter { it.isHeaderPinned && !it.isPinned && it.id != task.id }
+        val normalized = if (task.isAutoUpdating && task.autoUpdateSeriesId.isBlank()) {
+            task.copy(autoUpdateSeriesId = task.id)
+        } else {
+            task
+        }
+        if (normalized.isHeaderPinned) {
+            val prevHeaders = db.taskDao().getAllOnce().filter { it.isHeaderPinned && !it.isPinned && it.id != normalized.id }
             db.withTransaction {
                 db.taskDao().clearAllHeaderPinned()
-                db.taskDao().insert(task)
+                db.taskDao().insert(normalized)
             }
             prevHeaders.forEach { tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, it.id) }
         } else {
-            db.taskDao().insert(task)
+            db.taskDao().insert(normalized)
         }
-        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, task.id)
-        if (task.isPinned || task.isHeaderPinned) {
-            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, normalized.id)
+        if (normalized.isPinned || normalized.isHeaderPinned) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, normalized.id)
+        }
+        if (normalized.isAutoUpdating) {
+            ensureAutoUpdatingTasksForDate(shouldRefreshWidget = false)
         }
         refreshWidget()
     }
@@ -86,23 +96,144 @@ class RemainderrRepository(
     suspend fun updateTask(task: TaskEntity) {
         val allBefore = db.taskDao().getAllOnce()
         val prev = allBefore.firstOrNull { it.id == task.id }
-        if (task.isHeaderPinned) {
-            val prevHeaders = allBefore.filter { it.isHeaderPinned && !it.isPinned && it.id != task.id }
+        val seriesKey = task.autoUpdateSeriesId.ifBlank { prev?.autoUpdateSeriesId.orEmpty() }.ifBlank { task.id }
+        val normalized = when {
+            task.isAutoUpdating -> task.copy(autoUpdateSeriesId = seriesKey)
+            prev?.isAutoUpdating == true -> task.copy(isAutoUpdating = false, autoUpdateSeriesId = seriesKey)
+            else -> task
+        }
+        if (normalized.isHeaderPinned) {
+            val prevHeaders = allBefore.filter { it.isHeaderPinned && !it.isPinned && it.id != normalized.id }
             db.withTransaction {
                 db.taskDao().clearAllHeaderPinned()
-                db.taskDao().insert(task)
+                db.taskDao().insert(normalized)
+                if (!normalized.isAutoUpdating && prev?.isAutoUpdating == true) {
+                    db.taskDao().updateAutoUpdatingForSeries(seriesKey, false)
+                }
             }
             prevHeaders.forEach { tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, it.id) }
         } else {
-            db.taskDao().insert(task)
+            db.withTransaction {
+                db.taskDao().insert(normalized)
+                if (!normalized.isAutoUpdating && prev?.isAutoUpdating == true) {
+                    db.taskDao().updateAutoUpdatingForSeries(seriesKey, false)
+                }
+            }
         }
-        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, task.id)
-        if (task.isPinned || task.isHeaderPinned) {
-            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS, normalized.id)
+        if (normalized.isPinned || normalized.isHeaderPinned) {
+            tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, normalized.id)
         } else if (prev != null && (prev.isPinned || prev.isHeaderPinned)) {
-            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, task.id)
+            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, normalized.id)
+        }
+        if (normalized.isAutoUpdating) {
+            ensureAutoUpdatingTasksForDate(shouldRefreshWidget = false)
         }
         refreshWidget()
+    }
+
+    suspend fun ensureAutoUpdatingTasksForDate(
+        targetDate: LocalDate = LocalDate.now(),
+        shouldRefreshWidget: Boolean = true,
+    ): Int = withContext(Dispatchers.IO) {
+        val zone = ZoneId.systemDefault()
+        val allTasks = db.taskDao().getAllOnce()
+        val autoTasks = allTasks.filter { it.isAutoUpdating }
+        if (autoTasks.isEmpty()) return@withContext 0
+
+        val existingIds = allTasks.mapTo(mutableSetOf()) { it.id }
+        val activeDeletions = tombstoneStore.activeDeletedMap(
+            tombstoneStore.getSnapshot(),
+            SyncTombstoneStore.BUCKET_TASKS,
+        )
+        val checkboxResetRegex = Regex("^(\\s*-\\s*)\\[[xX]\\]", RegexOption.MULTILINE)
+        val groupedBySeries = autoTasks.groupBy { it.autoUpdateSeriesId.ifBlank { it.id } }
+
+        val toInsert = mutableListOf<TaskEntity>()
+        val headerClearIds = mutableListOf<String>()
+        val targetDateIso = targetDate.atStartOfDay(zone).toInstant().toString()
+        val createdNowIso = Instant.now().toString()
+
+        for ((seriesKey, seriesTasks) in groupedBySeries) {
+            val hasTodayTask = seriesTasks.any { task ->
+                parseTaskDate(task.date, zone) == targetDate
+            }
+            if (hasTodayTask) continue
+
+            val template = seriesTasks
+                .mapNotNull { task ->
+                    val taskDate = parseTaskDate(task.date, zone) ?: return@mapNotNull null
+                    if (taskDate.isBefore(targetDate)) task to taskDate else null
+                }
+                .maxWithOrNull(compareBy({ it.second }, { it.first.createdDate.orEmpty() }))
+                ?.first
+                ?: continue
+
+            val newId = "auto_${seriesKey}_$targetDate"
+            if (newId in existingIds || newId in activeDeletions) continue
+
+            val shiftedStart = template.startTime?.let { iso ->
+                runCatching {
+                    val time = Instant.parse(iso).atZone(zone).toLocalTime()
+                    targetDate.atTime(time).atZone(zone).toInstant().toString()
+                }.getOrNull()
+            }
+            val shiftedEnd = template.endTime?.let { iso ->
+                runCatching {
+                    val time = Instant.parse(iso).atZone(zone).toLocalTime()
+                    targetDate.atTime(time).atZone(zone).toInstant().toString()
+                }.getOrNull()
+            }
+            val resetDescription = checkboxResetRegex.replace(template.description, "$1[ ]")
+            val shouldTransferHeader = template.isHeaderPinned &&
+                allTasks.none { it.isHeaderPinned && it.id != template.id }
+
+            if (shouldTransferHeader) {
+                headerClearIds.add(template.id)
+            }
+
+            toInsert.add(
+                TaskEntity(
+                    id = newId,
+                    title = template.title,
+                    description = resetDescription,
+                    completed = false,
+                    date = targetDateIso,
+                    startTime = shiftedStart,
+                    endTime = shiftedEnd,
+                    createdDate = createdNowIso,
+                    isPinned = template.isPinned,
+                    isHeaderPinned = shouldTransferHeader,
+                    isImported = false,
+                    isAutoUpdating = true,
+                    autoUpdateSeriesId = seriesKey,
+                ),
+            )
+            existingIds.add(newId)
+        }
+
+        if (toInsert.isNotEmpty()) {
+            db.withTransaction {
+                headerClearIds.forEach { oldId ->
+                    db.taskDao().updateHeaderPinned(oldId, false)
+                }
+                db.taskDao().insertAll(toInsert)
+            }
+            tombstoneStore.recordRevivals(SyncTombstoneStore.BUCKET_TASKS, toInsert.map { it.id })
+            val pinnedIds = toInsert.filter { it.isPinned || it.isHeaderPinned }.map { it.id }
+            if (pinnedIds.isNotEmpty()) {
+                tombstoneStore.recordRevivals(SyncTombstoneStore.BUCKET_TASKS_UNPINNED, pinnedIds)
+            }
+            if (shouldRefreshWidget) {
+                refreshWidget()
+            }
+        }
+        toInsert.size
+    }
+
+    private fun parseTaskDate(iso: String, zone: ZoneId): LocalDate? {
+        return runCatching { Instant.parse(iso).atZone(zone).toLocalDate() }.getOrNull()
+            ?: runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
     }
 
     suspend fun addTasks(tasks: List<TaskEntity>) {

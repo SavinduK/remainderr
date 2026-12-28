@@ -32,6 +32,12 @@ interface TaskDao {
     @Query("UPDATE tasks SET isHeaderPinned = :isHeaderPinned WHERE id = :id")
     suspend fun updateHeaderPinned(id: String, isHeaderPinned: Boolean)
 
+    @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): TaskEntity?
+
+    @Query("UPDATE tasks SET isAutoUpdating = :isAutoUpdating WHERE autoUpdateSeriesId = :seriesId OR id = :seriesId")
+    suspend fun updateAutoUpdatingForSeries(seriesId: String, isAutoUpdating: Boolean)
+
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteById(id: String)
 

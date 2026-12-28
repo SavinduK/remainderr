@@ -82,6 +82,16 @@ class TasksViewModel(
         initialValue = TasksUiState(),
     )
 
+    init {
+        ensureAutoUpdatingTasksForToday()
+    }
+
+    fun ensureAutoUpdatingTasksForToday() {
+        viewModelScope.launch {
+            runCatching { repository.ensureAutoUpdatingTasksForDate() }
+        }
+    }
+
     fun selectDate(date: LocalDate) {
         selectedDate.value = date
         if (YearMonth.from(date) != viewMonth.value) {
@@ -139,6 +149,12 @@ class TasksViewModel(
         }
     }
 
+    fun deleteTaskById(id: String) {
+        viewModelScope.launch {
+            repository.deleteTask(id)
+        }
+    }
+
     fun saveTask(
         title: String,
         description: String,
@@ -147,14 +163,16 @@ class TasksViewModel(
         endTime: LocalTime?,
         isPinned: Boolean = false,
         isHeaderPinned: Boolean = false,
+        isAutoUpdating: Boolean = false,
     ) {
         val zone = ZoneId.systemDefault()
         val dateIso = date.atStartOfDay(zone).toInstant().toString()
         val startIso = startTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
         val endIso = endTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
+        val taskId = System.currentTimeMillis().toString()
 
         val task = TaskEntity(
-            id = System.currentTimeMillis().toString(),
+            id = taskId,
             title = title.trim(),
             description = description.trim(),
             completed = false,
@@ -164,6 +182,8 @@ class TasksViewModel(
             createdDate = Instant.now().toString(),
             isPinned = isPinned,
             isHeaderPinned = isHeaderPinned,
+            isAutoUpdating = isAutoUpdating,
+            autoUpdateSeriesId = if (isAutoUpdating) taskId else "",
         )
         viewModelScope.launch {
             repository.addTask(task)
@@ -179,11 +199,17 @@ class TasksViewModel(
         endTime: LocalTime?,
         isPinned: Boolean,
         isHeaderPinned: Boolean,
+        isAutoUpdating: Boolean,
     ) {
         val zone = ZoneId.systemDefault()
         val dateIso = date.atStartOfDay(zone).toInstant().toString()
         val startIso = startTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
         val endIso = endTime?.let { date.atTime(it).atZone(zone).toInstant().toString() }
+        val seriesId = if (isAutoUpdating) {
+            existing.autoUpdateSeriesId.ifBlank { existing.id }
+        } else {
+            existing.autoUpdateSeriesId
+        }
 
         val updated = existing.copy(
             title = title.trim(),
@@ -193,6 +219,8 @@ class TasksViewModel(
             endTime = endIso,
             isPinned = isPinned,
             isHeaderPinned = isHeaderPinned,
+            isAutoUpdating = isAutoUpdating,
+            autoUpdateSeriesId = seriesId,
         )
         viewModelScope.launch {
             repository.updateTask(updated)

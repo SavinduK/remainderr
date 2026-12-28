@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable object TasksRoute
 @Serializable object AddTaskRoute
+@Serializable data class EditTaskRoute(val taskId: String)
 
 @Serializable object DiaryRoute
 @Serializable object AddDiaryEntryRoute
