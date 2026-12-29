@@ -261,7 +261,11 @@ class RemainderrWidget : GlanceAppWidget() {
                 .take(8)
 
             val latestEmailSummaries = emailSummaries
-                .sortedByDescending { maxOf(it.batchEndMillis, it.createdAt) }
+                .sortedWith(
+                    compareByDescending<EmailBatchSummaryEntity> { emailSummarySortDate(it, zone) }
+                        .thenByDescending { it.batchEndMillis }
+                        .thenByDescending { it.createdAt },
+                )
                 .take(8)
 
             val latestScheduledResults = scheduledResults
@@ -1636,6 +1640,19 @@ class RemainderrWidget : GlanceAppWidget() {
             summary.windowStartMillis.takeIf { it > 0L } ?: summary.createdAt,
         ).atZone(zone).toLocalDate()
         return date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
+    }
+
+    private fun emailSummarySortDate(
+        summary: EmailBatchSummaryEntity,
+        zone: ZoneId,
+    ): LocalDate {
+        if (summary.id.startsWith("email_day_")) {
+            val parsed = runCatching { LocalDate.parse(summary.id.removePrefix("email_day_")) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return Instant.ofEpochMilli(
+            summary.batchEndMillis.takeIf { it > 0L } ?: summary.createdAt,
+        ).atZone(zone).toLocalDate()
     }
 
     private fun formatWidgetEmailDate(
