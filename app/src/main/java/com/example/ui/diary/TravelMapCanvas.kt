@@ -53,6 +53,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ErrorResult
@@ -80,8 +83,12 @@ import coil.request.SuccessResult
 import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -123,26 +130,116 @@ data class TravelMapMarker(
     val thumbnailPath: String? = null,
 )
 
+private enum class TileProvider(
+    val id: String,
+    val maxZoom: Int,
+    val isOsm: Boolean,
+    val isHot: Boolean = false,
+) {
+    ESRI_STREET("esri_street", maxZoom = 19, isOsm = false),
+    ESRI_DARK_GRAY("esri_dark_gray", maxZoom = 16, isOsm = false),
+    OSM("osm", maxZoom = 19, isOsm = true),
+    OSM_HOT("osm_hot", maxZoom = 19, isOsm = true, isHot = true),
+    ;
+
+    fun baseUrl(z: Int, x: Int, y: Int): String = when (this) {
+        ESRI_STREET ->
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
+        ESRI_DARK_GRAY ->
+            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x"
+        OSM ->
+            "https://tile.openstreetmap.org/$z/$x/$y.png"
+        OSM_HOT ->
+            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png"
+    }
+
+    fun overlayUrl(z: Int, x: Int, y: Int): String? = when (this) {
+        ESRI_DARK_GRAY ->
+            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/$z/$y/$x"
+        else -> null
+    }
+}
+
+private data class TileEntry(
+    val bitmap: Bitmap,
+    val source: TileProvider,
+    val fetchedZoom: Int,
+    val fetchedX: Int,
+    val fetchedY: Int,
+    val overlayBitmap: Bitmap? = null,
+)
+
+// Invert lightness and rotate hue 180 degrees with softened contrast so OSM stays readable in dark mode.
+private val OsmDarkColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            0.4879f, -1.2155f, -0.1224f, 0f, 235f,
+            -0.3621f, -0.3655f, -0.1224f, 0f, 235f,
+            -0.3621f, -1.2155f, 0.7276f, 0f, 235f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
 private object SlippyTileCache {
     private const val TAG = "TravelMap"
-    private const val MAX_MEM_TILES = 160
+    private const val MAX_MEM_TILES = 220
+    private const val MAX_MEM_ENTRIES = 160
     private const val PROVIDER_TIMEOUT_MS = 6_000L
-    private const val USER_AGENT = "RemainderrAndroid/1.0 (travel-journal-map)"
+    private const val CACHE_PREFS_NAME = "travel_map_prefs"
+    private const val KEY_CACHE_VERSION = "tile_cache_version"
+    private const val CURRENT_CACHE_VERSION = 2
 
-    private val memoryCache = LruCache<String, Bitmap>(MAX_MEM_TILES)
+    private val bitmapCache = LruCache<String, Bitmap>(MAX_MEM_TILES)
+    private val entryCache = LruCache<String, TileEntry>(MAX_MEM_ENTRIES)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private val hostBackoffUntil = ConcurrentHashMap<String, Long>()
     private val semaphore = Semaphore(6)
+    private val cacheClearMutex = Mutex()
+
+    @Volatile
+    private var cacheVersionChecked = false
 
     @Volatile
     var lastErrorReason: String? = null
         private set
 
-    fun getMemory(key: String): Bitmap? = memoryCache.get(key)
+    fun getEntry(key: String): TileEntry? = entryCache.get(key)
 
     fun resetBackoff() {
         hostBackoffUntil.clear()
         lastErrorReason = null
+    }
+
+    /**
+     * Clears old tile memory and disk caches once after upgrading off CARTO,
+     * without touching diary entries, saved places, or photo files.
+     */
+    @OptIn(ExperimentalCoilApi::class)
+    suspend fun ensureCacheCleared(context: Context): Boolean {
+        if (cacheVersionChecked) return false
+        return cacheClearMutex.withLock {
+            if (cacheVersionChecked) return@withLock false
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences(CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+            val savedVersion = prefs.getInt(KEY_CACHE_VERSION, 0)
+            if (savedVersion < CURRENT_CACHE_VERSION) {
+                withContext(Dispatchers.IO) {
+                    bitmapCache.evictAll()
+                    entryCache.evictAll()
+                    hostBackoffUntil.clear()
+                    lastErrorReason = null
+                    runCatching { appCtx.imageLoader.memoryCache?.clear() }
+                    runCatching { appCtx.imageLoader.diskCache?.clear() }
+                    prefs.edit().putInt(KEY_CACHE_VERSION, CURRENT_CACHE_VERSION).apply()
+                }
+                cacheVersionChecked = true
+                true
+            } else {
+                cacheVersionChecked = true
+                false
+            }
+        }
     }
 
     suspend fun loadTile(
@@ -151,107 +248,137 @@ private object SlippyTileCache {
         z: Int,
         x: Int,
         y: Int,
-    ): Bitmap? {
-        val key = "${style}_${z}_${x}_${y}"
-        memoryCache.get(key)?.let { return it }
+    ): TileEntry? {
+        val entryKey = "${style}_${z}_${x}_${y}"
+        entryCache.get(entryKey)?.let { return it }
 
-        val existing = inFlight[key]
+        val providers = if (style == "dark") {
+            listOf(TileProvider.ESRI_DARK_GRAY, TileProvider.OSM, TileProvider.OSM_HOT)
+        } else {
+            listOf(TileProvider.ESRI_STREET, TileProvider.OSM, TileProvider.OSM_HOT)
+        }
+
+        val now = System.currentTimeMillis()
+        val orderedProviders = providers.filter { provider ->
+            val host = runCatching { URL(provider.baseUrl(0, 0, 0)).host }.getOrDefault(provider.id)
+            (hostBackoffUntil[host] ?: 0L) <= now
+        }.ifEmpty { providers }
+
+        for (provider in orderedProviders) {
+            val fetchZ = z.coerceAtMost(provider.maxZoom)
+            val shift = (z - fetchZ).coerceAtLeast(0)
+            val fetchX = x shr shift
+            val fetchY = y shr shift
+            val baseKey = "${provider.id}_${fetchZ}_${fetchX}_${fetchY}"
+            val baseUrl = provider.baseUrl(fetchZ, fetchX, fetchY)
+            val overlayUrl = provider.overlayUrl(fetchZ, fetchX, fetchY)
+            val overlayKey = if (overlayUrl != null) "${provider.id}_ref_${fetchZ}_${fetchX}_${fetchY}" else null
+
+            val (baseBmp, overlayBmp) = if (overlayUrl != null && overlayKey != null) {
+                coroutineScope {
+                    val baseDeferred = async { fetchBitmap(context, baseKey, baseUrl) }
+                    val overlayDeferred = async { fetchBitmap(context, overlayKey, overlayUrl) }
+                    baseDeferred.await() to overlayDeferred.await()
+                }
+            } else {
+                fetchBitmap(context, baseKey, baseUrl) to null
+            }
+
+            if (baseBmp != null) {
+                val entry = TileEntry(
+                    bitmap = baseBmp,
+                    source = provider,
+                    fetchedZoom = fetchZ,
+                    fetchedX = fetchX,
+                    fetchedY = fetchY,
+                    overlayBitmap = overlayBmp,
+                )
+                entryCache.put(entryKey, entry)
+                lastErrorReason = null
+                return entry
+            }
+        }
+        return null
+    }
+
+    private suspend fun fetchBitmap(
+        context: Context,
+        cacheKey: String,
+        tileUrl: String,
+    ): Bitmap? {
+        bitmapCache.get(cacheKey)?.let { return it }
+
+        val existing = inFlight[cacheKey]
         if (existing != null) return existing.await()
 
         val deferred = CompletableDeferred<Bitmap?>()
-        val winner = inFlight.putIfAbsent(key, deferred)
+        val winner = inFlight.putIfAbsent(cacheKey, deferred)
         if (winner != null) return winner.await()
 
         return try {
             val result = withContext(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val sub = arrayOf("a", "b", "c", "d")[abs(x + y + z) % 4]
-                    val urls = if (style == "dark") {
-                        listOf(
-                            "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png",
-                            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
-                            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x",
-                            "https://tile.openstreetmap.org/$z/$x/$y.png",
-                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
-                        )
-                    } else {
-                        listOf(
-                            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
-                            "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                            "https://tile.openstreetmap.org/$z/$x/$y.png",
-                            "https://a.tile.openstreetmap.fr/hot/$z/$x/$y.png",
-                        )
+                    val host = runCatching { URL(tileUrl).host }.getOrDefault(tileUrl)
+                    val request = ImageRequest.Builder(context)
+                        .data(tileUrl)
+                        .allowHardware(false)
+                        .setHeader("User-Agent", MAP_USER_AGENT)
+                        .setHeader("Accept", "image/png,image/jpeg,image/webp,*/*;q=0.5")
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+
+                    val outcome = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        context.imageLoader.execute(request)
                     }
 
-                    val now = System.currentTimeMillis()
-                    val candidateUrls = urls.filter { url ->
-                        val host = runCatching { URL(url).host }.getOrDefault(url)
-                        (hostBackoffUntil[host] ?: 0L) <= now
-                    }.ifEmpty { urls }
-
-                    val imageLoader = context.imageLoader
-                    for (tileUrl in candidateUrls) {
-                        val host = runCatching { URL(tileUrl).host }.getOrDefault(tileUrl)
-                        val request = ImageRequest.Builder(context)
-                            .data(tileUrl)
-                            .allowHardware(false)
-                            .setHeader("User-Agent", USER_AGENT)
-                            .setHeader("Accept", "image/png,image/jpeg,image/webp,*/*;q=0.5")
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .build()
-
-                        val outcome = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                            imageLoader.execute(request)
+                    when (outcome) {
+                        is SuccessResult -> {
+                            val raw = outcome.drawable.toBitmap()
+                            val bmp = if (raw.config == Bitmap.Config.HARDWARE) {
+                                raw.copy(Bitmap.Config.ARGB_8888, false)
+                            } else {
+                                raw
+                            }
+                            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                bitmapCache.put(cacheKey, bmp)
+                                bmp
+                            } else {
+                                lastErrorReason = "Decode error"
+                                Log.w(TAG, "Empty decoded tile from $tileUrl")
+                                null
+                            }
                         }
-
-                        when (outcome) {
-                            is SuccessResult -> {
-                                val raw = outcome.drawable.toBitmap()
-                                val bmp = if (raw.config == Bitmap.Config.HARDWARE) {
-                                    raw.copy(Bitmap.Config.ARGB_8888, false)
-                                } else {
-                                    raw
-                                }
-                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                                    memoryCache.put(key, bmp)
-                                    lastErrorReason = null
-                                    return@withPermit bmp
-                                } else {
-                                    lastErrorReason = "Decode error"
-                                    Log.w(TAG, "Empty decoded tile from $tileUrl")
-                                }
+                        is ErrorResult -> {
+                            val reason = summarizeError(outcome.throwable)
+                            lastErrorReason = reason
+                            val cooldownMs = if (reason.contains("403") || reason.contains("429")) {
+                                60_000L
+                            } else {
+                                25_000L
                             }
-                            is ErrorResult -> {
-                                val reason = summarizeError(outcome.throwable)
-                                lastErrorReason = reason
-                                val cooldownMs = if (reason.contains("403") || reason.contains("429")) {
-                                    60_000L
-                                } else {
-                                    25_000L
-                                }
-                                hostBackoffUntil[host] = System.currentTimeMillis() + cooldownMs
-                                Log.w(TAG, "Tile error from $host: $reason (${outcome.throwable.message})")
-                            }
-                            null -> {
-                                lastErrorReason = "Timeout"
-                                hostBackoffUntil[host] = System.currentTimeMillis() + 20_000L
-                                Log.w(TAG, "Tile timeout from $host")
-                            }
+                            hostBackoffUntil[host] = System.currentTimeMillis() + cooldownMs
+                            Log.w(TAG, "Tile error from $host: $reason (${outcome.throwable.message})")
+                            null
+                        }
+                        null -> {
+                            lastErrorReason = "Timeout"
+                            hostBackoffUntil[host] = System.currentTimeMillis() + 20_000L
+                            Log.w(TAG, "Tile timeout from $host")
+                            null
                         }
                     }
-                    null
                 }
             }
             deferred.complete(result)
             result
         } catch (t: Throwable) {
             lastErrorReason = summarizeError(t)
-            Log.w(TAG, "Tile load error for $key: ${t.message}")
+            Log.w(TAG, "Tile load error for $cacheKey: ${t.message}")
             deferred.complete(null)
             null
         } finally {
-            inFlight.remove(key, deferred)
+            inFlight.remove(cacheKey, deferred)
         }
     }
 
@@ -374,7 +501,7 @@ fun TravelMapCanvas(
     val scope = rememberCoroutineScope()
 
     val isDark = palette.background.luminance() < 0.35f
-    val tileStyle = if (isDark) "dark" else "voyager"
+    val tileStyle = if (isDark) "dark" else "light"
 
     var centerLat by remember { mutableDoubleStateOf(initialLatitude) }
     var centerLon by remember { mutableDoubleStateOf(initialLongitude) }
@@ -383,7 +510,7 @@ fun TravelMapCanvas(
     var canvasHeight by remember { mutableFloatStateOf(0f) }
     var hasAutoFit by remember { mutableStateOf(false) }
 
-    val loadedTiles = remember(tileStyle) { mutableStateMapOf<String, Bitmap>() }
+    val loadedTiles = remember(tileStyle) { mutableStateMapOf<String, TileEntry>() }
     val loadedThumbs = remember { mutableStateMapOf<String, Bitmap>() }
     var tileTick by remember { mutableIntStateOf(0) }
     var retryTick by remember { mutableIntStateOf(0) }
@@ -430,6 +557,11 @@ fun TravelMapCanvas(
     // Fetch visible tiles asynchronously, prioritizing tiles closest to the viewport center
     LaunchedEffect(tileStyle, tileZoom, centerLat, centerLon, canvasWidth, canvasHeight, retryTick) {
         if (canvasWidth <= 0f || canvasHeight <= 0f) return@LaunchedEffect
+        val didClear = SlippyTileCache.ensureCacheCleared(context)
+        if (didClear) {
+            loadedTiles.clear()
+            tileTick++
+        }
         val maxIndex = (1 shl tileZoom)
         val (centerWx, centerWy) = latLonToWorldPx(centerLat, centerLon, tileZoom.toDouble())
         val centerTx = centerWx / TILE_PX
@@ -449,9 +581,9 @@ fun TravelMapCanvas(
                 val wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex
                 val key = "${tileStyle}_${tileZoom}_${wrappedX}_${ty}"
                 if (!loadedTiles.containsKey(key)) {
-                    val mem = SlippyTileCache.getMemory(key)
-                    if (mem != null) {
-                        loadedTiles[key] = mem
+                    val cached = SlippyTileCache.getEntry(key)
+                    if (cached != null) {
+                        loadedTiles[key] = cached
                         tileTick++
                     } else if (queued.add(key)) {
                         val dx = (tx + 0.5) - centerTx
@@ -467,9 +599,9 @@ fun TravelMapCanvas(
             pendingTileRequests++
             scope.launch {
                 try {
-                    val bmp = SlippyTileCache.loadTile(context, tileStyle, tileZoom, wx, ty)
-                    if (bmp != null) {
-                        loadedTiles[key] = bmp
+                    val entry = SlippyTileCache.loadTile(context, tileStyle, tileZoom, wx, ty)
+                    if (entry != null) {
+                        loadedTiles[key] = entry
                         tileLoadFailures = 0
                         tileTick++
                     } else {
@@ -630,12 +762,16 @@ fun TravelMapCanvas(
                     val dstOffset = IntOffset(drawX.roundToInt(), drawY.roundToInt())
                     val dstSize = IntSize(ceil(scaledTilePx).toInt() + 1, ceil(scaledTilePx).toInt() + 1)
 
-                    val bmp = loadedTiles[key] ?: SlippyTileCache.getMemory(key)
-                    if (bmp != null) {
-                        drawImage(
-                            image = bmp.asImageBitmap(),
+                    val entry = loadedTiles[key] ?: SlippyTileCache.getEntry(key)
+                    if (entry != null) {
+                        drawTileEntry(
+                            entry = entry,
+                            tileZoom = tileZoom,
+                            wrappedX = wrappedX,
+                            ty = ty,
                             dstOffset = dstOffset,
                             dstSize = dstSize,
+                            isDark = isDark,
                         )
                     } else {
                         // Draw cropped parent tile from cache while this tile loads
@@ -643,22 +779,18 @@ fun TravelMapCanvas(
                         for (dz in 1..3) {
                             val pz = tileZoom - dz
                             if (pz < 2) break
-                            val shift = dz
-                            val px = wrappedX shr shift
-                            val py = ty shr shift
+                            val px = wrappedX shr dz
+                            val py = ty shr dz
                             val pKey = "${tileStyle}_${pz}_${px}_${py}"
-                            val pBmp = loadedTiles[pKey] ?: SlippyTileCache.getMemory(pKey) ?: continue
-                            val divisor = 1 shl shift
-                            val subX = wrappedX and (divisor - 1)
-                            val subY = ty and (divisor - 1)
-                            val srcW = (pBmp.width / divisor).coerceAtLeast(1)
-                            val srcH = (pBmp.height / divisor).coerceAtLeast(1)
-                            drawImage(
-                                image = pBmp.asImageBitmap(),
-                                srcOffset = IntOffset(subX * srcW, subY * srcH),
-                                srcSize = IntSize(srcW, srcH),
+                            val pEntry = loadedTiles[pKey] ?: SlippyTileCache.getEntry(pKey) ?: continue
+                            drawTileEntry(
+                                entry = pEntry,
+                                tileZoom = tileZoom,
+                                wrappedX = wrappedX,
+                                ty = ty,
                                 dstOffset = dstOffset,
                                 dstSize = dstSize,
+                                isDark = isDark,
                             )
                             drawnFallback = true
                             break
@@ -831,7 +963,21 @@ fun TravelMapCanvas(
             }
         }
 
-        // Subtle attribution badge
+        // Attribution badge crediting only providers currently in use
+        val attributionText = remember(tileTick, tileStyle) {
+            val activeSources = loadedTiles.values.map { it.source }.toSet()
+            val hasEsri = activeSources.any { !it.isOsm }
+            val hasOsm = activeSources.any { it.isOsm }
+            val hasHot = activeSources.any { it.isHot }
+            when {
+                activeSources.isEmpty() -> "© Esri • OpenStreetMap"
+                hasEsri && hasOsm && hasHot -> "© Esri • © OpenStreetMap • HOT"
+                hasEsri && hasOsm -> "© Esri • © OpenStreetMap"
+                hasEsri -> "© Esri"
+                hasHot -> "© OpenStreetMap contributors • HOT"
+                else -> "© OpenStreetMap contributors"
+            }
+        }
         Surface(
             shape = RoundedCornerShape(6.dp),
             color = palette.card.copy(alpha = 0.72f),
@@ -840,10 +986,75 @@ fun TravelMapCanvas(
                 .padding(8.dp),
         ) {
             Text(
-                text = "© Esri • CARTO • OpenStreetMap",
+                text = attributionText,
                 color = palette.subtext,
                 fontSize = 9.sp,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawTileEntry(
+    entry: TileEntry,
+    tileZoom: Int,
+    wrappedX: Int,
+    ty: Int,
+    dstOffset: IntOffset,
+    dstSize: IntSize,
+    isDark: Boolean,
+) {
+    val shift = (tileZoom - entry.fetchedZoom).coerceAtLeast(0)
+    val filter = if (isDark && entry.source.isOsm) OsmDarkColorFilter else null
+    if (shift == 0) {
+        drawImage(
+            image = entry.bitmap.asImageBitmap(),
+            dstOffset = dstOffset,
+            dstSize = dstSize,
+            colorFilter = filter,
+        )
+        entry.overlayBitmap?.let { overlay ->
+            drawImage(
+                image = overlay.asImageBitmap(),
+                dstOffset = dstOffset,
+                dstSize = dstSize,
+            )
+        }
+    } else {
+        val divisor = 1 shl shift
+        val subX = wrappedX and (divisor - 1)
+        val subY = ty and (divisor - 1)
+        val baseW = entry.bitmap.width
+        val baseH = entry.bitmap.height
+        val srcW = (baseW / divisor).coerceAtLeast(1)
+        val srcH = (baseH / divisor).coerceAtLeast(1)
+        val srcX = (subX * srcW).coerceIn(0, (baseW - 1).coerceAtLeast(0))
+        val srcY = (subY * srcH).coerceIn(0, (baseH - 1).coerceAtLeast(0))
+        val clampedW = srcW.coerceIn(1, (baseW - srcX).coerceAtLeast(1))
+        val clampedH = srcH.coerceIn(1, (baseH - srcY).coerceAtLeast(1))
+        drawImage(
+            image = entry.bitmap.asImageBitmap(),
+            srcOffset = IntOffset(srcX, srcY),
+            srcSize = IntSize(clampedW, clampedH),
+            dstOffset = dstOffset,
+            dstSize = dstSize,
+            colorFilter = filter,
+        )
+        entry.overlayBitmap?.let { overlay ->
+            val ovW = overlay.width
+            val ovH = overlay.height
+            val oSrcW = (ovW / divisor).coerceAtLeast(1)
+            val oSrcH = (ovH / divisor).coerceAtLeast(1)
+            val oSrcX = (subX * oSrcW).coerceIn(0, (ovW - 1).coerceAtLeast(0))
+            val oSrcY = (subY * oSrcH).coerceIn(0, (ovH - 1).coerceAtLeast(0))
+            val oClampedW = oSrcW.coerceIn(1, (ovW - oSrcX).coerceAtLeast(1))
+            val oClampedH = oSrcH.coerceIn(1, (ovH - oSrcY).coerceAtLeast(1))
+            drawImage(
+                image = overlay.asImageBitmap(),
+                srcOffset = IntOffset(oSrcX, oSrcY),
+                srcSize = IntSize(oClampedW, oClampedH),
+                dstOffset = dstOffset,
+                dstSize = dstSize,
             )
         }
     }

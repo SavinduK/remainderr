@@ -15,11 +15,12 @@ data class GeocodedPlace(
     val longitude: Double,
 )
 
+internal const val MAP_USER_AGENT = "Remainderr/1.0.0 (Android; com.aistudio.remainderr.kvnqzx)"
+
 /**
  * Zero-API-key geocoding helper powered by OpenStreetMap Nominatim.
  */
 object PlaceGeocoder {
-    private const val USER_AGENT = "RemainderrDiaryApp/1.0"
     private const val TIMEOUT_MS = 7000
 
     suspend fun searchPlaces(query: String, limit: Int = 6): Result<List<GeocodedPlace>> =
@@ -33,7 +34,7 @@ object PlaceGeocoder {
                 )
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("User-Agent", MAP_USER_AGENT)
                     setRequestProperty("Accept", "application/json")
                     connectTimeout = TIMEOUT_MS
                     readTimeout = TIMEOUT_MS
@@ -75,7 +76,7 @@ object PlaceGeocoder {
                 )
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("User-Agent", MAP_USER_AGENT)
                     setRequestProperty("Accept", "application/json")
                     connectTimeout = TIMEOUT_MS
                     readTimeout = TIMEOUT_MS
