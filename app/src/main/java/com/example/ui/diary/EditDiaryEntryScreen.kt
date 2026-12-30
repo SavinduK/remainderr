@@ -78,6 +78,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
@@ -137,6 +139,7 @@ fun EditDiaryEntryScreen(
     var isProcessingPhotos by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPlacePicker by remember { mutableStateOf(false) }
+    var previewPhotoIndex by remember { mutableStateOf<Int?>(null) }
 
     val dayIso = remember(date) { date.toString() }
     val dayUsageFlow = remember(dayIso) { viewModel.observeDayUsageChart(context.applicationContext, dayIso) }
@@ -425,7 +428,12 @@ fun EditDiaryEntryScreen(
                                     model = model,
                                     contentDescription = "Journal photo",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("diary_photo_item_$page")
+                                        .clickable(enabled = !isEditing) {
+                                            previewPhotoIndex = page
+                                        },
                                 )
                                 if (isEditing) {
                                     Box(
@@ -901,6 +909,105 @@ fun EditDiaryEntryScreen(
                 }
             },
         )
+    }
+
+    val activePhotoIdx = previewPhotoIndex
+    if (activePhotoIdx != null && imageSources.isNotEmpty()) {
+        DiaryPhotoViewerDialog(
+            imageSources = imageSources.toList(),
+            initialIndex = activePhotoIdx.coerceIn(0, imageSources.lastIndex),
+            onDismiss = { previewPhotoIndex = null },
+        )
+    }
+}
+
+@Composable
+private fun DiaryPhotoViewerDialog(
+    imageSources: List<String>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val pagerState = rememberPagerState(
+            initialPage = initialIndex,
+            pageCount = { imageSources.size },
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val src = imageSources[page]
+                val model: Any = if (src.startsWith("/")) File(src) else src
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = model,
+                        contentDescription = "Full journal photo ${page + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("diary_photo_viewer_image"),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (imageSources.size > 1) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0x99000000))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${imageSources.size}",
+                            color = DetailWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(48.dp))
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x99000000))
+                        .testTag("diary_photo_viewer_close"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close photo viewer",
+                        tint = DetailWhite,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

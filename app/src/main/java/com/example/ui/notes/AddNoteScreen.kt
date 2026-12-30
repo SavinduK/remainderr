@@ -287,6 +287,7 @@ fun AddNoteScreen(
                             lineHeight = 26.sp,
                             blockSpacing = 6.dp,
                             onToggleCheckbox = toggleCheckboxInNote,
+                            enableLinks = true,
                             testTagPrefix = "note_preview",
                             modifier = Modifier.testTag("note_markdown_preview"),
                         )

@@ -1,5 +1,6 @@
 package com.example.ui.notes
 
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -28,10 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -46,16 +50,50 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 val HEADING_REGEX = Regex("""^(#{1,3})\s+(.*)$""")
 val CHECKBOX_REGEX = Regex("""^(\s*)(?:[-*+]\s+)?\[([ xX])]\s?(.*)$""")
 val BULLET_REGEX = Regex("""^(\s*)([-*+•])\s+(.*)$""")
 val ORDERED_REGEX = Regex("""^(\s*)(\d+\.)\s+(.*)$""")
 
-// Combined inline token regex: ***bold italic***, **bold**, __underline__, *italic*, _italic_, `code`
+private val MARKDOWN_LINK_REGEX = Regex("""^\[([^\]\n]+)]\(([^)\s]+)\)$""")
+private val TRAILING_URL_PUNCTUATION = charArrayOf('.', ',', ';', ':', '!', '?', '\'', '"')
+
+// Combined inline token regex: [label](url), bare http(s)/www URLs, ***bold italic***, **bold**, __underline__, *italic*, _italic_, `code`
 private val INLINE_TOKEN_REGEX = Regex(
-    """(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`)""",
+    """(\[[^\]\n]+]\((?:https?://|www\.)[^)\s]+\)|(?:https?://|www\.)[^\s<>\[\](){}]+|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`)""",
+    RegexOption.IGNORE_CASE,
 )
+
+private fun isBareUrlToken(token: String): Boolean {
+    return token.startsWith("http://", ignoreCase = true) ||
+        token.startsWith("https://", ignoreCase = true) ||
+        token.startsWith("www.", ignoreCase = true)
+}
+
+private fun splitTrailingUrlPunctuation(rawUrl: String): Pair<String, String> {
+    var end = rawUrl.length
+    while (end > 0 && rawUrl[end - 1] in TRAILING_URL_PUNCTUATION) {
+        end--
+    }
+    return rawUrl.substring(0, end) to rawUrl.substring(end)
+}
+
+private fun normalizeWebUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val withScheme = if (trimmed.startsWith("www.", ignoreCase = true)) {
+        "https://$trimmed"
+    } else {
+        trimmed
+    }
+    val uri = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.host.isNullOrBlank()) return null
+    return withScheme
+}
 
 data class EditorCheckboxAnchor(
     val lineIndex: Int,
@@ -160,16 +198,21 @@ fun parseMarkdownInlineAnnotatedString(
     baseWeight: FontWeight? = null,
     boldWeight: FontWeight = FontWeight.Bold,
     baseDecoration: TextDecoration? = null,
+    enableLinks: Boolean = false,
+    onOpenUrl: ((String) -> Unit)? = null,
 ): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString("")
     return buildAnnotatedString {
         appendInlineMarkdown(
             text = text,
             textColor = textColor,
+            accentColor = accentColor,
             codeBackgroundColor = codeBackgroundColor,
             baseWeight = baseWeight,
             boldWeight = boldWeight,
             baseDecoration = baseDecoration,
+            enableLinks = enableLinks,
+            onOpenUrl = onOpenUrl,
         )
     }
 }
@@ -202,7 +245,7 @@ fun parseMarkdownAnnotatedString(
                     }
                     pushStyle(ParagraphStyle(lineHeight = (size.value + 7).sp))
                     pushStyle(SpanStyle(color = textColor, fontWeight = FontWeight.Bold, fontSize = size))
-                    appendInlineMarkdown(body, textColor, codeBackgroundColor)
+                    appendInlineMarkdown(body, textColor, accentColor, codeBackgroundColor)
                     pop()
                     pop()
                 }
@@ -231,6 +274,7 @@ fun parseMarkdownAnnotatedString(
                     appendInlineMarkdown(
                         text = body,
                         textColor = if (checked) checkedColor else textColor,
+                        accentColor = accentColor,
                         codeBackgroundColor = codeBackgroundColor,
                         baseDecoration = if (checked) TextDecoration.LineThrough else null,
                     )
@@ -252,7 +296,7 @@ fun parseMarkdownAnnotatedString(
                     withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
                         append("•  ")
                     }
-                    appendInlineMarkdown(body, textColor, codeBackgroundColor)
+                    appendInlineMarkdown(body, textColor, accentColor, codeBackgroundColor)
                     pop()
                 }
 
@@ -272,12 +316,12 @@ fun parseMarkdownAnnotatedString(
                     withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
                         append("$numberPrefix ")
                     }
-                    appendInlineMarkdown(body, textColor, codeBackgroundColor)
+                    appendInlineMarkdown(body, textColor, accentColor, codeBackgroundColor)
                     pop()
                 }
 
                 else -> {
-                    appendInlineMarkdown(rawLine, textColor, codeBackgroundColor)
+                    appendInlineMarkdown(rawLine, textColor, accentColor, codeBackgroundColor)
                 }
             }
 
@@ -288,13 +332,54 @@ fun parseMarkdownAnnotatedString(
     }
 }
 
+private fun AnnotatedString.Builder.appendLinkToken(
+    label: String,
+    normalizedUrl: String,
+    accentColor: Color,
+    baseWeight: FontWeight?,
+    baseDecoration: TextDecoration?,
+    enableLinks: Boolean,
+    onOpenUrl: ((String) -> Unit)?,
+) {
+    val combinedDeco = if (baseDecoration == TextDecoration.LineThrough) {
+        TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
+    } else {
+        TextDecoration.Underline
+    }
+    val linkStyle = SpanStyle(
+        color = accentColor,
+        fontWeight = baseWeight,
+        textDecoration = combinedDeco,
+    )
+    if (enableLinks) {
+        pushLink(
+            LinkAnnotation.Url(
+                url = normalizedUrl,
+                styles = TextLinkStyles(style = linkStyle),
+                linkInteractionListener = onOpenUrl?.let { opener ->
+                    { opener(normalizedUrl) }
+                },
+            ),
+        )
+        append(label)
+        pop()
+    } else {
+        withStyle(linkStyle) {
+            append(label)
+        }
+    }
+}
+
 private fun AnnotatedString.Builder.appendInlineMarkdown(
     text: String,
     textColor: Color,
+    accentColor: Color,
     codeBackgroundColor: Color,
     baseWeight: FontWeight? = null,
     boldWeight: FontWeight = FontWeight.Bold,
     baseDecoration: TextDecoration? = null,
+    enableLinks: Boolean = false,
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     var cursor = 0
     for (match in INLINE_TOKEN_REGEX.findAll(text)) {
@@ -312,7 +397,72 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
         val token = match.value
+        val mdLinkMatch = MARKDOWN_LINK_REGEX.matchEntire(token)
         when {
+            mdLinkMatch != null -> {
+                val label = mdLinkMatch.groupValues[1]
+                val rawUrl = mdLinkMatch.groupValues[2]
+                val normalizedUrl = normalizeWebUrl(rawUrl)
+                if (normalizedUrl != null) {
+                    appendLinkToken(
+                        label = label,
+                        normalizedUrl = normalizedUrl,
+                        accentColor = accentColor,
+                        baseWeight = baseWeight,
+                        baseDecoration = baseDecoration,
+                        enableLinks = enableLinks,
+                        onOpenUrl = onOpenUrl,
+                    )
+                } else {
+                    withStyle(
+                        SpanStyle(
+                            color = textColor,
+                            fontWeight = baseWeight,
+                            textDecoration = baseDecoration,
+                        ),
+                    ) {
+                        append(token)
+                    }
+                }
+            }
+
+            isBareUrlToken(token) -> {
+                val (urlPart, trailingPunct) = splitTrailingUrlPunctuation(token)
+                val normalizedUrl = normalizeWebUrl(urlPart)
+                if (normalizedUrl != null) {
+                    appendLinkToken(
+                        label = urlPart,
+                        normalizedUrl = normalizedUrl,
+                        accentColor = accentColor,
+                        baseWeight = baseWeight,
+                        baseDecoration = baseDecoration,
+                        enableLinks = enableLinks,
+                        onOpenUrl = onOpenUrl,
+                    )
+                    if (trailingPunct.isNotEmpty()) {
+                        withStyle(
+                            SpanStyle(
+                                color = textColor,
+                                fontWeight = baseWeight,
+                                textDecoration = baseDecoration,
+                            ),
+                        ) {
+                            append(trailingPunct)
+                        }
+                    }
+                } else {
+                    withStyle(
+                        SpanStyle(
+                            color = textColor,
+                            fontWeight = baseWeight,
+                            textDecoration = baseDecoration,
+                        ),
+                    ) {
+                        append(token)
+                    }
+                }
+            }
+
             token.startsWith("***") && token.endsWith("***") && token.length > 6 -> {
                 val inner = token.substring(3, token.length - 3)
                 withStyle(
@@ -441,9 +591,19 @@ fun MarkdownBlockContent(
     maxBlocks: Int? = null,
     blockSpacing: androidx.compose.ui.unit.Dp = 4.dp,
     onToggleCheckbox: ((Int) -> Unit)? = null,
+    enableLinks: Boolean = false,
     testTagPrefix: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val uriHandler = LocalUriHandler.current
+    val openSafeUrl = remember(uriHandler) {
+        { url: String ->
+            normalizeWebUrl(url)?.let { safe ->
+                runCatching { uriHandler.openUri(safe) }
+            }
+            Unit
+        }
+    }
     val blocks = remember(markdown, maxBlocks) {
         val parsed = parseMarkdownBlocks(markdown)
         if (maxBlocks != null && parsed.size > maxBlocks) parsed.take(maxBlocks) else parsed
@@ -461,13 +621,15 @@ fun MarkdownBlockContent(
                         2 -> (fontSize.value + 3f).sp
                         else -> (fontSize.value + 1.5f).sp
                     }
-                    val rendered = remember(block.text, textColor, accentColor) {
+                    val rendered = remember(block.text, textColor, accentColor, enableLinks, openSafeUrl) {
                         parseMarkdownInlineAnnotatedString(
                             text = block.text,
                             textColor = textColor,
                             accentColor = accentColor,
                             baseWeight = FontWeight.Bold,
                             boldWeight = FontWeight.ExtraBold,
+                            enableLinks = enableLinks,
+                            onOpenUrl = if (enableLinks) openSafeUrl else null,
                         )
                     }
                     Text(
@@ -487,12 +649,14 @@ fun MarkdownBlockContent(
                         animationSpec = spring(),
                         label = "md_checkbox_fill",
                     )
-                    val rendered = remember(block.text, block.isChecked, textColor, checkedColor, accentColor) {
+                    val rendered = remember(block.text, block.isChecked, textColor, checkedColor, accentColor, enableLinks, openSafeUrl) {
                         parseMarkdownInlineAnnotatedString(
                             text = block.text,
                             textColor = if (block.isChecked) checkedColor else textColor,
                             accentColor = accentColor,
                             baseDecoration = if (block.isChecked) TextDecoration.LineThrough else null,
+                            enableLinks = enableLinks,
+                            onOpenUrl = if (enableLinks) openSafeUrl else null,
                         )
                     }
                     val checkboxModifier = Modifier
@@ -560,11 +724,13 @@ fun MarkdownBlockContent(
                 }
 
                 is MarkdownBlock.Bullet -> {
-                    val rendered = remember(block.text, textColor, accentColor) {
+                    val rendered = remember(block.text, textColor, accentColor, enableLinks, openSafeUrl) {
                         parseMarkdownInlineAnnotatedString(
                             text = block.text,
                             textColor = textColor,
                             accentColor = accentColor,
+                            enableLinks = enableLinks,
+                            onOpenUrl = if (enableLinks) openSafeUrl else null,
                         )
                     }
                     Row(
@@ -594,11 +760,13 @@ fun MarkdownBlockContent(
                 }
 
                 is MarkdownBlock.Ordered -> {
-                    val rendered = remember(block.text, textColor, accentColor) {
+                    val rendered = remember(block.text, textColor, accentColor, enableLinks, openSafeUrl) {
                         parseMarkdownInlineAnnotatedString(
                             text = block.text,
                             textColor = textColor,
                             accentColor = accentColor,
+                            enableLinks = enableLinks,
+                            onOpenUrl = if (enableLinks) openSafeUrl else null,
                         )
                     }
                     Row(
@@ -631,11 +799,13 @@ fun MarkdownBlockContent(
                     if (block.text.isEmpty()) {
                         Spacer(modifier = Modifier.size(6.dp))
                     } else {
-                        val rendered = remember(block.text, textColor, accentColor) {
+                        val rendered = remember(block.text, textColor, accentColor, enableLinks, openSafeUrl) {
                             parseMarkdownInlineAnnotatedString(
                                 text = block.text,
                                 textColor = textColor,
                                 accentColor = accentColor,
+                                enableLinks = enableLinks,
+                                onOpenUrl = if (enableLinks) openSafeUrl else null,
                             )
                         }
                         Text(
@@ -731,7 +901,21 @@ fun transformMarkdownForEditor(
                 }
 
                 val token = match.value
+                val isLinkToken = MARKDOWN_LINK_REGEX.matches(token) || isBareUrlToken(token)
                 val (delimLen, style) = when {
+                    isLinkToken -> {
+                        val linkDeco = if (baseDecoration == TextDecoration.LineThrough) {
+                            TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
+                        } else {
+                            TextDecoration.Underline
+                        }
+                        0 to SpanStyle(
+                            color = accentColor,
+                            fontWeight = baseWeight,
+                            textDecoration = linkDeco,
+                            fontSize = baseFontSize,
+                        )
+                    }
                     token.startsWith("***") && token.endsWith("***") && token.length > 6 -> 3 to SpanStyle(
                         color = color,
                         fontWeight = FontWeight.Bold,
@@ -803,6 +987,28 @@ fun transformMarkdownForEditor(
                     val transInnerEnd = length
                     for (r in innerRawEnd until (segmentRawStart + end)) {
                         rawToTrans[r] = transInnerEnd
+                    }
+                } else if (isBareUrlToken(token)) {
+                    val (urlPart, trailingPunct) = splitTrailingUrlPunctuation(token)
+                    val urlEnd = start + urlPart.length
+                    pushStyle(style)
+                    for (i in start until urlEnd) {
+                        appendMappedChar(segment[i], segmentRawStart + i)
+                    }
+                    pop()
+                    if (trailingPunct.isNotEmpty()) {
+                        pushStyle(
+                            SpanStyle(
+                                color = color,
+                                fontWeight = baseWeight,
+                                textDecoration = baseDecoration,
+                                fontSize = baseFontSize,
+                            ),
+                        )
+                        for (i in urlEnd until end) {
+                            appendMappedChar(segment[i], segmentRawStart + i)
+                        }
+                        pop()
                     }
                 } else {
                     pushStyle(style)

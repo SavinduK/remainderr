@@ -749,6 +749,7 @@ private fun NoteListCard(
                         maxBlocks = 6,
                         blockSpacing = 3.dp,
                         onToggleCheckbox = onToggleCheckboxLine,
+                        enableLinks = true,
                         testTagPrefix = "note_card_${note.id}",
                     )
                 }
