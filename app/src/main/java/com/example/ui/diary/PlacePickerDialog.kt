@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,7 +53,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.RemainderrApplication
 import com.example.data.local.DiaryPlace
+import com.example.data.local.SecureConfigStore
 import com.example.ui.theme.RemainderrTheme
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -69,11 +72,16 @@ fun PlacePickerDialog(
     onPlaceSelected: (DiaryPlace) -> Unit,
 ) {
     val palette = RemainderrTheme.palette
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val secureConfigStore = remember(context) {
+        (context.applicationContext as? RemainderrApplication)?.container?.secureConfigStore
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var searchStatusNote by remember { mutableStateOf<String?>(null) }
     var searchResults by remember { mutableStateOf<List<GeocodedPlace>>(emptyList()) }
 
     var pinLat by remember { mutableStateOf(initialLatitude) }
@@ -184,14 +192,40 @@ fun PlacePickerDialog(
                             scope.launch {
                                 isSearching = true
                                 searchError = null
-                                val res = PlaceGeocoder.searchPlaces(searchQuery)
-                                res.onSuccess { list ->
-                                    searchResults = list
-                                    if (list.isEmpty()) {
-                                        searchError = "No places found. Try tapping the map directly."
+                                searchStatusNote = null
+                                searchResults = emptyList()
+                                val apiKey = secureConfigStore?.getGeminiApiKey().orEmpty()
+                                val modelId = secureConfigStore?.getGeminiModelId()
+                                    ?: SecureConfigStore.DEFAULT_GEMINI_MODEL_ID
+                                val outcome = PlaceGeocoder.searchPlacesWithGeminiFallback(
+                                    query = searchQuery,
+                                    geminiApiKey = apiKey,
+                                    geminiModelId = modelId,
+                                    onFallbackToGemini = {
+                                        searchStatusNote = "Not found on OpenStreetMap. Searching with Gemini..."
+                                    },
+                                )
+                                searchResults = outcome.places
+                                if (outcome.places.isNotEmpty()) {
+                                    if (outcome.usedGemini) {
+                                        searchStatusNote = if (outcome.places.size == 1) {
+                                            val match = outcome.places.first()
+                                            pinLat = match.latitude
+                                            pinLon = match.longitude
+                                            placeName = match.name
+                                            placeSubtitle = match.subtitle
+                                            focusTarget = match.latitude to match.longitude
+                                            "Found via Gemini — verify the pin on the map."
+                                        } else {
+                                            "Found via Gemini — choose a result to drop the pin."
+                                        }
+                                    } else {
+                                        searchStatusNote = null
                                     }
-                                }.onFailure { err ->
-                                    searchError = err.message ?: "Search unavailable — tap the map instead."
+                                } else {
+                                    searchStatusNote = null
+                                    searchError = outcome.errorMessage
+                                        ?: "No places found. Try tapping the map directly."
                                 }
                                 isSearching = false
                             }
@@ -213,6 +247,10 @@ fun PlacePickerDialog(
                             Icon(Icons.Filled.Search, contentDescription = "Search place", tint = Color.White)
                         }
                     }
+                }
+
+                searchStatusNote?.let { note ->
+                    Text(text = note, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
 
                 searchError?.let { err ->
@@ -252,14 +290,34 @@ fun PlacePickerDialog(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.name,
-                                            color = palette.title,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = item.name,
+                                                color = palette.title,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (item.source == GeocodedPlace.SOURCE_GEMINI) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = palette.accent.copy(alpha = 0.14f),
+                                                ) {
+                                                    Text(
+                                                        text = "Gemini",
+                                                        color = palette.accent,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (item.subtitle.isNotBlank()) {
                                             Text(
                                                 text = item.subtitle,

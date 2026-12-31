@@ -46,6 +46,13 @@ data class CompiledDiaryDraft(
     val body: String,
 )
 
+data class GeminiPlaceCandidate(
+    val name: String,
+    val subtitle: String,
+    val latitude: Double,
+    val longitude: Double,
+)
+
 object GeminiNotificationSummarizer {
 
     val defaultMiniModels25: List<GeminiModelOption> = listOf(
@@ -365,6 +372,146 @@ object GeminiNotificationSummarizer {
             temperature = 0.25,
             enableGoogleSearchTool = false,
         )
+    }
+
+    suspend fun searchPlaceCoordinates(
+        apiKey: String,
+        modelId: String,
+        query: String,
+        limit: Int = 5,
+    ): Result<List<GeminiPlaceCandidate>> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(IllegalStateException("Save a Gemini API key in AI Config first."))
+        }
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) {
+            return Result.success(emptyList())
+        }
+
+        val resolvedModel = modelId.trim().ifBlank { "gemini-2.5-flash-lite" }
+        val promptText = """
+            Find the real-world geographic coordinates (latitude and longitude in decimal degrees) for the place: "$cleanQuery".
+            Return ONLY valid JSON with no markdown code fences and no extra explanation, matching this exact schema:
+            {"places":[{"name":"Short place name","subtitle":"Region or city, Country","latitude":6.9271,"longitude":79.8612}]}
+
+            Rules:
+            - Include up to $limit real-world matches, ordered most likely first.
+            - Use accurate real-world decimal degree coordinates (latitude between -90 and 90, longitude between -180 and 180).
+            - Never invent placeholder coordinates like (0, 0).
+            - If the place cannot be confidently located in the real world, return {"places":[]}.
+        """.trimIndent()
+
+        val withSearch = generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 360,
+            temperature = 0.1,
+            enableGoogleSearchTool = true,
+        )
+        if (withSearch.isSuccess) {
+            val parsed = parseGeminiPlaceCandidates(withSearch.getOrThrow(), cleanQuery, limit)
+            if (parsed != null) return Result.success(parsed)
+        }
+
+        // Fallback without google_search tool if rejected or grounded output was not valid JSON
+        val withoutSearch = generatePlainTextSummary(
+            apiKey = cleanKey,
+            modelId = resolvedModel,
+            promptText = promptText,
+            maxOutputTokens = 360,
+            temperature = 0.1,
+            enableGoogleSearchTool = false,
+        )
+        if (withoutSearch.isFailure) {
+            return Result.failure(withoutSearch.exceptionOrNull() ?: IllegalStateException("Gemini location lookup failed."))
+        }
+        val parsedFallback = parseGeminiPlaceCandidates(withoutSearch.getOrThrow(), cleanQuery, limit)
+            ?: return Result.failure(IllegalStateException("Gemini returned unreadable location data."))
+        return Result.success(parsedFallback)
+    }
+
+    private fun parseGeminiPlaceCandidates(
+        raw: String,
+        query: String,
+        limit: Int,
+    ): List<GeminiPlaceCandidate>? {
+        val stripped = raw
+            .replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*```$"""), "")
+            .trim()
+
+        val arr: JSONArray = run {
+            val objStart = stripped.indexOf('{')
+            val objEnd = stripped.lastIndexOf('}')
+            if (objStart >= 0 && objEnd > objStart) {
+                val obj = runCatching { JSONObject(stripped.substring(objStart, objEnd + 1)) }.getOrNull()
+                if (obj != null) {
+                    val placesArr = obj.optJSONArray("places")
+                    if (placesArr != null) {
+                        placesArr
+                    } else if (obj.has("latitude") && obj.has("longitude")) {
+                        JSONArray().put(obj)
+                    } else {
+                        return null
+                    }
+                } else {
+                    return null
+                }
+            } else {
+                val arrStart = stripped.indexOf('[')
+                val arrEnd = stripped.lastIndexOf(']')
+                if (arrStart >= 0 && arrEnd > arrStart) {
+                    runCatching { JSONArray(stripped.substring(arrStart, arrEnd + 1)) }.getOrNull()
+                        ?: return null
+                } else {
+                    return null
+                }
+            }
+        }
+
+        val lowerQuery = query.lowercase(Locale.US)
+        val allowNullIsland = lowerQuery.contains("null island") ||
+            lowerQuery.contains("0, 0") ||
+            lowerQuery.contains("0,0")
+
+        val results = mutableListOf<GeminiPlaceCandidate>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val lat = parseCoordinate(item, "latitude", "lat") ?: continue
+            val lon = parseCoordinate(item, "longitude", "lon", "lng") ?: continue
+            if (!lat.isFinite() || !lon.isFinite()) continue
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
+            if (!allowNullIsland && lat == 0.0 && lon == 0.0) continue
+
+            val name = item.optString("name").trim().ifBlank { query }
+            val subtitle = item.optString("subtitle").trim()
+            results.add(
+                GeminiPlaceCandidate(
+                    name = name,
+                    subtitle = subtitle,
+                    latitude = lat,
+                    longitude = lon,
+                ),
+            )
+            if (results.size >= limit) break
+        }
+        return results
+    }
+
+    private fun parseCoordinate(obj: JSONObject, vararg keys: String): Double? {
+        for (key in keys) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val value = obj.opt(key)
+            val parsed = when (value) {
+                is Number -> value.toDouble()
+                is String -> value.trim().toDoubleOrNull()
+                else -> null
+            }
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     suspend fun askFocusedChat(

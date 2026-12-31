@@ -1,5 +1,6 @@
 package com.example.ui.diary
 
+import com.example.notifications.GeminiNotificationSummarizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -13,6 +14,18 @@ data class GeocodedPlace(
     val subtitle: String,
     val latitude: Double,
     val longitude: Double,
+    val source: String = SOURCE_OSM,
+) {
+    companion object {
+        const val SOURCE_OSM = "osm"
+        const val SOURCE_GEMINI = "gemini"
+    }
+}
+
+data class PlaceSearchOutcome(
+    val places: List<GeocodedPlace>,
+    val usedGemini: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 internal const val MAP_USER_AGENT = "Remainderr/1.0.0 (Android; com.aistudio.remainderr.kvnqzx)"
@@ -67,6 +80,78 @@ object PlaceGeocoder {
                 }
             }
         }
+
+    /**
+     * Searches OpenStreetMap Nominatim first; if no results are found or OSM fails,
+     * falls back to Gemini coordinate lookup when a Gemini API key is configured.
+     */
+    suspend fun searchPlacesWithGeminiFallback(
+        query: String,
+        geminiApiKey: String,
+        geminiModelId: String,
+        limit: Int = 6,
+        onFallbackToGemini: () -> Unit = {},
+    ): PlaceSearchOutcome {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return PlaceSearchOutcome(emptyList())
+
+        val osmResult = searchPlaces(trimmed, limit = limit)
+        val osmPlaces = osmResult.getOrNull().orEmpty()
+        if (osmPlaces.isNotEmpty()) {
+            return PlaceSearchOutcome(places = osmPlaces, usedGemini = false)
+        }
+
+        val cleanKey = geminiApiKey.trim()
+        if (cleanKey.isEmpty()) {
+            val osmError = osmResult.exceptionOrNull()?.message
+            val msg = if (!osmError.isNullOrBlank()) {
+                "$osmError. Add a Gemini API key in AI Config for AI lookup, or tap the map."
+            } else {
+                "No places found. Add a Gemini API key in AI Config for AI lookup, or tap the map."
+            }
+            return PlaceSearchOutcome(places = emptyList(), usedGemini = false, errorMessage = msg)
+        }
+
+        onFallbackToGemini()
+        val geminiResult = GeminiNotificationSummarizer.searchPlaceCoordinates(
+            apiKey = cleanKey,
+            modelId = geminiModelId,
+            query = trimmed,
+            limit = limit.coerceAtMost(5),
+        )
+        return geminiResult.fold(
+            onSuccess = { candidates ->
+                val mapped = candidates.map {
+                    GeocodedPlace(
+                        name = it.name,
+                        subtitle = it.subtitle,
+                        latitude = it.latitude,
+                        longitude = it.longitude,
+                        source = GeocodedPlace.SOURCE_GEMINI,
+                    )
+                }
+                if (mapped.isEmpty()) {
+                    PlaceSearchOutcome(
+                        places = emptyList(),
+                        usedGemini = true,
+                        errorMessage = "No places found on OpenStreetMap or Gemini. Try tapping the map directly.",
+                    )
+                } else {
+                    PlaceSearchOutcome(places = mapped, usedGemini = true)
+                }
+            },
+            onFailure = { err ->
+                val fallbackMsg = err.message
+                    ?: osmResult.exceptionOrNull()?.message
+                    ?: "Search unavailable — tap the map instead."
+                PlaceSearchOutcome(
+                    places = emptyList(),
+                    usedGemini = true,
+                    errorMessage = fallbackMsg,
+                )
+            },
+        )
+    }
 
     suspend fun reverseGeocode(latitude: Double, longitude: Double): GeocodedPlace? =
         withContext(Dispatchers.IO) {
