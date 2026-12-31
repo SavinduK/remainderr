@@ -34,7 +34,7 @@ data class ExamResultWithMarks(
     val subjects: List<ExamSubjectMarkEntity>,
 ) {
     val overallPercentage: Double
-        get() = calculateOverallExamPercentage(subjects)
+        get() = calculateOverallExamPercentage(subjects, result.totalOutOfThisTerm)
 
     val subjectAveragePercentage: Double
         get() = calculateSubjectMeanPercentage(subjects)
@@ -384,18 +384,18 @@ object ExamCalculations {
     }
 }
 
-fun calculateOverallExamPercentage(subjects: List<ExamSubjectMarkEntity>): Double {
+fun calculateOverallExamPercentage(
+    subjects: List<ExamSubjectMarkEntity>,
+    totalOutOfThisTerm: Double = 0.0,
+): Double {
     if (subjects.isEmpty()) return 0.0
-    val totalWeight = subjects.sumOf { it.outOfFinal.coerceAtLeast(0.0) }
-    if (totalWeight > 0.0) {
-        val weightedSum = subjects.sumOf {
-            ExamCalculations.subjectPercentage(it) * it.outOfFinal.coerceAtLeast(0.0)
-        }
-        return weightedSum / totalWeight
-    }
     val sumObtained = subjects.sumOf { it.marksObtained }
-    val sumTermMax = subjects.sumOf { it.outOfThisTerm }
-    return if (sumTermMax > 0.0) (sumObtained / sumTermMax) * 100.0 else 0.0
+    val effectiveTermMax = if (totalOutOfThisTerm > 0.0) {
+        totalOutOfThisTerm
+    } else {
+        subjects.sumOf { it.outOfThisTerm }
+    }
+    return if (effectiveTermMax > 0.0) (sumObtained / effectiveTermMax) * 100.0 else 0.0
 }
 
 fun calculateSubjectMeanPercentage(subjects: List<ExamSubjectMarkEntity>): Double {

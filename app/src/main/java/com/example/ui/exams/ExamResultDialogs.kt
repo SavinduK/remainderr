@@ -323,25 +323,16 @@ fun AddEditExamResultSheet(
 
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val liveOverallPct = remember(subjectDrafts.toList()) {
-        val validWithWeights = subjectDrafts.mapNotNull { d ->
+    val liveOverallPct = remember(subjectDrafts.toList(), totalOutOfThisTermText) {
+        val sumObtained = subjectDrafts.mapNotNull { it.marksObtained.toDoubleOrNull()?.takeIf { v -> v >= 0.0 } }.sum()
+        val examTermMax = totalOutOfThisTermText.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val fallbackTermMax = subjectDrafts.mapNotNull { d ->
             val obt = d.marksObtained.toDoubleOrNull()
-            val termMax = d.outOfThisTerm.toDoubleOrNull()
-            val weight = d.outOfFinal.toDoubleOrNull() ?: 0.0
-            if (obt != null && termMax != null && termMax > 0.0) {
-                Triple((obt / termMax) * 100.0, weight, obt to termMax)
-            } else {
-                null
-            }
-        }
-        val sumWeights = validWithWeights.sumOf { it.second.coerceAtLeast(0.0) }
-        if (sumWeights > 0.0) {
-            validWithWeights.sumOf { it.first * it.second.coerceAtLeast(0.0) } / sumWeights
-        } else {
-            val validObtained = validWithWeights.sumOf { it.third.first }
-            val validTermMax = validWithWeights.sumOf { it.third.second }
-            if (validTermMax > 0.0) (validObtained / validTermMax) * 100.0 else 0.0
-        }
+            val tMax = d.outOfThisTerm.toDoubleOrNull()
+            if (obt != null && tMax != null && tMax > 0.0) tMax else null
+        }.sum()
+        val effectiveTermMax = examTermMax ?: fallbackTermMax
+        if (effectiveTermMax > 0.0) (sumObtained / effectiveTermMax) * 100.0 else 0.0
     }
 
     ModalBottomSheet(
