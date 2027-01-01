@@ -383,6 +383,7 @@ fun EditDiaryEntryScreen(
 
             // Photos Carousel
             if (imageSources.isNotEmpty() || isEditing) {
+                val editPagerState = rememberPagerState(pageCount = { imageSources.size })
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -416,9 +417,8 @@ fun EditDiaryEntryScreen(
                             )
                         }
                     } else {
-                        val pagerState = rememberPagerState(pageCount = { imageSources.size })
                         HorizontalPager(
-                            state = pagerState,
+                            state = editPagerState,
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             val src = imageSources[page]
@@ -468,6 +468,22 @@ fun EditDiaryEntryScreen(
                             }
                         }
 
+                        if (isEditing && imageSources.size > 1) {
+                            DiaryPhotoOrderBadgeOverlay(
+                                currentIndex = editPagerState.currentPage,
+                                totalCount = imageSources.size,
+                                onMakeCover = {
+                                    val from = editPagerState.currentPage.coerceIn(0, imageSources.lastIndex)
+                                    if (from > 0) {
+                                        val moved = imageSources.removeAt(from)
+                                        imageSources.add(0, moved)
+                                        scope.launch { editPagerState.animateScrollToPage(0) }
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.TopStart),
+                            )
+                        }
+
                         if (isEditing) {
                             Box(
                                 modifier = Modifier
@@ -509,7 +525,7 @@ fun EditDiaryEntryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 repeat(imageSources.size) { idx ->
-                                    val active = idx == pagerState.currentPage
+                                    val active = idx == editPagerState.currentPage
                                     Box(
                                         modifier = Modifier
                                             .size(if (active) 7.dp else 5.dp)
@@ -520,6 +536,26 @@ fun EditDiaryEntryScreen(
                             }
                         }
                     }
+                }
+                if (isEditing && imageSources.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val thumbModels: List<Any> = remember(imageSources.toList()) {
+                        imageSources.map { src -> if (src.startsWith("/")) File(src) else src }
+                    }
+                    DiaryPhotoReorderStrip(
+                        imageModels = thumbModels,
+                        currentIndex = editPagerState.currentPage,
+                        onSelectIndex = { idx ->
+                            scope.launch { editPagerState.animateScrollToPage(idx) }
+                        },
+                        onMovePhoto = { from, to ->
+                            if (from in imageSources.indices && to in imageSources.indices && from != to) {
+                                val moved = imageSources.removeAt(from)
+                                imageSources.add(to, moved)
+                                scope.launch { editPagerState.animateScrollToPage(to) }
+                            }
+                        },
+                    )
                 }
                 Spacer(modifier = Modifier.height(18.dp))
             }

@@ -364,6 +364,24 @@ class DiaryViewModel(
         }
     }
 
+    fun moveSelectedStagedImage(fromSelectedIndex: Int, toSelectedIndex: Int) {
+        if (fromSelectedIndex == toSelectedIndex) return
+        _uiState.update { state ->
+            val list = state.composer.stagedImages.toMutableList()
+            val selectedPositions = list.indices.filter { list[it].selected }
+            if (fromSelectedIndex !in selectedPositions.indices || toSelectedIndex !in selectedPositions.indices) {
+                return@update state
+            }
+            val selectedItems = selectedPositions.map { list[it] }.toMutableList()
+            val moved = selectedItems.removeAt(fromSelectedIndex)
+            selectedItems.add(toSelectedIndex, moved)
+            selectedPositions.forEachIndexed { idx, originalPos ->
+                list[originalPos] = selectedItems[idx]
+            }
+            state.copy(composer = state.composer.copy(stagedImages = list))
+        }
+    }
+
     fun clearPhotoSkipNotice() {
         _uiState.update { it.copy(composer = it.composer.copy(photoSkipNotice = null)) }
     }

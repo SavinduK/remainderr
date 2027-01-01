@@ -118,6 +118,7 @@ fun AddDiaryEntryScreen(
     val activity = context as? Activity
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val composer = state.composer
+    val scope = rememberCoroutineScope()
 
     var showPhotoPickerSheet by remember { mutableStateOf(false) }
     var showSummaryPopup by remember { mutableStateOf(false) }
@@ -245,6 +246,7 @@ fun AddDiaryEntryScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             // 2. Large rounded photo area / swipeable carousel
+            val composerPagerState = rememberPagerState(pageCount = { selectedImages.size })
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -276,9 +278,8 @@ fun AddDiaryEntryScreen(
                         )
                     }
                 } else {
-                    val pagerState = rememberPagerState(pageCount = { selectedImages.size })
                     HorizontalPager(
-                        state = pagerState,
+                        state = composerPagerState,
                         modifier = Modifier.fillMaxSize(),
                     ) { page ->
                         val image = selectedImages[page]
@@ -321,6 +322,20 @@ fun AddDiaryEntryScreen(
                         }
                     }
 
+                    // Top-left order / Set #1 badge
+                    DiaryPhotoOrderBadgeOverlay(
+                        currentIndex = composerPagerState.currentPage,
+                        totalCount = selectedImages.size,
+                        onMakeCover = {
+                            val from = composerPagerState.currentPage.coerceIn(0, selectedImages.lastIndex)
+                            if (from > 0) {
+                                viewModel.moveSelectedStagedImage(from, 0)
+                                scope.launch { composerPagerState.animateScrollToPage(0) }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.TopStart),
+                    )
+
                     // Bottom add button
                     Box(
                         modifier = Modifier
@@ -362,7 +377,7 @@ fun AddDiaryEntryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             repeat(selectedImages.size) { index ->
-                                val isCurrent = index == pagerState.currentPage
+                                val isCurrent = index == composerPagerState.currentPage
                                 Box(
                                     modifier = Modifier
                                         .size(if (isCurrent) 7.dp else 5.dp)
@@ -375,6 +390,21 @@ fun AddDiaryEntryScreen(
                         }
                     }
                 }
+            }
+
+            if (selectedImages.size > 1) {
+                Spacer(modifier = Modifier.height(8.dp))
+                DiaryPhotoReorderStrip(
+                    imageModels = remember(selectedImages) { selectedImages.map { File(it.localFilePath) } },
+                    currentIndex = composerPagerState.currentPage,
+                    onSelectIndex = { idx ->
+                        scope.launch { composerPagerState.animateScrollToPage(idx) }
+                    },
+                    onMovePhoto = { from, to ->
+                        viewModel.moveSelectedStagedImage(from, to)
+                        scope.launch { composerPagerState.animateScrollToPage(to) }
+                    },
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
