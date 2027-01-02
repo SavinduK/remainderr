@@ -146,10 +146,41 @@ class NotesViewModel(
         viewModelScope.launch { repository.deleteNote(noteId) }
     }
 
-    fun addCategory(name: String) {
+    fun addCategory(name: String, onResult: (Result<String>) -> Unit = {}) {
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch { repository.addCategory(trimmed) }
+        if (trimmed.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Enter a category name.")))
+            return
+        }
+        val exists = uiState.value.categories.any { it.equals(trimmed, ignoreCase = true) }
+        if (exists) {
+            val err = IllegalArgumentException("A category named \"$trimmed\" already exists.")
+            statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            repository.addCategory(trimmed)
+            onResult(Result.success(trimmed))
+        }
+    }
+
+    fun renameCategory(
+        oldName: String,
+        newName: String,
+        onResult: (Result<String>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = repository.renameCategory(oldName, newName)
+            result.onSuccess { renamed ->
+                if (selectedCategory.value.equals(oldName, ignoreCase = true)) {
+                    selectedCategory.value = renamed
+                }
+            }.onFailure { err ->
+                statusMessage.value = err.message ?: "Could not rename category."
+            }
+            onResult(result)
+        }
     }
 
     fun deleteCategory(name: String) {

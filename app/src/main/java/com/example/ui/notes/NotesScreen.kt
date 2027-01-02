@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.NoteEntity
+import com.example.data.repository.RemainderrRepository
 import com.example.ui.theme.RemainderrTheme
 import kotlin.math.abs
 
@@ -169,6 +171,13 @@ fun NotesScreen(
     var categoryModalNote by remember { mutableStateOf<NoteEntity?>(null) }
     var isCategoryEditMode by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
+    var showCreateCategoryDialog by remember { mutableStateOf(false) }
+    var createCategoryInput by remember { mutableStateOf("") }
+    var createCategoryError by remember { mutableStateOf<String?>(null) }
+    var renameCategoryTarget by remember { mutableStateOf<String?>(null) }
+    var renameCategoryInput by remember { mutableStateOf("") }
+    var renameCategoryError by remember { mutableStateOf<String?>(null) }
+    var deleteCategoryTarget by remember { mutableStateOf<String?>(null) }
     var deleteNoteTarget by remember { mutableStateOf<NoteEntity?>(null) }
 
     val txtPickerLauncher = rememberLauncherForActivityResult(
@@ -313,6 +322,8 @@ fun NotesScreen(
         if (state.activeTab == NotesTab.CATEGORIES && state.selectedCategory != null) {
             val selCat = state.selectedCategory.orEmpty()
             val selColor = categoryColorMap[selCat] ?: fallbackCategoryColor(selCat)
+            val isOtherSelected = selCat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)
+            var headerMenuExpanded by remember(selCat) { mutableStateOf(false) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -324,6 +335,7 @@ fun NotesScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Box(
                         modifier = Modifier
@@ -341,25 +353,57 @@ fun NotesScreen(
                         color = palette.title,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.border, RoundedCornerShape(20.dp))
-                        .clickable { viewModel.selectCategory(null) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = palette.subtext,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("All Categories", color = palette.subtext, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!isOtherSelected) {
+                        Box {
+                            IconButton(
+                                onClick = { headerMenuExpanded = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("selected_category_menu_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Manage category",
+                                    tint = palette.subtext,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            CategoryActionMenu(
+                                expanded = headerMenuExpanded,
+                                onDismiss = { headerMenuExpanded = false },
+                                onRename = {
+                                    renameCategoryTarget = selCat
+                                    renameCategoryInput = selCat
+                                    renameCategoryError = null
+                                },
+                                onDelete = { deleteCategoryTarget = selCat },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.card)
+                            .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                            .clickable { viewModel.selectCategory(null) }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = palette.subtext,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("All Categories", color = palette.subtext, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -371,25 +415,78 @@ fun NotesScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                item(key = "add_new_category_card") {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = palette.card),
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable {
+                                createCategoryInput = ""
+                                createCategoryError = null
+                                showCreateCategoryDialog = true
+                            }
+                            .testTag("add_category_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "New category",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Text(
+                                text = "New Category",
+                                color = palette.accent,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
                 items(state.categories, key = { it }) { cat ->
                     val noteCount = state.allNotes.count { it.category == cat }
                     val catColor = categoryColorMap[cat] ?: fallbackCategoryColor(cat)
+                    val isOther = cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)
+                    var menuExpanded by remember(cat) { mutableStateOf(false) }
+
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = palette.card),
                         border = BorderStroke(1.dp, catColor.copy(alpha = 0.28f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.selectCategory(cat) },
+                            .clickable { viewModel.selectCategory(cat) }
+                            .testTag("category_card_$cat"),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(start = 16.dp, end = if (isOther) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
@@ -410,6 +507,8 @@ fun NotesScreen(
                                     color = palette.title,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -419,17 +518,46 @@ fun NotesScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.ChevronRight,
-                                    contentDescription = null,
-                                    tint = palette.subtext,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                if (isOther) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.subtext,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuExpanded = true },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("category_menu_$cat"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MoreVert,
+                                                contentDescription = "Manage $cat category",
+                                                tint = palette.subtext,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                        CategoryActionMenu(
+                                            expanded = menuExpanded,
+                                            onDismiss = { menuExpanded = false },
+                                            onRename = {
+                                                renameCategoryTarget = cat
+                                                renameCategoryInput = cat
+                                                renameCategoryError = null
+                                            },
+                                            onDelete = { deleteCategoryTarget = cat },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         } else if (state.filteredNotes.isEmpty()) {
             Column(
@@ -542,12 +670,14 @@ fun NotesScreen(
                             )
                             Button(
                                 onClick = {
-                                    viewModel.addCategory(newCategoryName)
-                                    newCategoryName = ""
+                                    viewModel.addCategory(newCategoryName) { result ->
+                                        if (result.isSuccess) newCategoryName = ""
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
                                 Text("Add", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
@@ -557,25 +687,30 @@ fun NotesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState()),
                     ) {
                         state.categories.forEach { cat ->
                             val catColor = categoryColorMap[cat] ?: fallbackCategoryColor(cat)
                             val isSelected = targetNote.category == cat
+                            val isOther = cat.equals(RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clickable {
                                         viewModel.setNoteCategory(targetNote.id, cat)
                                         categoryModalNote = null
                                         isCategoryEditMode = false
                                     }
-                                    .padding(vertical = 12.dp),
+                                    .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(10.dp)
@@ -588,6 +723,8 @@ fun NotesScreen(
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isSelected) catColor else palette.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (isSelected) {
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -599,17 +736,34 @@ fun NotesScreen(
                                         )
                                     }
                                 }
-                                if (isCategoryEditMode && !cat.equals(com.example.data.repository.RemainderrRepository.OTHER_CATEGORY, ignoreCase = true)) {
-                                    IconButton(
-                                        onClick = { viewModel.deleteCategory(cat) },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = "Delete category",
-                                            tint = palette.delete,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                if (isCategoryEditMode && !isOther) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                renameCategoryTarget = cat
+                                                renameCategoryInput = cat
+                                                renameCategoryError = null
+                                            },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Edit,
+                                                contentDescription = "Rename $cat",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { deleteCategoryTarget = cat },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteOutline,
+                                                contentDescription = "Delete $cat",
+                                                tint = palette.delete,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -619,8 +773,192 @@ fun NotesScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { categoryModalNote = null }) {
+                TextButton(
+                    onClick = { categoryModalNote = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
                     Text(stringResource(R.string.action_cancel), color = palette.subtext, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
+    // Create Category Modal
+    if (showCreateCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateCategoryDialog = false },
+            containerColor = palette.card,
+            title = { Text("New Category", color = palette.title, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = createCategoryInput,
+                        onValueChange = {
+                            createCategoryInput = it
+                            createCategoryError = null
+                        },
+                        placeholder = { Text("Category name", color = palette.subtext) },
+                        singleLine = true,
+                        isError = createCategoryError != null,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.title,
+                            unfocusedTextColor = palette.title,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_category_input"),
+                    )
+                    createCategoryError?.let { err ->
+                        Text(text = err, color = palette.delete, fontSize = 12.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCreateCategoryDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.addCategory(createCategoryInput) { result ->
+                            result.onSuccess {
+                                showCreateCategoryDialog = false
+                                createCategoryInput = ""
+                                createCategoryError = null
+                            }.onFailure { err ->
+                                createCategoryError = err.message ?: "Could not create category."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("create_category_confirm"),
+                ) {
+                    Text("Create", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
+    // Rename Category Modal
+    renameCategoryTarget?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { renameCategoryTarget = null },
+            containerColor = palette.card,
+            title = { Text("Rename Category", color = palette.title, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameCategoryInput,
+                        onValueChange = {
+                            renameCategoryInput = it
+                            renameCategoryError = null
+                        },
+                        placeholder = { Text("Category name", color = palette.subtext) },
+                        singleLine = true,
+                        isError = renameCategoryError != null,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedTextColor = palette.title,
+                            unfocusedTextColor = palette.title,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("rename_category_input"),
+                    )
+                    renameCategoryError?.let { err ->
+                        Text(text = err, color = palette.delete, fontSize = 12.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameCategoryTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameCategory(oldName, renameCategoryInput) { result ->
+                            result.onSuccess { renamed ->
+                                categoryModalNote?.let { modalNote ->
+                                    if (modalNote.category.equals(oldName, ignoreCase = true)) {
+                                        categoryModalNote = modalNote.copy(category = renamed)
+                                    }
+                                }
+                                renameCategoryTarget = null
+                                renameCategoryError = null
+                            }.onFailure { err ->
+                                renameCategoryError = err.message ?: "Could not rename category."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("rename_category_confirm"),
+                ) {
+                    Text(stringResource(R.string.action_save), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
+    // Delete Category Confirm Modal
+    deleteCategoryTarget?.let { target ->
+        val count = state.allNotes.count { it.category == target }
+        AlertDialog(
+            onDismissRequest = { deleteCategoryTarget = null },
+            containerColor = palette.card,
+            title = { Text("Delete Category", color = palette.title, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = if (count > 0) {
+                        "Delete \"$target\"? $count ${if (count == 1) "note" else "notes"} will be moved to ${RemainderrRepository.OTHER_CATEGORY}."
+                    } else {
+                        "Delete \"$target\"?"
+                    },
+                    color = palette.subtext,
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteCategoryTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel), color = palette.subtext)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCategory(target)
+                        categoryModalNote?.let { modalNote ->
+                            if (modalNote.category.equals(target, ignoreCase = true)) {
+                                categoryModalNote = modalNote.copy(category = RemainderrRepository.OTHER_CATEGORY)
+                            }
+                        }
+                        deleteCategoryTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.delete),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("delete_category_confirm"),
+                ) {
+                    Text(stringResource(R.string.action_delete), color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
         )
@@ -648,6 +986,39 @@ fun NotesScreen(
                 ) {
                     Text(stringResource(R.string.action_delete), color = Color.White)
                 }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CategoryActionMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = RemainderrTheme.palette
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+    ) {
+        DropdownMenuItem(
+            text = { Text("Rename", color = palette.title, fontWeight = FontWeight.SemiBold) },
+            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = palette.title) },
+            onClick = {
+                onDismiss()
+                onRename()
+            },
+        )
+        HorizontalDivider(color = palette.border)
+        DropdownMenuItem(
+            text = { Text("Delete", color = palette.delete, fontWeight = FontWeight.SemiBold) },
+            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = palette.delete) },
+            onClick = {
+                onDismiss()
+                onDelete()
             },
         )
     }

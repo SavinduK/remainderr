@@ -434,6 +434,63 @@ class RemainderrRepository(
         )
     }
 
+    suspend fun renameCategory(oldName: String, newName: String): Result<String> {
+        val oldTrimmed = oldName.trim()
+        val newTrimmed = newName.trim()
+        if (oldTrimmed.isEmpty() || newTrimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Category name cannot be empty."))
+        }
+        if (oldTrimmed.equals(OTHER_CATEGORY, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("\"$OTHER_CATEGORY\" cannot be renamed."))
+        }
+        if (newTrimmed.equals(OTHER_CATEGORY, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("\"$OTHER_CATEGORY\" is reserved."))
+        }
+        if (oldTrimmed == newTrimmed) {
+            return Result.success(newTrimmed)
+        }
+
+        var existingName: String? = null
+        var duplicateFound = false
+        var notFound = false
+        db.withTransaction {
+            val current = db.categoryDao().getAllOnce()
+            val target = current.firstOrNull { it.name.equals(oldTrimmed, ignoreCase = true) }
+            if (target == null) {
+                notFound = true
+                return@withTransaction
+            }
+            existingName = target.name
+            val conflicts = current.any {
+                !it.name.equals(target.name, ignoreCase = true) &&
+                    it.name.equals(newTrimmed, ignoreCase = true)
+            }
+            if (conflicts) {
+                duplicateFound = true
+                return@withTransaction
+            }
+            db.categoryDao().deleteByName(target.name)
+            db.categoryDao().insert(CategoryEntity(name = newTrimmed, sortOrder = target.sortOrder))
+            db.noteDao().reassignCategoryNotes(target.name, newTrimmed)
+        }
+
+        if (notFound) {
+            return Result.failure(IllegalStateException("Category not found."))
+        }
+        if (duplicateFound) {
+            return Result.failure(IllegalArgumentException("A category named \"$newTrimmed\" already exists."))
+        }
+
+        val resolvedOld = existingName ?: oldTrimmed
+        val oldKey = SyncTombstoneStore.normalizeCategoryKey(resolvedOld)
+        val newKey = SyncTombstoneStore.normalizeCategoryKey(newTrimmed)
+        if (oldKey != newKey) {
+            tombstoneStore.recordDeletion(SyncTombstoneStore.BUCKET_NOTE_CATEGORIES, oldKey)
+        }
+        tombstoneStore.recordRevival(SyncTombstoneStore.BUCKET_NOTE_CATEGORIES, newKey)
+        return Result.success(newTrimmed)
+    }
+
     suspend fun deleteCategory(name: String) {
         if (name.equals(OTHER_CATEGORY, ignoreCase = true)) return
         db.withTransaction {
